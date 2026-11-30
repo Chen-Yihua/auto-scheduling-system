@@ -1,12 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mount } from '@vue/test-utils'
-import { ref, watch, onMounted, h, defineComponent, type Ref } from 'vue'
+import { ref, h, defineComponent, type Ref } from 'vue'
 
 import Dashboard from '~/components/dashboard/Dashboard.vue'
-
-vi.stubGlobal('ref', ref)
-vi.stubGlobal('watch', watch)
-vi.stubGlobal('onMounted', onMounted)
 
 // Nuxt 的 useState：同一個 key 在所有元件之間共用同一份狀態
 const stateStore = new Map<string, Ref<unknown>>()

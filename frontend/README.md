@@ -57,6 +57,8 @@ npm run coverage    # 單元測試 + 覆蓋率報表
 兩種測試環境不一樣，分開執行（`vitest.config.ts` / `playwright.config.ts`），不能混著跑：
 
 - **單元/元件測試**（`tests/components/`、`tests/composables/`、`tests/utils/`、`tests/pages/`、`tests/server/`、`tests/e2e-support/`）：jsdom 環境，Nuxt 的 auto-import（`useAuth`、`useToast` 等）用 `tests/__mocks__/` 和 `vi.stubGlobal` 手動模擬，不會真的打 API 或開瀏覽器。
+  - 後端 API：用 `vi.stubGlobal('$fetch', ...)` 換掉。假的錯誤用 `tests/support/fetchError.ts` 的 `apiError('REAUTH_REQUIRED')` 產生：它用 ofetch 的 `createFetchError` 建立，狀態碼照後端的 error_code 對照表；要測狀態碼跟 error_code 不一致的情況才用 `httpError(status, data)`。
+  - 登入：用 `vi.mock('@clerk/vue', ...)` 換掉。原始碼從 `@clerk/vue` 明確 import `useAuth`、`useUser`，這樣 mock 才攔得到。
 - **E2E 測試**（`tests/e2e/`）：用 `@playwright/test` 執行。Playwright 自己 build 並啟動前端（port 3100）、後端（port 8001）、MongoDB（port 27018）與假的 Google 日曆伺服器（port 8002，讓排程不連真的 Google），再開一個真的 headless 瀏覽器操作頁面；不連開發用的後端、資料庫、Redis，也不連 Cloud Run，所以開著 `npm run dev` 也能跑。
   - **本機執行步驟**：
     1. `npm install`，再 `npx playwright install chromium` 安裝瀏覽器。
@@ -130,6 +132,7 @@ npm run coverage    # 單元測試 + 覆蓋率報表
 ├── tests/
 │   ├── components/ composables/ utils/ pages/ server/  # 單元測試（Vitest + jsdom），資料夾對應原始碼、檔名跟被測的檔案同名
 │   ├── __mocks__/               # 模擬 Nuxt 的 auto-import
+│   ├── support/                 # 單元測試共用的假資料（例如假的 $fetch 錯誤）
 │   └── e2e/                     # 真實瀏覽器 E2E 測試（Playwright，見上方「測試」）
 ├── public/                    # 靜態資源（favicon、robots.txt）
 ├── nuxt.config.ts             # Nuxt 設定檔（包含 module、runtimeConfig 設定）

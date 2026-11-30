@@ -227,18 +227,15 @@ async def test_issue42_ac32_ac33_edit_does_not_write_back_stale_fields(monkeypat
         return task
 
     monkeypatch.setattr(manual_task_router.manual_task_crud, "get_manual_task_by_id", read_then_changed)
-    try:
-        await manual_task_router.update_manual_task(
-            "issue42-t1", ManualTaskUpdate(description="新描述"), clerk_user=mock_user,
-        )
+    await manual_task_router.update_manual_task(
+        "issue42-t1", ManualTaskUpdate(description="新描述"), clerk_user=mock_user,
+    )
 
-        updated = await db.manual_tasks.find_one({"_id": "issue42-t1"})
-        assert updated is not None
-        assert updated["description"] == "新描述"
-        assert updated["calendar_event_id"] is None
-        assert updated["title"] == "另一個分頁改的標題"
-    finally:
-        await db.manual_tasks.delete_many({"_id": "issue42-t1"})
+    updated = await db.manual_tasks.find_one({"_id": "issue42-t1"})
+    assert updated is not None
+    assert updated["description"] == "新描述"
+    assert updated["calendar_event_id"] is None
+    assert updated["title"] == "另一個分頁改的標題"
 
 
 @pytest.mark.asyncio
@@ -266,33 +263,23 @@ async def _insert_alice_task(task_id):
     await db.manual_tasks.insert_one({"_id": task_id, "user_id": "alice", "title": "Alice 的任務"})
 
 
-async def _remove_task(task_id):
-    await db.manual_tasks.delete_many({"_id": task_id})
-
-
 @pytest.mark.asyncio
 async def test_get_manual_task_hides_other_users_task():
     """使用者 bob 查 alice 的任務 → 404，看不到內容。"""
     await _insert_alice_task("router-t1")
-    try:
-        with pytest.raises(NotFoundError):
-            await manual_task_router.get_manual_task("router-t1", clerk_user={"sub": "bob"})
-    finally:
-        await _remove_task("router-t1")
+    with pytest.raises(NotFoundError):
+        await manual_task_router.get_manual_task("router-t1", clerk_user={"sub": "bob"})
 
 
 @pytest.mark.asyncio
 async def test_update_manual_task_refuses_other_users_task_and_leaves_it_unchanged():
     """使用者 bob 更新 alice 的任務 → 404，alice 的任務內容不會被改動。"""
     await _insert_alice_task("router-t2")
-    try:
-        with pytest.raises(NotFoundError):
-            await manual_task_router.update_manual_task(
-                "router-t2", ManualTaskUpdate(title="被 bob 改掉了"), clerk_user={"sub": "bob"}
-            )
-        assert (await db.manual_tasks.find_one({"_id": "router-t2"}))["title"] == "Alice 的任務"
-    finally:
-        await _remove_task("router-t2")
+    with pytest.raises(NotFoundError):
+        await manual_task_router.update_manual_task(
+            "router-t2", ManualTaskUpdate(title="被 bob 改掉了"), clerk_user={"sub": "bob"}
+        )
+    assert (await db.manual_tasks.find_one({"_id": "router-t2"}))["title"] == "Alice 的任務"
 
 
 @pytest.mark.asyncio
@@ -306,13 +293,10 @@ async def test_delete_manual_task_refuses_other_users_task_and_keeps_it(monkeypa
         event_calls.append((user_id, list(event_ids)))
 
     monkeypatch.setattr(manual_task_router, "delete_calendar_events", record_delete)
-    try:
-        with pytest.raises(NotFoundError):
-            await manual_task_router.delete_manual_task("router-t3", clerk_user={"sub": "bob"})
-        assert event_calls == []
-        assert await db.manual_tasks.find_one({"_id": "router-t3"}) is not None
-    finally:
-        await _remove_task("router-t3")
+    with pytest.raises(NotFoundError):
+        await manual_task_router.delete_manual_task("router-t3", clerk_user={"sub": "bob"})
+    assert event_calls == []
+    assert await db.manual_tasks.find_one({"_id": "router-t3"}) is not None
 
 
 # ---------- 階段任務（用記憶體資料庫，測 router 的規則與 crud 的串接）----------
@@ -327,7 +311,6 @@ STAGE_USER = {"sub": "router_stage_user"}
 @pytest_asyncio.fixture
 async def stage_db():
     yield db.manual_tasks
-    await db.manual_tasks.delete_many({"user_id": STAGE_USER["sub"]})
 
 
 @pytest.fixture
@@ -613,12 +596,9 @@ async def test_ac14_subtask_cannot_have_subtasks(stage_db, subtask_infer_calls):
 async def test_ac15_other_users_task_returns_404(stage_db):
     """AC15：對別人的任務新增子任務 → 404，和查詢一樣。"""
     await db.manual_tasks.insert_one({"_id": "alice-stage-task", "user_id": "alice", "title": "Alice 的任務", "status": "To Do"})
-    try:
-        with pytest.raises(NotFoundError):
-            await _add("alice-stage-task", title="偷塞", priority="Low", duration=30)
-        assert await db.manual_tasks.count_documents({"parent_id": "alice-stage-task"}) == 0
-    finally:
-        await db.manual_tasks.delete_many({"_id": "alice-stage-task"})
+    with pytest.raises(NotFoundError):
+        await _add("alice-stage-task", title="偷塞", priority="Low", duration=30)
+    assert await db.manual_tasks.count_documents({"parent_id": "alice-stage-task"}) == 0
 
 
 # ---------- 修改 ----------

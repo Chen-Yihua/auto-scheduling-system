@@ -1,3 +1,4 @@
+import { ref } from 'vue';
 import { useAuth } from '@clerk/vue';
 import { createSharedComposable } from '@vueuse/core';
 import type { ScheduleSuggestion, ScheduledTask, UnscheduledTask, ScheduleConfirmResult, SchedulePreferences } from '@/types/schedule'

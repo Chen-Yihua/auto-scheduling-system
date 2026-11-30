@@ -1,16 +1,14 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { ref as vueRef } from 'vue';
 
 import { useSchedulableTasks } from '~/composables/useSchedulableTasks';
 import type { SchedulableTask } from '~/types/schedulableTask';
+import { apiError } from '~/tests/support/fetchError'
 
 vi.mock('@clerk/vue', () => ({
   useAuth: () => ({
     getToken: { value: vi.fn().mockResolvedValue('jwt-token') },
   }),
 }));
-
-vi.stubGlobal('ref', vueRef);
 
 const triggerCalendarReloadSpy = vi.fn();
 vi.mock('@/composables/useGoogleCalendar', () => ({
@@ -74,7 +72,7 @@ describe('useSchedulableTasks composable', () => {
 
   it('AC50a：rescheduleTasks API 回錯誤時，仍重新抓清單並重新載入首頁日曆，回傳錯誤訊息', async () => {
     fetchSpy
-      .mockRejectedValueOnce({ data: { error_code: 'UPSTREAM_ERROR', detail: 'Google 暫時無法處理請求' }, status: 502 })
+      .mockRejectedValueOnce(apiError('UPSTREAM_ERROR', 'Google 暫時無法處理請求'))
       .mockResolvedValueOnce([])
     const ctx = useSchedulableTasks()
 
@@ -88,7 +86,7 @@ describe('useSchedulableTasks composable', () => {
 
   it('AC46：rescheduleTasks 遇到授權失效（REAUTH_REQUIRED）時，回傳的種類是 reauth', async () => {
     fetchSpy
-      .mockRejectedValueOnce({ data: { error_code: 'REAUTH_REQUIRED', detail: '請重新連接' }, status: 409 })
+      .mockRejectedValueOnce(apiError('REAUTH_REQUIRED', '請重新連接'))
       .mockResolvedValueOnce([])
     const ctx = useSchedulableTasks()
 

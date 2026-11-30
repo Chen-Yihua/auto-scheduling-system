@@ -1,15 +1,14 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { effectScope, ref as vueRef } from 'vue';
+import { effectScope } from 'vue';
 
 import { useProductivity } from '~/composables/useProductivity';
+import { httpError } from '~/tests/support/fetchError'
 
 vi.mock('@clerk/vue', () => ({
   useAuth: () => ({
     getToken: { value: vi.fn().mockResolvedValue('jwt-token') },
   }),
 }));
-
-vi.stubGlobal('ref', vueRef);
 
 const toastSpy = { add: vi.fn() };
 vi.stubGlobal('useToast', () => toastSpy);
@@ -60,7 +59,7 @@ describe('useProductivity composable', () => {
   });
 
   it('AC14：429 失敗時 toast 標題用 getFriendlyErrorTitle 的限流訊息，不是預設文字', async () => {
-    fetchSpy.mockRejectedValueOnce({ status: 429 });
+    fetchSpy.mockRejectedValueOnce(httpError(429));
 
     const ctx = useProductivity();
     await ctx.fetchSummary();

@@ -1,5 +1,5 @@
 import { useAuth } from '@clerk/vue';
-import { watch } from 'vue';
+import { ref, watch, computed } from 'vue';
 import { createSharedComposable } from '@vueuse/core';
 import type { CalendarListEntry } from '@/types/google';
 import { isAuthError, isNotLinkedError, logApiError } from '@/utils/errorMessages';

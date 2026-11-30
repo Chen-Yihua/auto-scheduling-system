@@ -32,11 +32,6 @@ async def clean(monkeypatch):
         return {"username": "me", "avatar_url": ""}
 
     monkeypatch.setattr(github_platform, "fetch_github_userinfo", userinfo)
-    await db.linkedAccounts.delete_many({"clerk_id": USER_ID})
-    await db.github_issues.delete_many({"user_id": USER_ID})
-    yield
-    await db.linkedAccounts.delete_many({"clerk_id": USER_ID})
-    await db.github_issues.delete_many({"user_id": USER_ID})
 
 
 def _github_fetch(monkeypatch, outcome) -> list:

@@ -4,7 +4,8 @@
 
 ```
 tests/
-├── conftest.py      共用設定（假資料庫、假登入 logged_in_user），所有子資料夾都會自動使用；假資料庫在每個測試開始前清空
+├── conftest.py      共用設定（假資料庫、假登入 logged_in_user），所有子資料夾都會自動使用；假資料庫與記憶體快取在每個測試開始前清空
+├── http_mock.py     對外 HTTP 的假回應（mock_http）
 ├── unit/            單元測試：不碰 HTTP，直接呼叫函式（crud、router 函式、services、cache、crypto…）
 └── integration/     整合 / API 測試：用 AsyncClient 打 endpoint（*_api、*_scenario，以及
                      資料庫錯誤處理、兜底 500、CORS、限流）
@@ -29,7 +30,7 @@ pytest                     # 全部（CI 用這個）
 | `integration/test_<x>_scenario.py` | 走 HTTP，串多個步驟 | 端對端情境（例如建立 -> 查詢 -> 刪除） | 單一分支 |
 
 `_api.py` 的標準結構是三種測試：**成功**、**典型錯誤**（例如未綁定帳號回 409、找不到回 404），以及**沒登入被擋**。
-所有 `_api.py` 都用 `AsyncClient` + `logged_in_user` fixture，crud 或外部呼叫用 `monkeypatch` / `@patch` 換掉。
+所有 `_api.py` 都用 `AsyncClient` + `logged_in_user` fixture；資料庫與外部服務怎麼換成假的，見下面「資料庫與外部服務怎麼換成假的」。
 
 ## 各模組現況
 
@@ -58,11 +59,27 @@ pytest                     # 全部（CI 用這個）
   `test_db_indexes.py`、`test_app_lifespan.py`（app 啟動時建立連線、關閉時釋放）、`test_platform_sync.py`、`test_logging.py`、`test_ci_env_requirements.py`、
   `test_datetimes.py`（時間轉成帶時區的 UTC）等。
 
+## 資料庫與外部服務怎麼換成假的
+
+測試不能連到真的資料庫或外部服務。依碰到的對象照下面做：
+
+1. **MongoDB**：測 crud 這類直接讀寫資料庫的函式，用 conftest 換好的記憶體資料庫（mongomock）：準備資料就 `insert_one` 進去，檢查結果就從資料庫讀回來。
+   只有記憶體資料庫做不出來的情況，才用 `monkeypatch` 換掉 collection 的方法：資料庫錯誤（例如 `ServerSelectionTimeoutError`）、要在特定時間點撞到另一個請求（例如 `DuplicateKeyError`）、確認某個操作沒有發生。
+   測 router、service 這類上一層的函式時，可以把 crud 函式換成回傳固定值的假函式；要讀寫的資料只有一兩筆時（例如 Google token），直接放進記憶體資料庫通常更簡單。
+2. **GitHub、Jira、Google、Discord 這類 HTTP 服務**：測送出的請求與回應處理的函式（例如 `platforms/github.py`、`services/google_calendar_client.py`）用 `tests/http_mock.py` 的 `mock_http`。它讓程式照常建立 `httpx.AsyncClient`，只換掉送出請求的那一段，回傳收到的請求給測試檢查網址、參數、header、timeout。不要自己寫假的 client 類別。測上一層的函式時，直接把這些函式換成回傳固定值或丟例外的假函式。
+3. **Moodle（Selenium）**：換掉 `webdriver.Chrome` 或 `_login_to_moodle`。
+4. **Gemini**：換掉 `client.models.generate_content`（PR 摘要是 `client.aio.models.generate_content`）。
+5. **登入（Clerk）**：用 `logged_in_user` fixture。只有測 JWT 驗證本身（`test_security.py`）才自己簽 token。
+6. **連結帳號後的同步**：會呼叫 `create_linked_account`、`update_linked_account_by_clerk_id` 或連結帳號 API 的測試，要用 `no_sync_after_link` fixture；不用的話會拿測試的假憑證真的去抓平台。
+
+`_api.py` 測的是「接線」，所以也可以直接換掉 crud 函式（`monkeypatch` 或 `@patch`）；`_scenario.py` 要串起多個步驟，用真的 crud 加記憶體資料庫。
+
 ## 共用工具
 
-`conftest.py` 的 `logged_in_user` fixture：假裝已登入的使用者（`{"sub": "test_user_123"}`），
-測試結束後一定會還原，`_api.py` 需要「已登入」時就把它加進測試函式的參數。
-不想登入（測「沒登入被擋」）就不要用它。
+- `conftest.py` 的 `logged_in_user` fixture：假裝已登入的使用者（`{"sub": "test_user_123"}`），測試結束後一定會還原。需要「已登入」時把它加進測試函式的參數，或在檔案開頭寫 `pytestmark = pytest.mark.usefixtures("logged_in_user")`。不想登入（測「沒登入被擋」）就不要用它。
+- `conftest.py` 的 `no_sync_after_link` fixture：連結或更新帳號後的同步換成假的，回傳被同步的 `(平台, 使用者)` 清單。
+- `http_mock.py`：`mock_http(monkeypatch, 結果)` 換掉對外 HTTP。結果可以是固定的 `httpx.Response`、要丟的 httpx 例外，或依請求決定結果的函式；回傳收到的請求清單。
+- `integration/platform_http_fakes.py`：外部平台 API 測試共用的帳號資料、假回應內容（`response`）與不等重試的設定。
 
 ## 每個測試的說明寫法
 

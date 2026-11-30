@@ -24,7 +24,7 @@ RAW_GITHUB_ISSUE = {
 
 
 @pytest.mark.asyncio
-async def test_sync_github_issues(monkeypatch, logged_in_user, clean_platform_data):
+async def test_sync_github_issues(monkeypatch, logged_in_user):
     """AC24：POST /github/sync 即時向 GitHub 抓資料、寫進資料庫，用 200 和統一格式的 JSON 回傳最新的項目。"""
     await link_account("github", {"apiKey": "gh-token"})
     await reset_items(database.db.github_issues, None)
@@ -75,14 +75,13 @@ async def test_github_endpoints_require_login(method, path):
 # ---------- 需求 5：GitHub 每種錯誤回應的重試、狀態碼、error_code、X-Auth-Error ----------
 import httpx as _httpx
 
-from tests.integration.platform_http_fakes import (  # noqa: F401  clean_platform_data 是 fixture
-    clean_platform_data,
+from tests.http_mock import mock_http
+from tests.integration.platform_http_fakes import (
     UPSTREAM_SECRET_TEXT,
     link_account,
     reset_items,
     response,
     skip_retry_delay,
-    use_fake_http,
 )
 
 OLD_GITHUB_ITEM = github_platform.transform_github_item({
@@ -114,17 +113,17 @@ GITHUB_FETCH_CASES = [
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("outcome, attempts, status_code, error_code, _", GITHUB_FETCH_CASES)
-async def test_github_fetch_error_without_cached_data(monkeypatch, logged_in_user, outcome, attempts, status_code, error_code, _, clean_platform_data):
+async def test_github_fetch_error_without_cached_data(monkeypatch, logged_in_user, outcome, attempts, status_code, error_code, _):
     """AC28：POST /github/sync 沒有舊資料時，每種 GitHub 錯誤的重試次數不變，狀態碼照 error_code 查表；detail 不帶 GitHub 回應原文。"""
     await link_account("github", {"apiKey": "gh-token"})
     await reset_items(database.db.github_issues, None)
     skip_retry_delay(monkeypatch)
-    client = use_fake_http(monkeypatch, github_platform, outcome)
+    requests = mock_http(monkeypatch, outcome)
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
         res = await ac.post("/github/sync")
 
-    assert client.calls == attempts
+    assert len(requests) == attempts
     assert res.status_code == status_code
     assert res.json()["error_code"] == error_code
     assert UPSTREAM_SECRET_TEXT not in res.text
@@ -134,24 +133,24 @@ async def test_github_fetch_error_without_cached_data(monkeypatch, logged_in_use
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("outcome, attempts, _, error_code, auth_error", GITHUB_FETCH_CASES)
-async def test_github_fetch_error_with_cached_data(monkeypatch, logged_in_user, outcome, attempts, _, error_code, auth_error, clean_platform_data):
+async def test_github_fetch_error_with_cached_data(monkeypatch, logged_in_user, outcome, attempts, _, error_code, auth_error):
     """AC27：POST /github/sync 失敗但有舊資料時回舊資料；只有憑證失效設 X-Auth-Error（GitHub 用 403 限流不設），重試次數照需求 5。"""
     await link_account("github", {"apiKey": "gh-token"})
     await reset_items(database.db.github_issues, OLD_GITHUB_ITEM)
     skip_retry_delay(monkeypatch)
-    client = use_fake_http(monkeypatch, github_platform, outcome)
+    requests = mock_http(monkeypatch, outcome)
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
         res = await ac.post("/github/sync")
 
-    assert client.calls == attempts
+    assert len(requests) == attempts
     assert res.status_code == status.HTTP_200_OK
     assert res.headers["X-Data-Stale"] == "true"
     assert ("X-Auth-Error" in res.headers) is auth_error
 
 
 @pytest.mark.asyncio
-async def test_github_fetch_when_credentials_cannot_be_decrypted(monkeypatch, logged_in_user, caplog, clean_platform_data):
+async def test_github_fetch_when_credentials_cannot_be_decrypted(monkeypatch, logged_in_user, caplog):
     """AC60：已存的 GitHub 憑證解不開 → POST 回 409 REAUTH_REQUIRED；記 warning、不刪憑證。"""
     import logging
     await link_account("github", {"apiKey": "gh-token"})
@@ -179,12 +178,12 @@ async def test_github_fetch_when_credentials_cannot_be_decrypted(monkeypatch, lo
     pytest.param(response(429, {"Retry-After": "-5"}), None, id="429-negative"),
     pytest.param(response(403, {"x-ratelimit-remaining": "0", "x-ratelimit-reset": "1999999999"}), None, id="403-reset-not-converted"),
 ])
-async def test_github_fetch_rate_limited_forwards_retry_after_seconds(monkeypatch, logged_in_user, outcome, retry_after, clean_platform_data):
+async def test_github_fetch_rate_limited_forwards_retry_after_seconds(monkeypatch, logged_in_user, outcome, retry_after):
     """AC28：POST 時 GitHub 限流 → 429 RATE_LIMITED；GitHub 帶秒數的 Retry-After 時原樣帶上，沒帶、日期格式不帶，也不從 x-ratelimit-reset 換算。"""
     await link_account("github", {"apiKey": "gh-token"})
     await reset_items(database.db.github_issues, None)
     skip_retry_delay(monkeypatch)
-    use_fake_http(monkeypatch, github_platform, outcome)
+    mock_http(monkeypatch, outcome)
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
         res = await ac.post("/github/sync")

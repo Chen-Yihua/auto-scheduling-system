@@ -16,7 +16,7 @@ class EmptyLinkedAccounts:
 
 
 @pytest.mark.asyncio
-async def test_sync_jira_issues(monkeypatch, logged_in_user, clean_platform_data):
+async def test_sync_jira_issues(monkeypatch, logged_in_user):
     """AC24：POST /jira/sync 即時抓資料、寫進資料庫並回傳；回應統一格式，時間統一成 UTC。"""
     await link_account("jira", {"apiKey": "jira-key", "domain": "fake.atlassian.net"})
     await reset_items(database.db.jira_issues, None)
@@ -66,14 +66,13 @@ async def test_jira_endpoints_require_login(method, path):
 import httpx as _httpx
 
 import platforms.jira as jira_platform
-from tests.integration.platform_http_fakes import (  # noqa: F401  clean_platform_data 是 fixture
-    clean_platform_data,
+from tests.http_mock import mock_http
+from tests.integration.platform_http_fakes import (
     UPSTREAM_SECRET_TEXT,
     link_account,
     reset_items,
     response,
     skip_retry_delay,
-    use_fake_http,
 )
 
 OLD_JIRA_ITEM = jira_platform.transform_jira_item({"id": "10001", "key": "P-1", "fields": {"summary": "舊資料"}})
@@ -95,28 +94,28 @@ JIRA_FETCH_CASES = [
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("outcome, attempts, status_code, error_code, _", JIRA_FETCH_CASES)
-async def test_jira_fetch_error_without_cached_data(monkeypatch, logged_in_user, outcome, attempts, status_code, error_code, _, clean_platform_data):
+async def test_jira_fetch_error_without_cached_data(monkeypatch, logged_in_user, outcome, attempts, status_code, error_code, _):
     """AC28：POST /jira/sync 沒有舊資料時，每種 Jira 錯誤的重試次數不變，狀態碼照 error_code 查表；detail 不帶 Jira 回應原文。"""
     await link_account("jira", {"apiKey": "jira-key", "domain": "team.atlassian.net"})
     await reset_items(database.db.jira_issues, None)
     skip_retry_delay(monkeypatch)
-    client = use_fake_http(monkeypatch, jira_platform, outcome)
+    requests = mock_http(monkeypatch, outcome)
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
         res = await ac.post("/jira/sync")
 
-    assert client.calls == attempts
+    assert len(requests) == attempts
     assert res.status_code == status_code
     assert res.json()["error_code"] == error_code
     assert UPSTREAM_SECRET_TEXT not in res.text
 
 
 @pytest.mark.asyncio
-async def test_jira_fetch_404_asks_to_check_domain(monkeypatch, logged_in_user, clean_platform_data):
+async def test_jira_fetch_404_asks_to_check_domain(monkeypatch, logged_in_user):
     """AC28：POST 時 Jira 404 是 REAUTH_REQUIRED，detail 請使用者確認網域或重新連結。"""
     await link_account("jira", {"apiKey": "jira-key", "domain": "team.atlassian.net"})
     await reset_items(database.db.jira_issues, None)
-    use_fake_http(monkeypatch, jira_platform, response(404))
+    mock_http(monkeypatch, response(404))
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
         res = await ac.post("/jira/sync")
@@ -126,17 +125,17 @@ async def test_jira_fetch_404_asks_to_check_domain(monkeypatch, logged_in_user, 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("outcome, attempts, _, error_code, auth_error", JIRA_FETCH_CASES)
-async def test_jira_fetch_error_with_cached_data(monkeypatch, logged_in_user, outcome, attempts, _, error_code, auth_error, clean_platform_data):
+async def test_jira_fetch_error_with_cached_data(monkeypatch, logged_in_user, outcome, attempts, _, error_code, auth_error):
     """AC27：POST /jira/sync 失敗但有舊資料時回舊資料；只有 401、403、404 設 X-Auth-Error。"""
     await link_account("jira", {"apiKey": "jira-key", "domain": "team.atlassian.net"})
     await reset_items(database.db.jira_issues, OLD_JIRA_ITEM)
     skip_retry_delay(monkeypatch)
-    client = use_fake_http(monkeypatch, jira_platform, outcome)
+    requests = mock_http(monkeypatch, outcome)
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
         res = await ac.post("/jira/sync")
 
-    assert client.calls == attempts
+    assert len(requests) == attempts
     assert res.status_code == status.HTTP_200_OK
     assert res.headers["X-Data-Stale"] == "true"
     assert ("X-Auth-Error" in res.headers) is auth_error
@@ -150,12 +149,12 @@ async def test_jira_fetch_error_with_cached_data(monkeypatch, logged_in_user, ou
     pytest.param(response(429), None, id="without"),
     pytest.param(response(429, {"Retry-After": "Wed, 21 Oct 2026 07:28:00 GMT"}), None, id="http-date"),
 ])
-async def test_jira_fetch_rate_limited_forwards_retry_after_seconds(monkeypatch, logged_in_user, outcome, retry_after, clean_platform_data):
+async def test_jira_fetch_rate_limited_forwards_retry_after_seconds(monkeypatch, logged_in_user, outcome, retry_after):
     """AC28：POST 時 Jira 抓項目限流 → 429 RATE_LIMITED；帶秒數的 Retry-After 原樣帶上，沒帶或日期格式不帶。"""
     await link_account("jira", {"apiKey": "jira-key", "domain": "team.atlassian.net"})
     await reset_items(database.db.jira_issues, None)
     skip_retry_delay(monkeypatch)
-    use_fake_http(monkeypatch, jira_platform, outcome)
+    mock_http(monkeypatch, outcome)
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
         res = await ac.post("/jira/sync")

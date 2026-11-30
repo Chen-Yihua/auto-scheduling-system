@@ -8,21 +8,12 @@ from httpx import AsyncClient
 from httpx._transports.asgi import ASGITransport
 
 from main import app
-from core.security import get_current_clerk_user
 import crud.linked_account as linked_mod
 import platforms.github as github_platform
 import platforms.moodle as moodle_platform
 
-SCENARIO_USER = {"sub": "scenario_user_linked_account"}
-
-
-@pytest.fixture(autouse=True)
-def _override_auth():
-    async def mock_get_user():
-        return SCENARIO_USER
-    app.dependency_overrides[get_current_clerk_user] = mock_get_user
-    yield
-    app.dependency_overrides.pop(get_current_clerk_user, None)
+USER_ID = "test_user_123"  # conftest 的 logged_in_user
+pytestmark = pytest.mark.usefixtures("logged_in_user", "no_sync_after_link")
 
 
 @pytest.mark.asyncio

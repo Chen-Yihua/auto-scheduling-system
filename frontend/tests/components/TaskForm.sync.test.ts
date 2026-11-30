@@ -1,14 +1,11 @@
 // 任務管理頁的立即同步接上真的 usePlatformItems：一個平台失敗時，其他平台照常更新，只對失敗的平台跳錯誤訊息（issue #13）
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { shallowMount, flushPromises, enableAutoUnmount } from '@vue/test-utils';
-import { ref, computed, watch, onMounted, h, defineComponent } from 'vue';
+import { ref, h, defineComponent } from 'vue';
 
 import TaskForm from '~/components/tasks/TaskForm.vue';
+import { apiError } from '~/tests/support/fetchError'
 
-vi.stubGlobal('ref', ref);
-vi.stubGlobal('computed', computed);
-vi.stubGlobal('watch', watch);
-vi.stubGlobal('onMounted', onMounted);
 vi.stubGlobal('useRuntimeConfig', () => ({ public: { apiBaseUrl: 'http://api' } }));
 
 vi.mock('@clerk/vue', async () => {
@@ -83,7 +80,7 @@ describe('tasks/TaskForm.vue 立即同步', () => {
     fetchSchedulableTasksSpy.mockClear();
 
     fetchRaw.mockImplementation(async (url: string) => {
-      if (url === 'http://api/jira/sync') throw { response: { status: 502 }, data: { error_code: 'UPSTREAM_ERROR', detail: '說明' } };
+      if (url === 'http://api/jira/sync') throw apiError('UPSTREAM_ERROR', '說明');
       return ok([{ id: url }]);
     });
     await wrapper.find('[data-testid="tasks-sync-now"]').trigger('click');
@@ -106,7 +103,7 @@ describe('tasks/TaskForm.vue 立即同步', () => {
     await flushPromises();
     fetchSchedulableTasksSpy.mockClear();
 
-    fetchRaw.mockRejectedValue({ response: { status: 502 }, data: { error_code: 'UPSTREAM_ERROR', detail: '說明' } });
+    fetchRaw.mockRejectedValue(apiError('UPSTREAM_ERROR', '說明'));
     await wrapper.find('[data-testid="tasks-sync-now"]').trigger('click');
     await flushPromises();
 

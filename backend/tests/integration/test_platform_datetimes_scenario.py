@@ -13,13 +13,13 @@ from main import app
 from core.crypto import encrypt_secret
 from core.database import db
 from core.datetimes import to_utc_datetime
-from core.security import get_current_clerk_user
 from platforms.github import GITHUB
 from platforms.jira import JIRA
 from platforms.moodle import MOODLE
 from platforms.sync import UpstreamError
 
-SCENARIO_USER = {"sub": "scenario_user_platform_datetimes"}
+USER_ID = "test_user_123"  # conftest 的 logged_in_user
+pytestmark = pytest.mark.usefixtures("logged_in_user")
 
 # UTC 20:00 在 +8 時區已經是隔天，前端把它當成當地時間時日期會錯
 CREATED_AT = datetime(2024, 1, 1, 20, 0, tzinfo=timezone.utc)
@@ -62,15 +62,6 @@ PLATFORM_CASES = {
 
 
 @pytest.fixture(autouse=True)
-def _override_auth():
-    async def mock_get_user():
-        return SCENARIO_USER
-    app.dependency_overrides[get_current_clerk_user] = mock_get_user
-    yield
-    app.dependency_overrides.pop(get_current_clerk_user, None)
-
-
-@pytest.fixture(autouse=True)
 def _no_retry_wait(monkeypatch):
     async def fake_sleep(seconds):
         return None
@@ -87,7 +78,7 @@ def assert_utc_string(value, expected: datetime):
 async def _sync_then_fail(ac: AsyncClient, case: dict, monkeypatch):
     """同步成功一次 → 使用者設定排程截止日 → 平台抓取失敗。回傳 (成功的回應, 退回舊資料的回應)。"""
     platform = case["platform"]
-    user_id = SCENARIO_USER["sub"]
+    user_id = USER_ID
     await db.linkedAccounts.insert_one({
         "_id": f"{user_id}_{platform.name}", "clerk_id": user_id, "platform": platform.name, **case["account"],
     })
@@ -114,26 +105,17 @@ async def _sync_then_fail(ac: AsyncClient, case: dict, monkeypatch):
     return fresh, stale
 
 
-async def _cleanup(platform):
-    user_id = SCENARIO_USER["sub"]
-    await db.linkedAccounts.delete_many({"clerk_id": user_id})
-    await platform.collection.delete_many({"user_id": user_id})
-
-
 @pytest.mark.asyncio
 async def test_github_stale_fallback_returns_issue_times_in_utc(monkeypatch):
     """AC1：GitHub 連不上、退回資料庫的舊資料 → created_at、updated_at、closed_at 帶 UTC 時區，時間值和存的相同。"""
     case = PLATFORM_CASES["github"]
-    try:
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
-            _, stale = await _sync_then_fail(ac, case, monkeypatch)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        _, stale = await _sync_then_fail(ac, case, monkeypatch)
 
-        [issue] = stale.json()
-        assert_utc_string(issue["created_at"], CREATED_AT)
-        assert_utc_string(issue["updated_at"], UPDATED_AT)
-        assert_utc_string(issue["closed_at"], CLOSED_AT)
-    finally:
-        await _cleanup(case["platform"])
+    [issue] = stale.json()
+    assert_utc_string(issue["created_at"], CREATED_AT)
+    assert_utc_string(issue["updated_at"], UPDATED_AT)
+    assert_utc_string(issue["closed_at"], CLOSED_AT)
 
 
 @pytest.mark.asyncio
@@ -141,21 +123,18 @@ async def test_github_stale_fallback_returns_issue_times_in_utc(monkeypatch):
 async def test_platform_times_are_utc_on_fresh_sync_and_stale_fallback(name, monkeypatch):
     """AC2：同步成功時平台的時間欄位帶 UTC 時區（scheduling_due_date 是 null）；退回舊資料時包括 scheduling_due_date 全部帶 UTC 時區。"""
     case = PLATFORM_CASES[name]
-    try:
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
-            fresh, stale = await _sync_then_fail(ac, case, monkeypatch)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        fresh, stale = await _sync_then_fail(ac, case, monkeypatch)
 
-        [fresh_item] = fresh.json()
-        for field, expected in case["times"].items():
-            assert_utc_string(fresh_item[field], expected)
-        assert fresh_item["scheduling_due_date"] is None
+    [fresh_item] = fresh.json()
+    for field, expected in case["times"].items():
+        assert_utc_string(fresh_item[field], expected)
+    assert fresh_item["scheduling_due_date"] is None
 
-        [stale_item] = stale.json()
-        for field, expected in case["times"].items():
-            assert_utc_string(stale_item[field], expected)
-        assert_utc_string(stale_item["scheduling_due_date"], SCHEDULING_DUE)
-    finally:
-        await _cleanup(case["platform"])
+    [stale_item] = stale.json()
+    for field, expected in case["times"].items():
+        assert_utc_string(stale_item[field], expected)
+    assert_utc_string(stale_item["scheduling_due_date"], SCHEDULING_DUE)
 
 
 @pytest.mark.asyncio
@@ -163,15 +142,12 @@ async def test_platform_times_are_utc_on_fresh_sync_and_stale_fallback(name, mon
 async def test_stale_fallback_synced_at_header_is_utc(name, monkeypatch):
     """AC3：退回舊資料時 X-Synced-At 帶 UTC 時區，而且是上次同步成功的時間；不帶時區時前端在 +8 時區會多算 8 小時。"""
     case = PLATFORM_CASES[name]
-    try:
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
-            fresh, stale = await _sync_then_fail(ac, case, monkeypatch)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        fresh, stale = await _sync_then_fail(ac, case, monkeypatch)
 
-        synced_at = stale.headers["X-Synced-At"]
-        assert synced_at.endswith("Z") or synced_at.endswith("+00:00"), synced_at
-        # Mongo 的日期只存到毫秒，比對時去掉更細的部分
-        expected = to_utc_datetime(fresh.headers["X-Synced-At"])
-        assert expected is not None
-        assert to_utc_datetime(synced_at) == expected.replace(microsecond=expected.microsecond // 1000 * 1000)
-    finally:
-        await _cleanup(case["platform"])
+    synced_at = stale.headers["X-Synced-At"]
+    assert synced_at.endswith("Z") or synced_at.endswith("+00:00"), synced_at
+    # Mongo 的日期只存到毫秒，比對時去掉更細的部分
+    expected = to_utc_datetime(fresh.headers["X-Synced-At"])
+    assert expected is not None
+    assert to_utc_datetime(synced_at) == expected.replace(microsecond=expected.microsecond // 1000 * 1000)

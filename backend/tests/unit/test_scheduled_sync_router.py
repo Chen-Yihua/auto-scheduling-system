@@ -16,15 +16,11 @@ USERS = [f"seq-u{i}" for i in range(4)]
 
 @pytest_asyncio.fixture(autouse=True)
 async def accounts():
-    await db.linkedAccounts.delete_many({})
     for uid in USERS:
         await db.linkedAccounts.insert_one({
             "_id": f"{uid}_github", "clerk_id": uid, "platform": "github", "status": "connected",
             "username": uid, "apiKey": encrypt_secret(f"token-{uid}"), "link_id": f"link-{uid}",
         })
-    yield
-    await db.linkedAccounts.delete_many({})
-    await db.github_issues.delete_many({"user_id": {"$in": USERS}})
 
 
 @pytest.mark.asyncio

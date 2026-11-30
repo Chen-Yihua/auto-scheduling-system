@@ -1,12 +1,11 @@
 // TaskForm.vue 怎麼呼叫 composable（composable 全部 mock）；編輯視窗的接線見 TaskEditModal.actions.test.ts
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { shallowMount, flushPromises, enableAutoUnmount } from '@vue/test-utils'
-import { ref, watch, defineComponent, h } from 'vue'
+import { ref, defineComponent, h } from 'vue'
 import type { SchedulableTask } from '~/types/schedulableTask'
 
 import TaskForm from '~/components/tasks/TaskForm.vue'
 
-vi.stubGlobal('watch', watch)
 vi.stubGlobal('useLinkedAccount', () => ({ keys: ref([]), fetchKeys: vi.fn().mockResolvedValue(undefined) }))
 enableAutoUnmount(afterEach)
 

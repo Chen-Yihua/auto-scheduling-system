@@ -1,5 +1,4 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { ref as vueRef, reactive as vueReactive, computed as vueComputed } from 'vue'
 
 import { useScheduleWizard } from '~/composables/useScheduleWizard'
 import { defaultSchedulePreferences } from '~/types/schedule'
@@ -10,10 +9,6 @@ vi.mock('@clerk/vue', () => ({
     getToken: { value: vi.fn().mockResolvedValue('jwt-token') },
   }),
 }))
-
-vi.stubGlobal('ref', vueRef)
-vi.stubGlobal('reactive', vueReactive)
-vi.stubGlobal('computed', vueComputed)
 
 const toastSpy = { add: vi.fn() }
 vi.stubGlobal('useToast', () => toastSpy)
@@ -348,7 +343,6 @@ describe('useScheduleWizard composable', () => {
     expect(ids.sort()).toEqual(['manual:plain', 'manual:s1'])
   })
 })
-
 
 describe('issue-182：記住排程偏好', () => {
   const rule = (o: Record<string, unknown> = {}) => ({ days_of_week: [0], all_day: false, start_time: '12:00', end_time: '13:00', ...o })

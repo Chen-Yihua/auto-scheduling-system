@@ -20,7 +20,7 @@ os.environ["DISABLE_RATE_LIMIT"] = "true"
 os.environ["REDIS_URL"] = ""
 
 from mongomock_motor import AsyncMongoMockClient
-from core import database
+from core import cache, database
 from services import task_inference
 from routers import pr_review_webhook
 
@@ -37,17 +37,12 @@ async def override_mongodb():
     task_inference.open_client()
     pr_review_webhook.open_client()
 
-    # 覆蓋你要用到的 collection
-    database.db.linkedAccounts = test_db["linkedAccounts"]
-    database.db.users = test_db["users"]
-    database.db.manual_tasks = test_db["manual_tasks"]
-    database.db.googleCalendarTokens = test_db["googleCalendarTokens"]
-    database.db.github_issues = test_db["github_issues"]
-    database.db.jira_issues = test_db["jira_issues"]
-    database.db.moodle_assignments = test_db["moodle_assignments"]
-    # 加更多 collection 如有需要...
+    # 不能刪：mongomock 每次讀 db.<名稱> 都回新的 collection 物件，先固定下來，測試 monkeypatch 某個 collection 的方法才會生效
+    for name in ("linkedAccounts", "users", "manual_tasks", "googleCalendarTokens",
+                 "github_issues", "jira_issues", "moodle_assignments"):
+        setattr(database.db, name, test_db[name])
 
-    yield  # 測試期間使用 mock db
+    yield
 
     if pr_review_webhook.client is not None:
         await pr_review_webhook.close_client()
@@ -59,9 +54,30 @@ async def override_mongodb():
 
 @pytest_asyncio.fixture(autouse=True)
 async def isolate_mock_database(override_mongodb):
-    """整個測試共用一個記憶體資料庫；每個測試開始前清空，測試結果才不會受執行順序影響。"""
+    """整個測試共用一個記憶體資料庫和記憶體快取；每個測試開始前清空，測試結果才不會受執行順序影響。"""
     for name in await database.db.list_collection_names():
         await database.db[name].delete_many({})
+    cache._memory_store.clear()
+
+
+@pytest.fixture
+def no_sync_after_link(monkeypatch):
+    """
+    連結或更新帳號後的同步換成假的，記錄被同步的 (平台, 使用者)。
+    沒換掉的話會用測試的假憑證真的去抓 GitHub、Jira、開 Chrome 登入 Moodle。
+    連結後的同步本身由 integration/test_linked_account_sync_scenario.py 負責。
+    """
+    import crud.linked_account as linked_account_crud
+    from platforms.account_sync import SyncOutcome, SyncResult
+
+    calls = []
+
+    async def fake_sync(platform, clerk_id):
+        calls.append((platform.name, clerk_id))
+        return SyncResult(SyncOutcome.SUCCEEDED)
+
+    monkeypatch.setattr(linked_account_crud, "sync_account", fake_sync)
+    return calls
 
 
 @pytest.fixture

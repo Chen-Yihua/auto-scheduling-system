@@ -5,14 +5,21 @@ import { fromDate, getLocalTimeZone } from '@internationalized/date'
 // ======== 被測 hook ========
 import { useTaskForm } from '~/composables/useTaskForm'
 import type { Task } from '~/types/manualTask'
+import { apiError } from '~/tests/support/fetchError'
 
 // ======== Nuxt auto-import 的 global mock ========
 const tokenSpy  = vi.fn().mockResolvedValue('dummy-token')
 const toastSpy  = { add: vi.fn() }
 const fetchSpy  = vi.fn().mockResolvedValue([])
 
-vi.stubGlobal('useAuth',         () => ({ getToken: { value: tokenSpy } }))
-vi.stubGlobal('useUser',         () => ({ user: ref({ id: 'u1' }) }))
+vi.mock('@clerk/vue', async () => {
+  const { ref } = await import('vue')
+  const user = ref({ id: 'u1' })
+  return {
+    useAuth: () => ({ getToken: { value: tokenSpy } }),
+    useUser: () => ({ user }),
+  }
+})
 vi.stubGlobal('useToast',        () => toastSpy)
 vi.stubGlobal('useRuntimeConfig',() => ({ public: { apiBaseUrl: 'http://localhost:8000' } }))
 vi.stubGlobal('$fetch',          fetchSpy)
@@ -575,7 +582,6 @@ describe('useTaskForm', () => {
   // ---------- 階段任務 ----------
 
   // FetchError 的形狀：狀態碼和後端的 detail
-  const httpError = (status: number, detail: string) => Object.assign(new Error(detail), { status, data: { detail } })
 
   function fillStagedForm(ctx: ReturnType<typeof useTaskForm>) {
     ctx.resetForm()
@@ -748,7 +754,7 @@ describe('useTaskForm', () => {
   it('AC4：一次建立失敗時保留整份表單（含子任務），並顯示後端說明的原因', async () => {
     const ctx = useTaskForm()
     fillStagedForm(ctx)
-    fetchSpy.mockRejectedValueOnce(httpError(400, '階段 2 的截止日不能晚於主任務的截止日'))
+    fetchSpy.mockRejectedValueOnce(apiError('INVALID_REQUEST', '階段 2 的截止日不能晚於主任務的截止日'))
     vi.spyOn(console, 'error').mockImplementationOnce(() => {})
 
     await ctx.onSubmit(submitEvent(ctx.state))
@@ -915,9 +921,7 @@ describe('useTaskForm', () => {
     vi.stubGlobal('window', Object.assign({}, globalThis.window, { confirm: confirmSpy }))
     return confirmSpy
   }
-  const reauthError = () => Object.assign(httpError(409, 'Google 授權已失效，請重新連接 Google Calendar'), {
-    data: { error_code: 'REAUTH_REQUIRED', detail: 'Google 授權已失效，請重新連接 Google Calendar' },
-  })
+  const reauthError = () => apiError('REAUTH_REQUIRED', 'Google 授權已失效，請重新連接 Google Calendar')
   const subtaskOnlyOf = (parentId: string) => [{ ...parentTask(1), id: parentId, title: '期末報告' }, subtaskOf(parentId, 1)]
   const twoSubtasksOf = (parentId: string) => [{ ...parentTask(2), id: parentId, title: '期末報告' }, subtaskOf(parentId, 1), subtaskOf(parentId, 2)]
   const lastStageMessage = '你確定要刪除「階段1」這個階段嗎？\n這是最後一個階段，刪除後「期末報告」整個任務都會刪除。'
@@ -1033,7 +1037,7 @@ describe('useTaskForm', () => {
     const ctx = useTaskForm()
     confirmWith(true)
     ctx.all_tasks.value = twoSubtasksOf('p1')
-    fetchSpy.mockRejectedValueOnce(httpError(502, '刪除 Google Calendar 事件失敗，請稍後重試'))
+    fetchSpy.mockRejectedValueOnce(apiError('UPSTREAM_ERROR', '刪除 Google Calendar 事件失敗，請稍後重試'))
     vi.spyOn(console, 'error').mockImplementationOnce(() => {})
 
     await ctx.onDeleteSubtask(ctx.all_tasks.value[1]!)

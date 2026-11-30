@@ -154,7 +154,6 @@ async def test_suggest_schedule_passes_preferences_through_to_blocking_and_build
     assert captured["build_tz"] == "Asia/Taipei"
 
 
-
 def test_schedule_preferences_rejects_unknown_timezone():
     """前端送來不認得的時區名稱 → 驗證時就擋下（422），不能等到排程計算時才噴 500。"""
     with pytest.raises(ValidationError):
@@ -431,7 +430,6 @@ async def _insert_stage_tasks(parent_due=None, stages=(("High", None), ("Medium"
 @pytest_asyncio.fixture
 async def stage_tasks():
     yield _insert_stage_tasks
-    await db.manual_tasks.delete_many({"user_id": STAGE_USER["sub"]})
 
 
 @pytest.mark.asyncio

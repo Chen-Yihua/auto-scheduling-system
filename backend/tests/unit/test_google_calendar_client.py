@@ -1,15 +1,9 @@
-"""用 httpx.MockTransport 測試 Google Calendar client，不實際連線。"""
+"""services/google_calendar_client.py 送給 Google 的請求與回應處理，不實際連線。"""
 import pytest
 import httpx
 
 import services.google_calendar_client as gcal
-
-
-def _mock_client(monkeypatch, handler):
-    # 先存下原本的 AsyncClient，否則 patch 後 lambda 會呼叫到自己而無限遞迴
-    transport = httpx.MockTransport(handler)
-    real_async_client = httpx.AsyncClient
-    monkeypatch.setattr(gcal.httpx, "AsyncClient", lambda **kw: real_async_client(transport=transport, **kw))
+from tests.http_mock import mock_http
 
 
 # ---------- fetch_google_calendar_list ----------
@@ -24,7 +18,7 @@ async def test_fetch_google_calendar_list_returns_items_with_bearer_auth(monkeyp
         captured["auth"] = request.headers.get("authorization")
         return httpx.Response(200, json={"items": [{"id": "cal1"}]})
 
-    _mock_client(monkeypatch, handler)
+    mock_http(monkeypatch, handler)
 
     result = await gcal.fetch_google_calendar_list("my-token")
 
@@ -36,7 +30,7 @@ async def test_fetch_google_calendar_list_returns_items_with_bearer_auth(monkeyp
 @pytest.mark.asyncio
 async def test_fetch_google_calendar_list_returns_empty_list_when_no_items_key(monkeypatch):
     """Google 回應沒有 items 欄位 → 回傳空清單，不是 KeyError。"""
-    _mock_client(monkeypatch, lambda request: httpx.Response(200, json={}))
+    mock_http(monkeypatch, lambda request: httpx.Response(200, json={}))
 
     result = await gcal.fetch_google_calendar_list("token")
 
@@ -46,7 +40,7 @@ async def test_fetch_google_calendar_list_returns_empty_list_when_no_items_key(m
 @pytest.mark.asyncio
 async def test_fetch_google_calendar_list_raises_http_status_error_on_failure(monkeypatch):
     """Google 回 401（授權失效）→ 丟出帶狀態碼的錯誤，呼叫端才能判斷要不要 refresh token。"""
-    _mock_client(monkeypatch, lambda request: httpx.Response(401, json={"error": "invalid_token"}))
+    mock_http(monkeypatch, lambda request: httpx.Response(401, json={"error": "invalid_token"}))
 
     with pytest.raises(httpx.HTTPStatusError):
         await gcal.fetch_google_calendar_list("bad-token")
@@ -63,7 +57,7 @@ async def test_fetch_freebusy_returns_json_body(monkeypatch):
         captured["body"] = request.content
         return httpx.Response(200, json={"calendars": {"cal1": {"busy": []}}})
 
-    _mock_client(monkeypatch, handler)
+    mock_http(monkeypatch, handler)
 
     result = await gcal.fetch_freebusy("token", "cal1")
 
@@ -74,7 +68,7 @@ async def test_fetch_freebusy_returns_json_body(monkeypatch):
 @pytest.mark.asyncio
 async def test_fetch_freebusy_raises_http_status_error_on_failure(monkeypatch):
     """Google 回 500 → 丟出錯誤，不能回傳空結果假裝成功。"""
-    _mock_client(monkeypatch, lambda request: httpx.Response(500))
+    mock_http(monkeypatch, lambda request: httpx.Response(500))
 
     with pytest.raises(httpx.HTTPStatusError):
         await gcal.fetch_freebusy("token", "cal1")
@@ -93,7 +87,7 @@ async def test_create_calendar_event_posts_summary_and_start_end_with_bearer_aut
         captured["body"] = request.content
         return httpx.Response(200, json={"id": "event-abc", "summary": "寫報告"})
 
-    _mock_client(monkeypatch, handler)
+    mock_http(monkeypatch, handler)
 
     result = await gcal.create_calendar_event(
         "my-token", "primary-cal-id", "寫報告", "2026-09-10T09:00:00Z", "2026-09-10T10:00:00Z"
@@ -109,7 +103,7 @@ async def test_create_calendar_event_posts_summary_and_start_end_with_bearer_aut
 @pytest.mark.asyncio
 async def test_create_calendar_event_raises_http_status_error_on_failure(monkeypatch):
     """Google 回 400（例如時間格式不對）→ 丟出錯誤，不能假裝建立成功。"""
-    _mock_client(monkeypatch, lambda request: httpx.Response(400, json={"error": "invalid time"}))
+    mock_http(monkeypatch, lambda request: httpx.Response(400, json={"error": "invalid time"}))
 
     with pytest.raises(httpx.HTTPStatusError):
         await gcal.create_calendar_event("token", "cal1", "任務", "2026-09-10T09:00:00Z", "2026-09-10T10:00:00Z")

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { watch } from 'vue';
 import { useUser } from '@clerk/vue';
 import { useGoogleCalendarAuth } from '@/composables/useGoogleCalendarAuth';
 import LoginRequiredCard from '~/components/LoginRequiredCard.vue';

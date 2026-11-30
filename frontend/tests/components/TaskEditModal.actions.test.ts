@@ -1,11 +1,10 @@
 // TaskEditModal.vue 怎麼呼叫 composable（composable 全部 mock）
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { shallowMount, flushPromises, enableAutoUnmount } from '@vue/test-utils'
-import { ref, computed, reactive, watch, defineComponent, h } from 'vue'
+import { ref, computed, reactive, defineComponent, h } from 'vue'
 
 import TaskEditModal from '~/components/tasks/TaskEditModal.vue'
 
-vi.stubGlobal('watch', watch)
 enableAutoUnmount(afterEach)
 
 // ---------- useTaskForm mock ----------

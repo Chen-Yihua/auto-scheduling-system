@@ -26,7 +26,7 @@ ASSIGNMENT = {
 
 
 @pytest.mark.asyncio
-async def test_sync_moodle_assignments(monkeypatch, logged_in_user, clean_platform_data):
+async def test_sync_moodle_assignments(monkeypatch, logged_in_user):
     """AC24：POST /moodle/sync 即時抓作業、寫進資料庫，回 200 和作業清單，並帶 X-Data-Stale、X-Synced-At。"""
     await link_account("moodle", {"username": "stu001", "password": "pw"})
     await reset_items(database.db.moodle_assignments, None)
@@ -49,7 +49,7 @@ async def test_sync_moodle_assignments(monkeypatch, logged_in_user, clean_platfo
 
 
 @pytest.mark.asyncio
-async def test_sync_moodle_twice_fetches_twice(monkeypatch, logged_in_user, clean_platform_data):
+async def test_sync_moodle_twice_fetches_twice(monkeypatch, logged_in_user):
     """AC25：剛同步過（15 分鐘內）又按立即同步，仍要即時抓資料，不經過快取。"""
     await link_account("moodle", {"username": "stu001", "password": "pw"})
     await reset_items(database.db.moodle_assignments, None)
@@ -99,7 +99,7 @@ from unittest.mock import MagicMock
 from selenium.common.exceptions import TimeoutException, WebDriverException
 
 import platforms.moodle as moodle_platform
-from tests.integration.platform_http_fakes import clean_platform_data, link_account, reset_items, skip_retry_delay  # noqa: F401
+from tests.integration.platform_http_fakes import link_account, reset_items, skip_retry_delay
 
 OLD_MOODLE_ITEM = {"id": "https://moodle.nccu.edu.tw/mod/assign/view.php?id=9", "course_name": "課",
                    "title": "舊作業", "url": "https://moodle.nccu.edu.tw/mod/assign/view.php?id=9", "due_date": "無截止日期"}
@@ -139,7 +139,7 @@ MOODLE_FETCH_CASES = [
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("browser, attempts, status_code, error_code, _", MOODLE_FETCH_CASES)
-async def test_moodle_fetch_error_without_cached_data(monkeypatch, logged_in_user, browser, attempts, status_code, error_code, _, clean_platform_data):
+async def test_moodle_fetch_error_without_cached_data(monkeypatch, logged_in_user, browser, attempts, status_code, error_code, _):
     """AC28：POST /moodle/sync 沒有舊資料時，只有停在登入頁才是 REAUTH_REQUIRED；導向別處、逾時不要求重新連結；detail 不帶 Moodle 帳號。"""
     await link_account("moodle", {"username": "stu-secret-name", "password": "pw"})
     await reset_items(database.db.moodle_assignments, None)
@@ -159,7 +159,7 @@ async def test_moodle_fetch_error_without_cached_data(monkeypatch, logged_in_use
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("browser, attempts, _, error_code, auth_error", MOODLE_FETCH_CASES)
-async def test_moodle_fetch_error_with_cached_data(monkeypatch, logged_in_user, browser, attempts, _, error_code, auth_error, clean_platform_data):
+async def test_moodle_fetch_error_with_cached_data(monkeypatch, logged_in_user, browser, attempts, _, error_code, auth_error):
     """AC27：POST /moodle/sync 失敗但有舊資料時回舊資料，只有停在登入頁設 X-Auth-Error。"""
     await link_account("moodle", {"username": "stu001", "password": "pw"})
     await reset_items(database.db.moodle_assignments, OLD_MOODLE_ITEM)

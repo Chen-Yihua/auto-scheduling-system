@@ -94,8 +94,3 @@ async def start_after(previous_entered: asyncio.Event | None, coro) -> asyncio.T
         await previous_entered.wait()
         await asyncio.sleep(0.005)
     return asyncio.create_task(coro)
-
-
-async def cleanup() -> None:
-    await db.linkedAccounts.delete_many({"clerk_id": USER})
-    await db.github_issues.delete_many({"user_id": USER})

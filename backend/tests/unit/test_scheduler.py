@@ -589,7 +589,6 @@ def test_daily_max_minutes_counts_days_in_user_local_time():
     assert result["unscheduled"] == []
 
 
-
 # ---------- check_suggestion_still_valid：確認排程前檢查快照還能不能照寫 ----------
 
 CHECK_NOW = datetime(2026, 9, 10, 8, 0, tzinfo=timezone.utc)

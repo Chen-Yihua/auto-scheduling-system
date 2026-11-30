@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ref, computed, onMounted } from 'vue';
 import CardTitle from '~/components/CardTitle.vue';
 import type { DailyChallenge } from '~/types/leetcode';
 import { leetcodeDifficultyLabel } from '~/utils/labels';

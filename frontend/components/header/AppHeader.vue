@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { watch } from 'vue';
 import AccountSettings from './AccountSettings.vue';
 import { useUser } from '@clerk/vue';
 import { useUserSync } from '~/composables/useUserSync';

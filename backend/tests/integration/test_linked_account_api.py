@@ -7,7 +7,10 @@ from httpx._transports.asgi import ASGITransport
 from main import app
 from crud import linked_account as linked_mod
 import platforms.github as github_platform
+from core.database import db
 from schemas.linked_account import LinkedAccountCreate
+
+pytestmark = pytest.mark.usefixtures("no_sync_after_link")
 
 test_account = LinkedAccountCreate(
     platform="github",
@@ -19,48 +22,33 @@ test_account = LinkedAccountCreate(
 
 @pytest.mark.asyncio
 async def test_create_linked_account(monkeypatch, logged_in_user):
-    """POST /users/me/linked-accounts/：建立 GitHub 綁定帳號成功，回 201。"""
+    """POST /users/me/linked-accounts/：建立 GitHub 綁定帳號成功，回 201，存在這個使用者底下。"""
     async def mock_fetch(token):
         return {"username": "mock_user", "avatar_url": "https://mock.avatar"}
 
     monkeypatch.setattr(github_platform, "fetch_github_userinfo", mock_fetch)
 
-    async def mock_insert_one(doc):
-        return type("Mock", (), {"inserted_id": "test_user_123_github"})()
-
-    monkeypatch.setattr(linked_mod.database.db.linkedAccounts, "insert_one", mock_insert_one)
-
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
         res = await ac.post("/users/me/linked-accounts/", json=test_account.model_dump())
 
     assert res.status_code == status.HTTP_201_CREATED
+    assert res.json()["id"] == "test_user_123_github"
+    assert await db.linkedAccounts.find_one({"_id": "test_user_123_github", "clerk_id": "test_user_123"}) is not None
 
 
 @pytest.mark.asyncio
-async def test_get_linked_accounts(monkeypatch, logged_in_user):
+async def test_get_linked_accounts(logged_in_user):
     """GET /users/me/linked-accounts/：回傳目前使用者綁定的帳號清單。"""
-    # 定義 MockCursor 支援 async for
-    class MockCursor:
-        def __aiter__(self):
-            async def generator():
-                yield {
-                    "_id": "test_user_123_github",
-                    "platform": "github",
-                    "status": "connected",
-                    "username": "mock_user",
-                    "avatar_url": "https://mock.avatar"
-                }
-            return generator()
+    await db.linkedAccounts.insert_one({
+        "_id": "test_user_123_github", "clerk_id": "test_user_123", "platform": "github",
+        "status": "connected", "username": "mock_user", "avatar_url": "https://mock.avatar",
+    })
 
-    monkeypatch.setattr(linked_mod.database.db.linkedAccounts, "find", lambda q: MockCursor())
-
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
         res = await ac.get("/users/me/linked-accounts/")
 
     assert res.status_code == status.HTTP_200_OK
-    assert res.json()[0]["platform"] == "github"
+    assert [a["platform"] for a in res.json()] == ["github"]
 
 
 @pytest.mark.asyncio
@@ -124,12 +112,12 @@ async def test_update_linked_account_rejects_non_object_body(monkeypatch, logged
 
 @pytest.mark.asyncio
 async def test_get_linked_accounts_requires_login():
-    """沒帶登入 token → 被擋在門外（401/403），不能進到函式裡。"""
+    """沒帶登入 token → 被擋在門外（401），不能進到函式裡。"""
     # 這個測試刻意不用 logged_in_user，所以請求是沒登入的
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
         res = await ac.get("/users/me/linked-accounts/")
 
-    assert res.status_code in (status.HTTP_401_UNAUTHORIZED, status.HTTP_403_FORBIDDEN)
+    assert res.status_code == status.HTTP_401_UNAUTHORIZED
 
 
 @pytest.mark.asyncio
@@ -176,8 +164,8 @@ import pytest_asyncio
 
 import platforms.jira as jira_platform
 import platforms.moodle as moodle_platform
-from core.database import db
-from tests.integration.platform_http_fakes import UPSTREAM_SECRET_TEXT, clean_platform_data, link_account, response, use_fake_http  # noqa: F401
+from tests.http_mock import mock_http
+from tests.integration.platform_http_fakes import UPSTREAM_SECRET_TEXT, link_account, response
 
 
 def _dns_error() -> httpx.ConnectError:
@@ -190,36 +178,29 @@ def _dns_error() -> httpx.ConnectError:
         return e
 
 
-@pytest_asyncio.fixture
-async def no_linked_accounts():
-    await db.linkedAccounts.delete_many({"clerk_id": "test_user_123"})
-    yield
-    await db.linkedAccounts.delete_many({"clerk_id": "test_user_123"})
-
-
 GITHUB_PAYLOAD = {"platform": "github", "status": "connected", "username": "me", "apiKey": "ghp_new_token"}
 JIRA_PAYLOAD = {"platform": "jira", "status": "connected", "username": "me", "apiKey": "jira-key", "domain": "team.atlassian.net"}
 
 # (平台模組, 送出的內容, 平台的回應, 狀態碼, error_code)
 LINK_CASES = [
-    pytest.param(github_platform, GITHUB_PAYLOAD, response(401), 400, "INVALID_CREDENTIALS", id="github-401"),
-    pytest.param(jira_platform, JIRA_PAYLOAD, response(401), 400, "INVALID_CREDENTIALS", id="jira-401"),
-    pytest.param(github_platform, GITHUB_PAYLOAD, response(403), 400, "INVALID_CREDENTIALS", id="github-403-no-rate-limit"),
-    pytest.param(jira_platform, JIRA_PAYLOAD, response(404), 400, "INVALID_CREDENTIALS", id="jira-404"),
-    pytest.param(jira_platform, JIRA_PAYLOAD, _dns_error(), 400, "INVALID_CREDENTIALS", id="jira-dns-not-found"),
-    pytest.param(jira_platform, JIRA_PAYLOAD, httpx.ConnectError("connection refused"), 502, "UPSTREAM_ERROR", id="jira-connect-error"),
-    pytest.param(github_platform, GITHUB_PAYLOAD, httpx.ConnectError("connection refused"), 502, "UPSTREAM_ERROR", id="github-connect-error"),
-    pytest.param(github_platform, GITHUB_PAYLOAD, httpx.ReadTimeout("timed out"), 504, "UPSTREAM_TIMEOUT", id="github-timeout"),
-    pytest.param(github_platform, GITHUB_PAYLOAD, response(503), 502, "UPSTREAM_ERROR", id="github-5xx"),
-    pytest.param(jira_platform, JIRA_PAYLOAD, response(500), 502, "UPSTREAM_ERROR", id="jira-5xx"),
-    pytest.param(github_platform, GITHUB_PAYLOAD, response(429), 429, "RATE_LIMITED", id="github-429"),
-    pytest.param(jira_platform, JIRA_PAYLOAD, response(429), 429, "RATE_LIMITED", id="jira-429"),
-    pytest.param(github_platform, GITHUB_PAYLOAD, response(403, {"x-ratelimit-remaining": "0"}), 429, "RATE_LIMITED", id="github-403-rate-limit"),
-    pytest.param(github_platform, GITHUB_PAYLOAD, response(400), 500, "INTERNAL_ERROR", id="github-400"),
-    pytest.param(jira_platform, JIRA_PAYLOAD, response(400), 500, "INTERNAL_ERROR", id="jira-400"),
-    pytest.param(github_platform, GITHUB_PAYLOAD, response(404), 502, "UPSTREAM_ERROR", id="github-404"),
-    pytest.param(github_platform, GITHUB_PAYLOAD, response(302), 502, "UPSTREAM_ERROR", id="github-3xx"),
-    pytest.param(github_platform, GITHUB_PAYLOAD, response(200, content=f"<html>{UPSTREAM_SECRET_TEXT}".encode()), 502, "UPSTREAM_ERROR", id="github-not-json"),
+    pytest.param(GITHUB_PAYLOAD, response(401), 400, "INVALID_CREDENTIALS", id="github-401"),
+    pytest.param(JIRA_PAYLOAD, response(401), 400, "INVALID_CREDENTIALS", id="jira-401"),
+    pytest.param(GITHUB_PAYLOAD, response(403), 400, "INVALID_CREDENTIALS", id="github-403-no-rate-limit"),
+    pytest.param(JIRA_PAYLOAD, response(404), 400, "INVALID_CREDENTIALS", id="jira-404"),
+    pytest.param(JIRA_PAYLOAD, _dns_error(), 400, "INVALID_CREDENTIALS", id="jira-dns-not-found"),
+    pytest.param(JIRA_PAYLOAD, httpx.ConnectError("connection refused"), 502, "UPSTREAM_ERROR", id="jira-connect-error"),
+    pytest.param(GITHUB_PAYLOAD, httpx.ConnectError("connection refused"), 502, "UPSTREAM_ERROR", id="github-connect-error"),
+    pytest.param(GITHUB_PAYLOAD, httpx.ReadTimeout("timed out"), 504, "UPSTREAM_TIMEOUT", id="github-timeout"),
+    pytest.param(GITHUB_PAYLOAD, response(503), 502, "UPSTREAM_ERROR", id="github-5xx"),
+    pytest.param(JIRA_PAYLOAD, response(500), 502, "UPSTREAM_ERROR", id="jira-5xx"),
+    pytest.param(GITHUB_PAYLOAD, response(429), 429, "RATE_LIMITED", id="github-429"),
+    pytest.param(JIRA_PAYLOAD, response(429), 429, "RATE_LIMITED", id="jira-429"),
+    pytest.param(GITHUB_PAYLOAD, response(403, {"x-ratelimit-remaining": "0"}), 429, "RATE_LIMITED", id="github-403-rate-limit"),
+    pytest.param(GITHUB_PAYLOAD, response(400), 500, "INTERNAL_ERROR", id="github-400"),
+    pytest.param(JIRA_PAYLOAD, response(400), 500, "INTERNAL_ERROR", id="jira-400"),
+    pytest.param(GITHUB_PAYLOAD, response(404), 502, "UPSTREAM_ERROR", id="github-404"),
+    pytest.param(GITHUB_PAYLOAD, response(302), 502, "UPSTREAM_ERROR", id="github-3xx"),
+    pytest.param(GITHUB_PAYLOAD, response(200, content=f"<html>{UPSTREAM_SECRET_TEXT}".encode()), 502, "UPSTREAM_ERROR", id="github-not-json"),
 ]
 
 # 不是 REAUTH_REQUIRED、INVALID_CREDENTIALS 的列，detail 不能有這些說法
@@ -227,10 +208,10 @@ CREDENTIAL_WORDS = ("授權已失效", "帳號或密碼錯誤", "token 無效", 
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("module, payload, outcome, status_code, error_code", LINK_CASES)
-async def test_link_account_error_codes(monkeypatch, logged_in_user, no_linked_accounts, module, payload, outcome, status_code, error_code, clean_platform_data):
+@pytest.mark.parametrize("payload, outcome, status_code, error_code", LINK_CASES)
+async def test_link_account_error_codes(monkeypatch, logged_in_user, payload, outcome, status_code, error_code):
     """AC1、AC10：連結帳號時每種平台回應的 error_code 不同，狀態碼照 error_code 查表；detail 不帶平台回應原文。"""
-    use_fake_http(monkeypatch, module, outcome)
+    mock_http(monkeypatch, outcome)
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
         res = await ac.post("/users/me/linked-accounts/", json=payload)
@@ -244,9 +225,9 @@ async def test_link_account_error_codes(monkeypatch, logged_in_user, no_linked_a
 
 
 @pytest.mark.asyncio
-async def test_link_github_403_without_rate_limit_explains_missing_permission(monkeypatch, logged_in_user, no_linked_accounts, clean_platform_data):
+async def test_link_github_403_without_rate_limit_explains_missing_permission(monkeypatch, logged_in_user):
     """AC16：連結時沒有限流特徵的 403，detail 說明 token 權限不足、請換有權限的 token。"""
-    use_fake_http(monkeypatch, github_platform, response(403))
+    mock_http(monkeypatch, response(403))
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
         res = await ac.post("/users/me/linked-accounts/", json=GITHUB_PAYLOAD)
@@ -285,7 +266,7 @@ MOODLE_PAYLOAD = {"platform": "moodle", "status": "connected", "username": "stu-
     pytest.param({"error": "timeout"}, 504, "UPSTREAM_TIMEOUT", id="selenium-timeout"),
     pytest.param({"error": "webdriver"}, 502, "UPSTREAM_ERROR", id="webdriver-error"),
 ])
-async def test_link_moodle_error_codes(monkeypatch, logged_in_user, no_linked_accounts, browser, status_code, error_code, clean_platform_data):
+async def test_link_moodle_error_codes(monkeypatch, logged_in_user, browser, status_code, error_code):
     """AC8、AC16、AC22：連結 Moodle 時帳密錯、導向別處、逾時、WebDriver 錯誤的 error_code 不同；detail 不帶 Moodle 帳號。"""
     from selenium.common.exceptions import TimeoutException, WebDriverException
     if browser.get("error") == "timeout":
@@ -306,10 +287,10 @@ async def test_link_moodle_error_codes(monkeypatch, logged_in_user, no_linked_ac
 
 
 @pytest.mark.asyncio
-async def test_patch_jira_domain_only_rejected_with_stored_key_is_invalid_credentials(monkeypatch, logged_in_user, no_linked_accounts, clean_platform_data):
+async def test_patch_jira_domain_only_rejected_with_stored_key_is_invalid_credentials(monkeypatch, logged_in_user):
     """只改 Jira 網域、用已存的 API key 驗證被拒（401）→ 400 INVALID_CREDENTIALS。"""
     await link_account("jira", {"apiKey": "stored-key", "domain": "old.atlassian.net"})
-    use_fake_http(monkeypatch, jira_platform, response(401))
+    mock_http(monkeypatch, response(401))
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
         res = await ac.patch("/users/me/linked-accounts/jira", json={"domain": "new.atlassian.net"})
@@ -319,7 +300,7 @@ async def test_patch_jira_domain_only_rejected_with_stored_key_is_invalid_creden
 
 
 @pytest.mark.asyncio
-async def test_patch_moodle_username_only_rejected_is_invalid_credentials(monkeypatch, logged_in_user, no_linked_accounts, clean_platform_data):
+async def test_patch_moodle_username_only_rejected_is_invalid_credentials(monkeypatch, logged_in_user):
     """只改 Moodle 帳號、用已存的密碼驗證停在登入頁 → 400 INVALID_CREDENTIALS。"""
     await link_account("moodle", {"username": "old", "password": "stored-pw"})
     _fake_moodle_browser(monkeypatch, final_url="https://i.nccu.edu.tw/Login.aspx")
@@ -332,7 +313,7 @@ async def test_patch_moodle_username_only_rejected_is_invalid_credentials(monkey
 
 
 @pytest.mark.asyncio
-async def test_patch_with_undecryptable_stored_credentials_is_reauth_required(monkeypatch, logged_in_user, no_linked_accounts, caplog, clean_platform_data):
+async def test_patch_with_undecryptable_stored_credentials_is_reauth_required(monkeypatch, logged_in_user, caplog):
     """PATCH 用已存的憑證驗證但解不開 → 409 REAUTH_REQUIRED；記 warning、不刪憑證。"""
     await link_account("jira", {"apiKey": "stored-key", "domain": "old.atlassian.net"})
     await db.linkedAccounts.update_one({"_id": "test_user_123_jira"}, {"$set": {"apiKey": "broken-cipher"}})
@@ -348,7 +329,7 @@ async def test_patch_with_undecryptable_stored_credentials_is_reauth_required(mo
 
 
 @pytest.mark.asyncio
-async def test_patch_without_fields_is_invalid_request(logged_in_user, no_linked_accounts, clean_platform_data):
+async def test_patch_without_fields_is_invalid_request(logged_in_user):
     """AC1：沒有可更新的欄位 → 400 INVALID_REQUEST，和「帳號不存在」（404 NOT_FOUND）分得出來。"""
     await link_account("github", {"apiKey": "tok"})
 
@@ -383,7 +364,7 @@ async def test_link_account_missing_field_does_not_echo_credentials(logged_in_us
 # ---------- 帳號列表：解不開的帳號標 needs_reauth ----------
 
 @pytest.mark.asyncio
-async def test_list_marks_undecryptable_account_and_reauth_by_patch(monkeypatch, logged_in_user, no_linked_accounts, caplog, clean_platform_data):
+async def test_list_marks_undecryptable_account_and_reauth_by_patch(monkeypatch, logged_in_user, caplog):
     """AC9、AC10：一個帳號解不開時列表照常 200，該帳號 needs_reauth 且沒有憑證欄位、其他帳號照常；填完整憑證 PATCH 後恢復。"""
     await link_account("jira", {"apiKey": "jira-key", "domain": "team.atlassian.net"})
     await db.linkedAccounts.insert_one({
@@ -405,7 +386,7 @@ async def test_list_marks_undecryptable_account_and_reauth_by_patch(monkeypatch,
     assert any(r.levelno == logging.WARNING for r in caplog.records)
     assert (await db.linkedAccounts.find_one({"_id": "test_user_123_github"}))["apiKey"] == "cipher-from-another-key"
 
-    use_fake_http(monkeypatch, github_platform, response(200, json_body={"login": "me", "avatar_url": ""}))
+    mock_http(monkeypatch, response(200, json_body={"login": "me", "avatar_url": ""}))
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
         patched = await ac.patch("/users/me/linked-accounts/github", json={"apiKey": "ghp_fresh"})
         after = await ac.get("/users/me/linked-accounts/")
@@ -415,7 +396,7 @@ async def test_list_marks_undecryptable_account_and_reauth_by_patch(monkeypatch,
 
 
 @pytest.mark.asyncio
-async def test_list_returns_500_when_encryption_key_missing(monkeypatch, logged_in_user, no_linked_accounts, clean_platform_data):
+async def test_list_returns_500_when_encryption_key_missing(monkeypatch, logged_in_user):
     """AC18：伺服器沒設加密金鑰等其他例外 → 500 INTERNAL_ERROR，帳號不被標成要重新連結。"""
     await link_account("github", {"apiKey": "tok"})
     monkeypatch.delenv("SECRET_ENCRYPTION_KEY")
@@ -430,16 +411,16 @@ async def test_list_returns_500_when_encryption_key_missing(monkeypatch, logged_
 # ---------- 外部限流帶 Retry-After（AC5）----------
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("module, payload, outcome, retry_after", [
-    pytest.param(github_platform, GITHUB_PAYLOAD, response(429, {"Retry-After": "12"}), "12", id="github-429-seconds"),
-    pytest.param(github_platform, GITHUB_PAYLOAD, response(403, {"retry-after": "7"}), "7", id="github-403-secondary-seconds"),
-    pytest.param(jira_platform, JIRA_PAYLOAD, response(429, {"Retry-After": "20"}), "20", id="jira-429-seconds"),
-    pytest.param(jira_platform, JIRA_PAYLOAD, response(429), None, id="jira-429-without"),
-    pytest.param(github_platform, GITHUB_PAYLOAD, response(429, {"Retry-After": "Wed, 21 Oct 2026 07:28:00 GMT"}), None, id="github-429-http-date"),
+@pytest.mark.parametrize("payload, outcome, retry_after", [
+    pytest.param(GITHUB_PAYLOAD, response(429, {"Retry-After": "12"}), "12", id="github-429-seconds"),
+    pytest.param(GITHUB_PAYLOAD, response(403, {"retry-after": "7"}), "7", id="github-403-secondary-seconds"),
+    pytest.param(JIRA_PAYLOAD, response(429, {"Retry-After": "20"}), "20", id="jira-429-seconds"),
+    pytest.param(JIRA_PAYLOAD, response(429), None, id="jira-429-without"),
+    pytest.param(GITHUB_PAYLOAD, response(429, {"Retry-After": "Wed, 21 Oct 2026 07:28:00 GMT"}), None, id="github-429-http-date"),
 ])
-async def test_link_account_rate_limited_forwards_retry_after_seconds(monkeypatch, logged_in_user, no_linked_accounts, module, payload, outcome, retry_after, clean_platform_data):
+async def test_link_account_rate_limited_forwards_retry_after_seconds(monkeypatch, logged_in_user, payload, outcome, retry_after):
     """AC5：連結帳號時平台限流 → 429 RATE_LIMITED；帶秒數的 Retry-After 原樣帶上，沒帶或日期格式不帶。"""
-    use_fake_http(monkeypatch, module, outcome)
+    mock_http(monkeypatch, outcome)
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
         res = await ac.post("/users/me/linked-accounts/", json=payload)

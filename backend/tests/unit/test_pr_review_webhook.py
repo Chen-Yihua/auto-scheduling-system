@@ -5,6 +5,7 @@ import httpx
 import pytest
 from core.errors import AppError
 from unittest.mock import MagicMock
+from tests.http_mock import mock_http
 
 import routers.pr_review_webhook as webhook_router
 
@@ -18,31 +19,26 @@ class FakeRequest:
         return self._raw
 
 
-class FakeAsyncClient:
-    """取代 httpx.AsyncClient：get/post 轉給測試設定的同步函式，並記下建立時帶的參數。"""
-    created = []
-    get_handler = staticmethod(lambda url, **k: MagicMock(json=lambda: [{"filename": "app.py"}]))
-    post_handler = staticmethod(lambda url, **k: MagicMock())
+class FakeGithubAndDiscord:
+    """假的 GitHub 與 Discord：記下貼到 Discord 的內容與 PR 留言。files、discord 是 httpx.Response 或要丟的 httpx 例外。"""
 
-    def __init__(self, *a, **kwargs):
-        FakeAsyncClient.created.append(kwargs)
+    def __init__(self, monkeypatch, files=None, discord=None):
+        self.files = files or httpx.Response(200, json=[{"filename": "app.py"}])
+        self.discord = discord or httpx.Response(204)
+        self.discord_posts: list[tuple[str, dict]] = []
+        self.comments: list[str] = []
+        self.requests = mock_http(monkeypatch, self._answer)
 
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *a):
-        pass
-
-    async def get(self, url, **k):
-        return self.get_handler(url, **k)
-
-    async def post(self, url, **k):
-        return self.post_handler(url, **k)
-
-
-def _patch_http(monkeypatch, method, handler):
-    monkeypatch.setattr(FakeAsyncClient, f"{method}_handler", staticmethod(handler))
-    monkeypatch.setattr(webhook_router.httpx, "AsyncClient", FakeAsyncClient)
+    def _answer(self, request: httpx.Request):
+        if request.method == "GET" and request.url.path.endswith("/files"):
+            return self.files
+        if request.method == "POST" and request.url.host == "discord.com":
+            self.discord_posts.append((str(request.url), json.loads(request.content)))
+            return self.discord
+        if request.method == "POST" and request.url.path.endswith("/comments"):
+            self.comments.append(json.loads(request.content)["body"])
+            return httpx.Response(201)
+        raise AssertionError(f"沒預期的請求：{request.method} {request.url}")
 
 
 def _patch_gemini(monkeypatch, fake):
@@ -101,14 +97,12 @@ async def test_open_pr_posts_to_configured_mr_webhook(monkeypatch):
     monkeypatch.setattr(webhook_router, "MAIN_WEBHOOK_URL", None)
     monkeypatch.setenv("GITHUB_BOT_TOKEN", "dummy")
 
-    posted_urls = []
-    _patch_http(monkeypatch, "get", lambda *a, **k: MagicMock(json=lambda: [{"filename": "app.py"}]))
-    _patch_http(monkeypatch, "post", lambda url, **k: posted_urls.append(url) or MagicMock())
+    http = FakeGithubAndDiscord(monkeypatch)
     _mock_gemini_response(monkeypatch)
 
     await _call_webhook(monkeypatch, _pr_payload("opened"))
 
-    assert "https://discord.com/api/webhooks/test/mr" in posted_urls
+    assert [url for url, _ in http.discord_posts] == ["https://discord.com/api/webhooks/test/mr"]
 
 
 @pytest.mark.asyncio
@@ -118,13 +112,7 @@ async def test_open_pr_falls_back_when_fetching_changed_files_fails(monkeypatch)
     monkeypatch.setattr(webhook_router, "MAIN_WEBHOOK_URL", None)
     monkeypatch.setenv("GITHUB_BOT_TOKEN", "dummy")
 
-    def raise_error(*a, **k):
-        raise ConnectionError("GitHub API 連不上")
-
-    _patch_http(monkeypatch, "get", raise_error)
-
-    posted = []
-    _patch_http(monkeypatch, "post", lambda url, **k: posted.append((url, k)) or MagicMock())
+    http = FakeGithubAndDiscord(monkeypatch, files=httpx.ConnectError("GitHub API 連不上"))
 
     captured_prompt = {}
 
@@ -141,7 +129,7 @@ async def test_open_pr_falls_back_when_fetching_changed_files_fails(monkeypatch)
     # 不會因為抓變更檔案出錯而讓整支處理當掉
     await _call_webhook(monkeypatch, _pr_payload("opened"))
 
-    assert "https://discord.com/api/webhooks/test/mr" in [url for url, _ in posted]
+    assert [url for url, _ in http.discord_posts] == ["https://discord.com/api/webhooks/test/mr"]
     assert "無法取得變更檔案" in captured_prompt["contents"]
 
 
@@ -152,15 +140,13 @@ async def test_open_pr_skips_discord_when_webhook_not_configured(monkeypatch):
     monkeypatch.setattr(webhook_router, "MAIN_WEBHOOK_URL", None)
     monkeypatch.setenv("GITHUB_BOT_TOKEN", "dummy")
 
-    posted_urls = []
-    _patch_http(monkeypatch, "get", lambda *a, **k: MagicMock(json=lambda: [{"filename": "app.py"}]))
-    _patch_http(monkeypatch, "post", lambda url, **k: posted_urls.append(url) or MagicMock())
+    http = FakeGithubAndDiscord(monkeypatch)
     _mock_gemini_response(monkeypatch)
 
     await _call_webhook(monkeypatch, _pr_payload("opened"))
 
-    # 沒設定 webhook 網址就不該對任何 discord.com 網址發送
-    assert not any("discord.com" in url for url in posted_urls)
+    assert http.discord_posts == []
+    assert len(http.comments) == 1
 
 
 # ========== merge 到 main：合併通知用的 Discord webhook ==========
@@ -171,13 +157,11 @@ async def test_merge_to_main_posts_to_configured_main_webhook(monkeypatch):
     monkeypatch.setattr(webhook_router, "DISCORD_WEBHOOK_URL", None)
     monkeypatch.setattr(webhook_router, "MAIN_WEBHOOK_URL", "https://discord.com/api/webhooks/test/main")
 
-    posted = []
-    _patch_http(monkeypatch, "post", lambda url, **k: posted.append((url, k)) or MagicMock())
+    http = FakeGithubAndDiscord(monkeypatch)
 
     await _call_webhook(monkeypatch, _pr_payload("closed", merged=True, base_ref="main"))
 
-    assert len(posted) == 1
-    assert posted[0][0] == "https://discord.com/api/webhooks/test/main"
+    assert [url for url, _ in http.discord_posts] == ["https://discord.com/api/webhooks/test/main"]
 
 
 @pytest.mark.asyncio
@@ -186,12 +170,11 @@ async def test_merge_to_main_skips_discord_when_webhook_not_configured(monkeypat
     monkeypatch.setattr(webhook_router, "DISCORD_WEBHOOK_URL", None)
     monkeypatch.setattr(webhook_router, "MAIN_WEBHOOK_URL", None)
 
-    posted = []
-    _patch_http(monkeypatch, "post", lambda url, **k: posted.append(url) or MagicMock())
+    http = FakeGithubAndDiscord(monkeypatch)
 
     await _call_webhook(monkeypatch, _pr_payload("closed", merged=True, base_ref="main"))
 
-    assert posted == []
+    assert http.requests == []
 
 
 @pytest.mark.asyncio
@@ -200,13 +183,11 @@ async def test_closed_but_not_merged_does_not_post_merge_notification(monkeypatc
     monkeypatch.setattr(webhook_router, "DISCORD_WEBHOOK_URL", None)
     monkeypatch.setattr(webhook_router, "MAIN_WEBHOOK_URL", "https://discord.com/api/webhooks/test/main")
 
-    posted = []
-    _patch_http(monkeypatch, "post", lambda url, **k: posted.append(url) or MagicMock())
+    http = FakeGithubAndDiscord(monkeypatch)
 
-    # PR 被關掉但沒有 merge
     await _call_webhook(monkeypatch, _pr_payload("closed", merged=False, base_ref="main"))
 
-    assert posted == []
+    assert http.requests == []
 
 
 @pytest.mark.asyncio
@@ -226,16 +207,8 @@ async def test_gemini_failure_does_not_leak_exception_detail_to_public_comment(m
     monkeypatch.setattr(webhook_router, "MAIN_WEBHOOK_URL", None)
     monkeypatch.setenv("GITHUB_BOT_TOKEN", "dummy")
 
-    _patch_http(monkeypatch, "get", lambda *a, **k: MagicMock(json=lambda: [{"filename": "app.py"}]))
-
-    posted_comments = []
-
-    def fake_post(url, **kwargs):
-        if "/comments" in url:
-            posted_comments.append(kwargs.get("json", {}).get("body", ""))
-        return MagicMock()
-
-    _patch_http(monkeypatch, "post", fake_post)
+    http = FakeGithubAndDiscord(monkeypatch)
+    posted_comments = http.comments
 
     secret_detail = "internal database connection string leaked: mongodb://user:pass@10.0.0.5"
 
@@ -312,36 +285,22 @@ async def test_webhook_accepts_correct_signature(monkeypatch):
 
 # ========== Gemini 格式錯誤、Discord 失敗時的處理 ==========
 
-def _setup_open_pr(monkeypatch, gemini_payload, discord_post):
-    """open PR 情境的共用設定：回傳一個 list，收集貼到 GitHub PR 的留言內容。"""
+def _setup_open_pr(monkeypatch, gemini_payload, discord=None) -> FakeGithubAndDiscord:
+    """open PR 情境的共用設定。"""
     monkeypatch.setattr(webhook_router, "DISCORD_WEBHOOK_URL", "https://discord.com/api/webhooks/test/mr")
     monkeypatch.setattr(webhook_router, "MAIN_WEBHOOK_URL", None)
-    _patch_http(monkeypatch, "get", lambda *a, **k: MagicMock(json=lambda: [{"filename": "app.py"}]))
     _patch_gemini(monkeypatch, lambda **kwargs: MagicMock(text=json.dumps(gemini_payload)))
-
-    github_comments = []
-
-    def fake_post(url, **k):
-        if "discord.com" in url:
-            return discord_post(url, **k)
-        github_comments.append(k["json"]["body"])
-        return MagicMock()
-
-    _patch_http(monkeypatch, "post", fake_post)
-    return github_comments
+    return FakeGithubAndDiscord(monkeypatch, discord=discord)
 
 
 @pytest.mark.asyncio
 async def test_open_pr_keeps_summary_comment_when_discord_fails(monkeypatch):
     """Discord 連不上 → 只影響 Discord 通知，PR 留言照樣貼出摘要，不能被換成「摘要產生失敗」。"""
-    def discord_down(url, **k):
-        raise httpx.ConnectError("Discord 連不上")
-
     github_comments = _setup_open_pr(
         monkeypatch,
         {"summary": "修正登入 bug", "frontend": None, "backend": None, "refactor": None},
-        discord_down,
-    )
+        httpx.ConnectError("Discord 連不上"),
+    ).comments
 
     await _call_webhook(monkeypatch, _pr_payload("opened"))
 
@@ -353,53 +312,39 @@ async def test_open_pr_keeps_summary_comment_when_discord_fails(monkeypatch):
 @pytest.mark.asyncio
 async def test_open_pr_reports_failure_when_gemini_omits_summary(monkeypatch):
     """Gemini 回傳的 JSON 少了必填的 summary → PR 留言改成「摘要產生失敗」，也不發 Discord。"""
-    discord_calls = []
-    github_comments = _setup_open_pr(
-        monkeypatch,
-        {"frontend": "改了按鈕"},
-        lambda url, **k: discord_calls.append(url) or MagicMock(),
-    )
+    http = _setup_open_pr(monkeypatch, {"frontend": "改了按鈕"})
 
     await _call_webhook(monkeypatch, _pr_payload("opened"))
 
-    assert "自動摘要產生失敗" in github_comments[0]
-    assert discord_calls == []
+    assert "自動摘要產生失敗" in http.comments[0]
+    assert http.discord_posts == []
 
 
 @pytest.mark.asyncio
 async def test_open_pr_truncates_long_summary_to_discord_limits(monkeypatch):
     """Gemini 回很長的內容 → 截斷到 Discord 上限，否則 Discord 會整筆拒收；PR 留言則保留完整內容。"""
-    sent = []
     long_text = "很長的建議" * 500
-    github_comments = _setup_open_pr(
-        monkeypatch,
-        {"summary": long_text, "frontend": long_text, "backend": None, "refactor": None},
-        lambda url, **k: sent.append(k["json"]) or MagicMock(),
-    )
+    http = _setup_open_pr(monkeypatch, {"summary": long_text, "frontend": long_text, "backend": None, "refactor": None})
 
     await _call_webhook(monkeypatch, _pr_payload("opened"))
 
-    embed = sent[0]["embeds"][0]
+    embed = http.discord_posts[0][1]["embeds"][0]
     assert len(embed["description"]) <= webhook_router.DISCORD_DESCRIPTION_LIMIT
     assert all(len(f["value"]) <= webhook_router.DISCORD_FIELD_LIMIT for f in embed["fields"])
-    assert long_text in github_comments[0]
+    assert long_text in http.comments[0]
 
 
 @pytest.mark.asyncio
 async def test_open_pr_outbound_http_calls_all_set_timeout(monkeypatch):
     """打 GitHub、Discord 都要設 timeout，對方不回應時才不會一直卡住。"""
-    monkeypatch.setattr(FakeAsyncClient, "created", [])
-    _setup_open_pr(
-        monkeypatch,
-        {"summary": "摘要", "frontend": None, "backend": None, "refactor": None},
-        lambda url, **k: MagicMock(),
-    )
+    http = _setup_open_pr(monkeypatch, {"summary": "摘要", "frontend": None, "backend": None, "refactor": None})
 
     await _call_webhook(monkeypatch, _pr_payload("opened"))
 
-    # 抓變更檔案、Discord、PR 留言
-    assert len(FakeAsyncClient.created) == 3
-    assert all(kwargs.get("timeout") for kwargs in FakeAsyncClient.created)
+    # 抓變更檔案、Discord、PR 留言；沒設的話會是 httpx 預設的 5 秒
+    expected = {webhook_router.GITHUB_TIMEOUT_SECONDS, webhook_router.DISCORD_TIMEOUT_SECONDS}
+    assert len(http.requests) == 3
+    assert all(r.extensions["timeout"]["read"] in expected for r in http.requests)
 
 
 # ========== 沒設定密鑰：啟動時記一次 error log ==========

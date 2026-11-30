@@ -12,18 +12,9 @@ from httpx._transports.asgi import ASGITransport
 from main import app
 from core.database import db
 from core.datetimes import to_utc_datetime
-from core.security import get_current_clerk_user
 
-SCENARIO_USER = {"sub": "scenario_user_manual_task"}
-
-
-@pytest.fixture(autouse=True)
-def _override_auth():
-    async def mock_get_user():
-        return SCENARIO_USER
-    app.dependency_overrides[get_current_clerk_user] = mock_get_user
-    yield
-    app.dependency_overrides.pop(get_current_clerk_user, None)
+USER_ID = "test_user_123"  # conftest 的 logged_in_user
+pytestmark = pytest.mark.usefixtures("logged_in_user")
 
 
 @pytest.mark.asyncio
@@ -35,7 +26,7 @@ async def test_manual_task_full_lifecycle():
         create_res = await ac.post(
             "/manual-tasks/",
             json={
-                "user_id": SCENARIO_USER["sub"],
+                "user_id": USER_ID,
                 "title": "情境測試：期末報告",
                 "description": "整理資料並簡報",
                 "status": "To Do",
@@ -65,7 +56,7 @@ async def test_manual_task_full_lifecycle():
         update_res = await ac.put(
             f"/manual-tasks/{task_id}",
             json={
-                "user_id": SCENARIO_USER["sub"],
+                "user_id": USER_ID,
                 "title": "情境測試：期末報告（已延期）",
                 "description": "整理資料並簡報",
                 "status": "To Do",
@@ -117,7 +108,7 @@ async def test_manual_task_ai_inference_fills_missing_fields_and_survives_full_l
             create_res = await ac.post(
                 "/manual-tasks/",
                 json={
-                    "user_id": SCENARIO_USER["sub"],
+                    "user_id": USER_ID,
                     "title": "情境測試：AI 推斷任務",
                     "description": "沒填優先度跟時長",
                     "status": "To Do",
@@ -152,7 +143,7 @@ async def test_staged_task_delete_parent_fails_midway_then_retry_succeeds(monkey
     import services.google_calendar as calendar_service
 
     await db.googleCalendarTokens.update_one(
-        {"_id": SCENARIO_USER["sub"]},
+        {"_id": USER_ID},
         {"$set": {"access_token": encrypt_secret("token")}},
         upsert=True,
     )
@@ -178,39 +169,35 @@ async def test_staged_task_delete_parent_fails_midway_then_retry_succeeds(monkey
     monkeypatch.setattr(calendar_service, "fetch_google_calendar_list", fake_calendar_list)
     monkeypatch.setattr(calendar_service, "delete_calendar_event", fake_delete_event)
 
-    try:
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
-            created = (await ac.post("/manual-tasks/", json={
-                "title": "情境測試：分階段報告", "description": "",
-                "subtasks": [
-                    {"title": "階段一", "priority": "High", "duration": 60},
-                    {"title": "階段二", "priority": "High", "duration": 60},
-                ],
-            })).json()
-            parent_id = created["id"]
-            for subtask, event_id in zip(created["subtasks"], ["ev-1", "ev-2"]):
-                await db.manual_tasks.update_one({"_id": subtask["id"]}, {"$set": {"calendar_event_id": event_id}})
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        created = (await ac.post("/manual-tasks/", json={
+            "title": "情境測試：分階段報告", "description": "",
+            "subtasks": [
+                {"title": "階段一", "priority": "High", "duration": 60},
+                {"title": "階段二", "priority": "High", "duration": 60},
+            ],
+        })).json()
+        parent_id = created["id"]
+        for subtask, event_id in zip(created["subtasks"], ["ev-1", "ev-2"]):
+            await db.manual_tasks.update_one({"_id": subtask["id"]}, {"$set": {"calendar_event_id": event_id}})
 
-            # 主任務出現在列表，排程頁的資料帶主任務名稱和階段
-            listed = (await ac.get("/schedule/tasks")).json()
-            stage_rows = [t for t in listed if t.get("parent_id") == f"manual:{parent_id}"]
-            assert [(t["stage"], t["stage_count"], t["parent_title"]) for t in stage_rows] == [
-                (1, 2, "情境測試：分階段報告"), (2, 2, "情境測試：分階段報告"),
-            ]
+        # 主任務出現在列表，排程頁的資料帶主任務名稱和階段
+        listed = (await ac.get("/schedule/tasks")).json()
+        stage_rows = [t for t in listed if t.get("parent_id") == f"manual:{parent_id}"]
+        assert [(t["stage"], t["stage_count"], t["parent_title"]) for t in stage_rows] == [
+            (1, 2, "情境測試：分階段報告"), (2, 2, "情境測試：分階段報告"),
+        ]
 
-            first_try = await ac.delete(f"/manual-tasks/{parent_id}")
-            assert first_try.status_code == 502
-            assert "重試" in first_try.json()["detail"]
-            assert remaining_events == {"ev-2"}
-            assert len((await ac.get("/manual-tasks/me")).json()) == 3
+        first_try = await ac.delete(f"/manual-tasks/{parent_id}")
+        assert first_try.status_code == 502
+        assert "重試" in first_try.json()["detail"]
+        assert remaining_events == {"ev-2"}
+        assert len((await ac.get("/manual-tasks/me")).json()) == 3
 
-            retry = await ac.delete(f"/manual-tasks/{parent_id}")
-            assert retry.status_code == 200, retry.text
-            assert remaining_events == set()
-            assert (await ac.get("/manual-tasks/me")).json() == []
-    finally:
-        await db.googleCalendarTokens.delete_many({"_id": SCENARIO_USER["sub"]})
-        await db.manual_tasks.delete_many({"user_id": SCENARIO_USER["sub"]})
+        retry = await ac.delete(f"/manual-tasks/{parent_id}")
+        assert retry.status_code == 200, retry.text
+        assert remaining_events == set()
+        assert (await ac.get("/manual-tasks/me")).json() == []
 
 
 @pytest.mark.asyncio
@@ -224,7 +211,7 @@ async def test_issue30_ac13_ac14_plain_task_delete_fails_on_google_then_retry_su
     import services.google_calendar as calendar_service
 
     await db.googleCalendarTokens.update_one(
-        {"_id": SCENARIO_USER["sub"]},
+        {"_id": USER_ID},
         {"$set": {"access_token": encrypt_secret("token")}},
         upsert=True,
     )
@@ -250,26 +237,22 @@ async def test_issue30_ac13_ac14_plain_task_delete_fails_on_google_then_retry_su
     monkeypatch.setattr(calendar_service, "fetch_google_calendar_list", fake_calendar_list)
     monkeypatch.setattr(calendar_service, "delete_calendar_event", fake_delete_event)
 
-    try:
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
-            created = (await ac.post("/manual-tasks/", json={
-                "title": "情境測試：已排入的一般任務", "description": "", "status": "To Do", "priority": "High", "duration": 60,
-            })).json()
-            task_id = created["id"]
-            await db.manual_tasks.update_one({"_id": task_id}, {"$set": {"calendar_event_id": "ev-plain"}})
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        created = (await ac.post("/manual-tasks/", json={
+            "title": "情境測試：已排入的一般任務", "description": "", "status": "To Do", "priority": "High", "duration": 60,
+        })).json()
+        task_id = created["id"]
+        await db.manual_tasks.update_one({"_id": task_id}, {"$set": {"calendar_event_id": "ev-plain"}})
 
-            first_try = await ac.delete(f"/manual-tasks/{task_id}")
-            assert first_try.status_code == 502
-            assert "重試" in first_try.json()["detail"]
-            assert [t["id"] for t in (await ac.get("/manual-tasks/me")).json()] == [task_id]
+        first_try = await ac.delete(f"/manual-tasks/{task_id}")
+        assert first_try.status_code == 502
+        assert "重試" in first_try.json()["detail"]
+        assert [t["id"] for t in (await ac.get("/manual-tasks/me")).json()] == [task_id]
 
-            retry = await ac.delete(f"/manual-tasks/{task_id}")
-            assert retry.status_code == 200, retry.text
-            assert attempts == ["ev-plain", "ev-plain"]
-            assert (await ac.get("/manual-tasks/me")).json() == []
-    finally:
-        await db.googleCalendarTokens.delete_many({"_id": SCENARIO_USER["sub"]})
-        await db.manual_tasks.delete_many({"user_id": SCENARIO_USER["sub"]})
+        retry = await ac.delete(f"/manual-tasks/{task_id}")
+        assert retry.status_code == 200, retry.text
+        assert attempts == ["ev-plain", "ev-plain"]
+        assert (await ac.get("/manual-tasks/me")).json() == []
 
 
 def _assert_utc_string(value, expected: datetime):
@@ -289,86 +272,77 @@ async def _stored(task_id: str) -> dict:
 async def test_manual_task_times_read_from_db_are_utc():
     """AC4：任務從資料庫讀出後回應（ManualTaskOut）的 due_date、created、updated、completed_at 帶 UTC 時區，時間值和存的相同。"""
     due = datetime(2030, 1, 9, 16, 0, tzinfo=timezone.utc)
-    try:
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
-            create_res = await ac.post("/manual-tasks/", json={
-                "title": "情境測試：時區", "description": "", "status": "To Do",
-                "priority": "Medium", "duration": 30, "due_date": "2030-01-09T16:00:00Z",
-            })
-            assert create_res.status_code == status.HTTP_201_CREATED, create_res.text
-            task_id = create_res.json()["id"]
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        create_res = await ac.post("/manual-tasks/", json={
+            "title": "情境測試：時區", "description": "", "status": "To Do",
+            "priority": "Medium", "duration": 30, "due_date": "2030-01-09T16:00:00Z",
+        })
+        assert create_res.status_code == status.HTTP_201_CREATED, create_res.text
+        task_id = create_res.json()["id"]
 
-            done_res = await ac.put(f"/manual-tasks/{task_id}", json={"status": "Done"})
-            assert done_res.status_code == status.HTTP_200_OK, done_res.text
-            stored = await _stored(task_id)
+        done_res = await ac.put(f"/manual-tasks/{task_id}", json={"status": "Done"})
+        assert done_res.status_code == status.HTTP_200_OK, done_res.text
+        stored = await _stored(task_id)
 
-            [listed] = [t for t in (await ac.get("/manual-tasks/me")).json() if t["id"] == task_id]
-            single = (await ac.get(f"/manual-tasks/{task_id}")).json()
+        [listed] = [t for t in (await ac.get("/manual-tasks/me")).json() if t["id"] == task_id]
+        single = (await ac.get(f"/manual-tasks/{task_id}")).json()
 
-        for task in (done_res.json(), listed, single):
-            _assert_utc_string(task["due_date"], due)
-            for field in ("created", "updated", "completed_at"):
-                _assert_utc_string(task[field], to_utc_datetime(stored[field]))
-    finally:
-        await db.manual_tasks.delete_many({"user_id": SCENARIO_USER["sub"]})
+    for task in (done_res.json(), listed, single):
+        _assert_utc_string(task["due_date"], due)
+        for field in ("created", "updated", "completed_at"):
+            _assert_utc_string(task[field], to_utc_datetime(stored[field]))
 
 
 @pytest.mark.asyncio
 async def test_staged_task_times_read_from_db_are_utc():
     """AC4：新增子任務的回應（ManualTaskWithSubtasksOut）從資料庫讀出主任務與子任務，due_date、created、updated 帶 UTC 時區，時間值和存的相同。"""
-    try:
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
-            create_res = await ac.post("/manual-tasks/", json={
-                "title": "情境測試：階段時區", "description": "", "due_date": "2030-01-20T16:00:00Z",
-                "subtasks": [{
-                    "title": "階段一", "priority": "Medium", "duration": 30, "due_date": "2030-01-09T16:00:00Z",
-                }],
-            })
-            assert create_res.status_code == status.HTTP_201_CREATED, create_res.text
-            parent_id = create_res.json()["id"]
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        create_res = await ac.post("/manual-tasks/", json={
+            "title": "情境測試：階段時區", "description": "", "due_date": "2030-01-20T16:00:00Z",
+            "subtasks": [{
+                "title": "階段一", "priority": "Medium", "duration": 30, "due_date": "2030-01-09T16:00:00Z",
+            }],
+        })
+        assert create_res.status_code == status.HTTP_201_CREATED, create_res.text
+        parent_id = create_res.json()["id"]
 
-            add_res = await ac.post(f"/manual-tasks/{parent_id}/subtasks", json={
-                "title": "階段二", "priority": "Medium", "duration": 30, "due_date": "2030-01-10T16:00:00Z",
-            })
-            assert add_res.status_code == status.HTTP_201_CREATED, add_res.text
+        add_res = await ac.post(f"/manual-tasks/{parent_id}/subtasks", json={
+            "title": "階段二", "priority": "Medium", "duration": 30, "due_date": "2030-01-10T16:00:00Z",
+        })
+        assert add_res.status_code == status.HTTP_201_CREATED, add_res.text
 
-        parent = add_res.json()
-        assert len(parent["subtasks"]) == 2
-        for task in (parent, *parent["subtasks"]):
-            stored = await _stored(task["id"])
-            _assert_utc_string(task["due_date"], to_utc_datetime(stored["due_date"]))
-            for field in ("created", "updated"):
-                _assert_utc_string(task[field], to_utc_datetime(stored[field]))
-        assert to_utc_datetime(parent["subtasks"][0]["due_date"]) == datetime(2030, 1, 9, 16, 0, tzinfo=timezone.utc)
-    finally:
-        await db.manual_tasks.delete_many({"user_id": SCENARIO_USER["sub"]})
+    parent = add_res.json()
+    assert len(parent["subtasks"]) == 2
+    for task in (parent, *parent["subtasks"]):
+        stored = await _stored(task["id"])
+        _assert_utc_string(task["due_date"], to_utc_datetime(stored["due_date"]))
+        for field in ("created", "updated"):
+            _assert_utc_string(task[field], to_utc_datetime(stored[field]))
+    assert to_utc_datetime(parent["subtasks"][0]["due_date"]) == datetime(2030, 1, 9, 16, 0, tzinfo=timezone.utc)
 
 
 @pytest.mark.asyncio
 async def test_editing_task_without_changing_due_date_keeps_due_date():
     """AC7：讀出任務 → 截止日原樣（前端的 ...000Z 格式）連同新標題送回 → 資料庫裡的截止日不變，不會早 8 小時。"""
     due = datetime(2030, 1, 9, 16, 0, tzinfo=timezone.utc)
-    try:
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
-            create_res = await ac.post("/manual-tasks/", json={
-                "title": "情境測試：編輯", "description": "", "status": "To Do",
-                "priority": "Medium", "duration": 30, "due_date": "2030-01-09T16:00:00Z",
-            })
-            assert create_res.status_code == status.HTTP_201_CREATED, create_res.text
-            task_id = create_res.json()["id"]
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        create_res = await ac.post("/manual-tasks/", json={
+            "title": "情境測試：編輯", "description": "", "status": "To Do",
+            "priority": "Medium", "duration": 30, "due_date": "2030-01-09T16:00:00Z",
+        })
+        assert create_res.status_code == status.HTTP_201_CREATED, create_res.text
+        task_id = create_res.json()["id"]
 
-            [listed] = [t for t in (await ac.get("/manual-tasks/me")).json() if t["id"] == task_id]
-            _assert_utc_string(listed["due_date"], due)
+        [listed] = [t for t in (await ac.get("/manual-tasks/me")).json() if t["id"] == task_id]
+        _assert_utc_string(listed["due_date"], due)
 
-            # 前端用 new Date(due_date).toISOString() 送出
-            form_due = to_utc_datetime(listed["due_date"])
-            assert form_due is not None
-            update_res = await ac.put(f"/manual-tasks/{task_id}", json={
-                "title": "情境測試：編輯（改標題）",
-                "due_date": form_due.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
-            })
-            assert update_res.status_code == status.HTTP_200_OK, update_res.text
+        # 前端用 new Date(due_date).toISOString() 送出
+        form_due = to_utc_datetime(listed["due_date"])
+        assert form_due is not None
+        update_res = await ac.put(f"/manual-tasks/{task_id}", json={
+            "title": "情境測試：編輯（改標題）",
+            "due_date": form_due.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+        })
+        assert update_res.status_code == status.HTTP_200_OK, update_res.text
 
-        assert to_utc_datetime((await _stored(task_id))["due_date"]) == due
-    finally:
-        await db.manual_tasks.delete_many({"user_id": SCENARIO_USER["sub"]})
+    assert to_utc_datetime((await _stored(task_id))["due_date"]) == due

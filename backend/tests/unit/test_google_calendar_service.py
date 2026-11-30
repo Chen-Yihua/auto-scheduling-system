@@ -1,32 +1,23 @@
 """token 換新和錯誤處理由各功能共用，這裡透過 get_free_slots_for_user 測試。"""
 import pytest
+import pytest_asyncio
 from core.error_codes import status_for_error_code
 from core.errors import AppError, ExternalServiceError, InvalidRequestError, NotFoundError, ReauthRequiredError
 import httpx
 from datetime import datetime, timezone
 from cryptography.fernet import Fernet
 
-from core import cache
 from core.crypto import encrypt_secret
-import crud.google_tokens as google_tokens
+from core.database import db
 import services.google_calendar as calendar_service
 
 
 # ========== get_free_slots_for_user ==========
 
-@pytest.fixture(autouse=True)
-def clear_free_slots_cache():
-    """get_free_slots_for_user 現在會寫快取，清乾淨避免測試之間互相汙染。"""
-    cache._memory_store.clear()
-    yield
-    cache._memory_store.clear()
-
-
 @pytest.mark.asyncio
 async def test_get_free_slots_happy_path(monkeypatch):
     """成功流程：找到 primary 行事曆並回傳忙碌時段以外的空檔。"""
-    async def mock_find_one(query):
-        return {"_id": "uid123", "access_token": encrypt_secret("valid-token")}
+    await db.googleCalendarTokens.insert_one({"_id": "uid123", "access_token": encrypt_secret("valid-token")})
 
     async def mock_fetch_calendar_list(token):
         assert token == "valid-token"
@@ -40,7 +31,6 @@ async def test_get_free_slots_happy_path(monkeypatch):
             "calendars": {"primary-cal-id": {"busy": [{"start": "2026-09-10T09:00:00Z", "end": "2026-09-10T10:00:00Z"}]}},
         }
 
-    monkeypatch.setattr(google_tokens.database.db.googleCalendarTokens, "find_one", mock_find_one)
     monkeypatch.setattr(calendar_service, "fetch_google_calendar_list", mock_fetch_calendar_list)
     monkeypatch.setattr(calendar_service, "fetch_freebusy", mock_fetch_freebusy)
 
@@ -54,9 +44,7 @@ async def test_get_free_slots_happy_path(monkeypatch):
 @pytest.mark.asyncio
 async def test_get_free_slots_refreshes_token_on_401(monkeypatch):
     """token 過期（401）→ 換新後重試，之後的請求用新 token。"""
-    async def mock_find_one(query):
-        return {"_id": "uid123", "access_token": encrypt_secret("expired-token"), "refresh_token": encrypt_secret("rt")}
-
+    await db.googleCalendarTokens.insert_one({"_id": "uid123", "access_token": encrypt_secret("expired-token"), "refresh_token": encrypt_secret("rt")})
     calls = {"n": 0}
 
     async def mock_fetch_calendar_list(token):
@@ -78,7 +66,6 @@ async def test_get_free_slots_refreshes_token_on_401(monkeypatch):
             "calendars": {"primary-cal-id": {"busy": []}},
         }
 
-    monkeypatch.setattr(google_tokens.database.db.googleCalendarTokens, "find_one", mock_find_one)
     monkeypatch.setattr(calendar_service, "fetch_google_calendar_list", mock_fetch_calendar_list)
     monkeypatch.setattr(calendar_service, "refresh_google_calendar_token", mock_refresh)
     monkeypatch.setattr(calendar_service, "fetch_freebusy", mock_fetch_freebusy)
@@ -93,31 +80,22 @@ async def test_get_free_slots_refreshes_token_on_401(monkeypatch):
 @pytest.mark.asyncio
 async def test_get_free_slots_raises_400_when_not_connected(monkeypatch):
     """尚未連接 Google Calendar → 400，和憑證失效的 401 區分。"""
-    async def mock_find_one(query):
-        return None
-
-    monkeypatch.setattr(google_tokens.database.db.googleCalendarTokens, "find_one", mock_find_one)
-
     with pytest.raises(InvalidRequestError):
         await calendar_service.get_free_slots_for_user("uid123")
-
 
 
 @pytest.mark.asyncio
 async def test_get_free_slots_raises_502_when_google_unreachable(monkeypatch):
     """連不上 Google（網路、DNS、逾時等）→ 502，跟「Google 有回應、但回了錯誤」的 400 分開。"""
-    async def mock_find_one(query):
-        return {"_id": "uid123", "access_token": encrypt_secret("valid-token")}
+    await db.googleCalendarTokens.insert_one({"_id": "uid123", "access_token": encrypt_secret("valid-token")})
 
     async def mock_fetch_calendar_list(token):
         raise httpx.ConnectError("Google 掛了")
 
-    monkeypatch.setattr(google_tokens.database.db.googleCalendarTokens, "find_one", mock_find_one)
     monkeypatch.setattr(calendar_service, "fetch_google_calendar_list", mock_fetch_calendar_list)
 
     with pytest.raises(ExternalServiceError):
         await calendar_service.get_free_slots_for_user("uid123")
-
 
 
 @pytest.mark.asyncio
@@ -126,8 +104,7 @@ async def test_get_free_slots_second_call_within_ttl_uses_cache_not_live_api(mon
     calendar_list_calls = {"n": 0}
     freebusy_calls = {"n": 0}
 
-    async def mock_find_one(query):
-        return {"_id": "uid123", "access_token": encrypt_secret("valid-token")}
+    await db.googleCalendarTokens.insert_one({"_id": "uid123", "access_token": encrypt_secret("valid-token")})
 
     async def mock_fetch_calendar_list(token):
         calendar_list_calls["n"] += 1
@@ -141,7 +118,6 @@ async def test_get_free_slots_second_call_within_ttl_uses_cache_not_live_api(mon
             "calendars": {"primary-cal-id": {"busy": []}},
         }
 
-    monkeypatch.setattr(google_tokens.database.db.googleCalendarTokens, "find_one", mock_find_one)
     monkeypatch.setattr(calendar_service, "fetch_google_calendar_list", mock_fetch_calendar_list)
     monkeypatch.setattr(calendar_service, "fetch_freebusy", mock_fetch_freebusy)
 
@@ -157,8 +133,8 @@ async def test_get_free_slots_second_call_within_ttl_uses_cache_not_live_api(mon
 @pytest.mark.asyncio
 async def test_get_free_slots_different_users_have_independent_cache(monkeypatch):
     """不同使用者的快取要各自獨立，不能共用同一份。"""
-    async def mock_find_one(query):
-        return {"_id": query["_id"], "access_token": encrypt_secret("valid-token")}
+    for user in ("uid123", "uid456"):
+        await db.googleCalendarTokens.insert_one({"_id": user, "access_token": encrypt_secret("valid-token")})
 
     async def mock_fetch_calendar_list(token):
         return [{"id": "primary-cal-id", "primary": True}]
@@ -173,7 +149,6 @@ async def test_get_free_slots_different_users_have_independent_cache(monkeypatch
             "calendars": {"primary-cal-id": {"busy": []}},
         }
 
-    monkeypatch.setattr(google_tokens.database.db.googleCalendarTokens, "find_one", mock_find_one)
     monkeypatch.setattr(calendar_service, "fetch_google_calendar_list", mock_fetch_calendar_list)
     monkeypatch.setattr(calendar_service, "fetch_freebusy", mock_fetch_freebusy)
 
@@ -190,64 +165,18 @@ async def test_get_free_slots_different_users_have_independent_cache(monkeypatch
 ])
 async def test_get_free_slots_maps_google_calendar_list_errors(monkeypatch, google_status, expected):
     """取得行事曆清單時 Google 回 5xx、看不出原因的 403 → UPSTREAM_ERROR；429 → RATE_LIMITED。"""
-    async def mock_find_one(query):
-        return {"_id": "uid123", "access_token": encrypt_secret("valid-token")}
+    await db.googleCalendarTokens.insert_one({"_id": "uid123", "access_token": encrypt_secret("valid-token")})
 
     async def mock_fetch_calendar_list(token):
         request = httpx.Request("GET", "https://example.com")
         response = httpx.Response(google_status, request=request)
         raise httpx.HTTPStatusError("error", request=request, response=response)
 
-    monkeypatch.setattr(google_tokens.database.db.googleCalendarTokens, "find_one", mock_find_one)
     monkeypatch.setattr(calendar_service, "fetch_google_calendar_list", mock_fetch_calendar_list)
 
     with pytest.raises(AppError) as exc_info:
         await calendar_service.get_free_slots_for_user("uid123")
     assert exc_info.value.error_code == expected
-
-
-@pytest.mark.asyncio
-async def test_get_free_slots_raises_502_when_freebusy_returns_server_error(monkeypatch):
-    """查忙碌時段時 Google 回 5xx → 502，不是沒被處理的 500。"""
-    async def mock_find_one(query):
-        return {"_id": "uid123", "access_token": encrypt_secret("valid-token")}
-
-    async def mock_fetch_calendar_list(token):
-        return [{"id": "primary-cal-id", "primary": True}]
-
-    async def mock_fetch_freebusy(token, calendar_id):
-        request = httpx.Request("POST", "https://example.com")
-        raise httpx.HTTPStatusError("error", request=request, response=httpx.Response(503, request=request))
-
-    monkeypatch.setattr(google_tokens.database.db.googleCalendarTokens, "find_one", mock_find_one)
-    monkeypatch.setattr(calendar_service, "fetch_google_calendar_list", mock_fetch_calendar_list)
-    monkeypatch.setattr(calendar_service, "fetch_freebusy", mock_fetch_freebusy)
-
-    with pytest.raises(AppError) as exc_info:
-        await calendar_service.get_free_slots_for_user("uid123")
-    assert exc_info.value.error_code == "UPSTREAM_ERROR"
-
-
-
-@pytest.mark.asyncio
-async def test_get_free_slots_raises_502_when_freebusy_unreachable(monkeypatch):
-    """查忙碌時段時連不上 Google → 502。"""
-    async def mock_find_one(query):
-        return {"_id": "uid123", "access_token": encrypt_secret("valid-token")}
-
-    async def mock_fetch_calendar_list(token):
-        return [{"id": "primary-cal-id", "primary": True}]
-
-    async def mock_fetch_freebusy(token, calendar_id):
-        raise httpx.ConnectError("Google 掛了")
-
-    monkeypatch.setattr(google_tokens.database.db.googleCalendarTokens, "find_one", mock_find_one)
-    monkeypatch.setattr(calendar_service, "fetch_google_calendar_list", mock_fetch_calendar_list)
-    monkeypatch.setattr(calendar_service, "fetch_freebusy", mock_fetch_freebusy)
-
-    with pytest.raises(ExternalServiceError):
-        await calendar_service.get_free_slots_for_user("uid123")
-
 
 
 def _encrypt_with_other_key(plain: str) -> str:
@@ -268,53 +197,34 @@ def _unauthorized_error() -> httpx.HTTPStatusError:
 @pytest.mark.asyncio
 async def test_get_free_slots_requires_reauth_when_access_token_cannot_be_decrypted(monkeypatch):
     """AC2(b)：存的 access token 解不開 → 401 請使用者重新連接，不是沒被處理的 500；不刪 token。"""
-    async def mock_find_one(query):
-        return {"_id": "uid123", "access_token": _encrypt_with_other_key("at"), "refresh_token": encrypt_secret("rt")}
-
-    deleted = []
-
-    async def mock_delete_one(query):
-        deleted.append(query)
-
-    monkeypatch.setattr(google_tokens.database.db.googleCalendarTokens, "find_one", mock_find_one)
-    monkeypatch.setattr(google_tokens.database.db.googleCalendarTokens, "delete_one", mock_delete_one)
+    await db.googleCalendarTokens.insert_one({"_id": "uid123", "access_token": _encrypt_with_other_key("at"), "refresh_token": encrypt_secret("rt")})
 
     with pytest.raises(ReauthRequiredError, match="重新連接 Google Calendar"):
         await calendar_service.get_free_slots_for_user("uid123")
 
-    assert deleted == []
+    assert await db.googleCalendarTokens.find_one({"_id": "uid123"}) is not None
 
 
 @pytest.mark.asyncio
 async def test_get_free_slots_requires_reauth_when_refresh_token_cannot_be_decrypted(monkeypatch):
     """AC2(b)：access token 過期、要換新時 refresh token 解不開 → 401 請使用者重新連接；不刪 token。"""
-    async def mock_find_one(query):
-        return {"_id": "uid123", "access_token": encrypt_secret("expired-token"), "refresh_token": _encrypt_with_other_key("rt")}
+    await db.googleCalendarTokens.insert_one({"_id": "uid123", "access_token": encrypt_secret("expired-token"), "refresh_token": _encrypt_with_other_key("rt")})
 
     async def mock_fetch_calendar_list(token):
         raise _unauthorized_error()
 
-    deleted = []
-
-    async def mock_delete_one(query):
-        deleted.append(query)
-
-    monkeypatch.setattr(google_tokens.database.db.googleCalendarTokens, "find_one", mock_find_one)
-    monkeypatch.setattr(google_tokens.database.db.googleCalendarTokens, "delete_one", mock_delete_one)
     monkeypatch.setattr(calendar_service, "fetch_google_calendar_list", mock_fetch_calendar_list)
 
     with pytest.raises(ReauthRequiredError, match="重新連接 Google Calendar"):
         await calendar_service.get_free_slots_for_user("uid123")
 
-    assert deleted == []
+    assert await db.googleCalendarTokens.find_one({"_id": "uid123"}) is not None
 
 
 @pytest.mark.asyncio
 async def test_get_free_slots_requires_reauth_when_calendar_list_still_401_after_refresh(monkeypatch):
     """AC2(c)：換新 token 後重試行事曆列表，Google 還是回 401 → 401 請使用者重新連接，不是沒被處理的 500。"""
-    async def mock_find_one(query):
-        return {"_id": "uid123", "access_token": encrypt_secret("expired-token"), "refresh_token": encrypt_secret("rt")}
-
+    await db.googleCalendarTokens.insert_one({"_id": "uid123", "access_token": encrypt_secret("expired-token"), "refresh_token": encrypt_secret("rt")})
     calls = []
 
     async def mock_fetch_calendar_list(token):
@@ -324,7 +234,6 @@ async def test_get_free_slots_requires_reauth_when_calendar_list_still_401_after
     async def mock_refresh(clerk_id):
         return "new-token"
 
-    monkeypatch.setattr(google_tokens.database.db.googleCalendarTokens, "find_one", mock_find_one)
     monkeypatch.setattr(calendar_service, "fetch_google_calendar_list", mock_fetch_calendar_list)
     monkeypatch.setattr(calendar_service, "refresh_google_calendar_token", mock_refresh)
 
@@ -346,9 +255,7 @@ async def test_get_free_slots_requires_reauth_when_calendar_list_still_401_after
 async def test_get_free_slots_maps_retry_errors_after_token_refresh(monkeypatch, retry_error, expected):
     """換新 token 後重試行事曆列表：5xx、429、連不上的處理和第一次請求一樣；
     403 依原因帶 error_code（看不出原因是 UPSTREAM_ERROR），不當成尚未連接。"""
-    async def mock_find_one(query):
-        return {"_id": "uid123", "access_token": encrypt_secret("expired-token"), "refresh_token": encrypt_secret("rt")}
-
+    await db.googleCalendarTokens.insert_one({"_id": "uid123", "access_token": encrypt_secret("expired-token"), "refresh_token": encrypt_secret("rt")})
     calls = []
 
     async def mock_fetch_calendar_list(token):
@@ -360,7 +267,6 @@ async def test_get_free_slots_maps_retry_errors_after_token_refresh(monkeypatch,
     async def mock_refresh(clerk_id):
         return "new-token"
 
-    monkeypatch.setattr(google_tokens.database.db.googleCalendarTokens, "find_one", mock_find_one)
     monkeypatch.setattr(calendar_service, "fetch_google_calendar_list", mock_fetch_calendar_list)
     monkeypatch.setattr(calendar_service, "refresh_google_calendar_token", mock_refresh)
 
@@ -378,14 +284,12 @@ async def test_list_calendars_returns_all_calendars_not_only_primary(monkeypatch
     """/oauth/calendars 用：回傳完整的行事曆列表，不是只有 primary。"""
     calendars = [{"id": "primary-cal-id", "primary": True}, {"id": "work-cal-id"}]
 
-    async def mock_find_one(query):
-        return {"_id": "uid123", "access_token": encrypt_secret("valid-token")}
+    await db.googleCalendarTokens.insert_one({"_id": "uid123", "access_token": encrypt_secret("valid-token")})
 
     async def mock_fetch_calendar_list(token):
         assert token == "valid-token"
         return calendars
 
-    monkeypatch.setattr(google_tokens.database.db.googleCalendarTokens, "find_one", mock_find_one)
     monkeypatch.setattr(calendar_service, "fetch_google_calendar_list", mock_fetch_calendar_list)
 
     assert await calendar_service.list_calendars_for_user("uid123") == calendars
@@ -403,14 +307,12 @@ def _scheduled_task(task_id, title="任務", start=None, end=None):
     }
 
 
-def _mock_token_and_primary_calendar(monkeypatch, calendar_id="primary-cal-id"):
-    async def mock_find_one(query):
-        return {"_id": "uid123", "access_token": encrypt_secret("valid-token")}
+async def _mock_token_and_primary_calendar(monkeypatch, calendar_id="primary-cal-id"):
+    await db.googleCalendarTokens.insert_one({"_id": "uid123", "access_token": encrypt_secret("valid-token")})
 
     async def mock_fetch_calendar_list(token):
         return [{"id": calendar_id, "primary": True}]
 
-    monkeypatch.setattr(google_tokens.database.db.googleCalendarTokens, "find_one", mock_find_one)
     monkeypatch.setattr(calendar_service, "fetch_google_calendar_list", mock_fetch_calendar_list)
 
 
@@ -430,7 +332,7 @@ async def test_create_calendar_events_returns_empty_result_without_calling_googl
 @pytest.mark.asyncio
 async def test_create_calendar_events_success_writes_calendar_event_id(monkeypatch):
     """成功建立事件 → 回傳 confirmed 清單，並把 calendar_event_id 存回對應任務。"""
-    _mock_token_and_primary_calendar(monkeypatch)
+    await _mock_token_and_primary_calendar(monkeypatch)
 
     captured_calls = []
 
@@ -466,7 +368,7 @@ async def test_create_calendar_events_success_writes_calendar_event_id(monkeypat
 @pytest.mark.asyncio
 async def test_create_calendar_events_partial_failure_keeps_successful_ones(monkeypatch):
     """一批裡有成功有失敗 → 各自進對應的清單，不會因為一筆失敗就整批放棄。"""
-    _mock_token_and_primary_calendar(monkeypatch)
+    await _mock_token_and_primary_calendar(monkeypatch)
 
     async def mock_create_event(access_token, calendar_id, summary, start, end):
         if summary == "會失敗的任務":
@@ -497,7 +399,7 @@ async def test_create_calendar_events_partial_failure_keeps_successful_ones(monk
 @pytest.mark.asyncio
 async def test_create_calendar_events_network_error_marks_task_as_failed(monkeypatch):
     """連不上 Google（網路問題）→ 該筆進 failed，不會讓整個請求噴例外。"""
-    _mock_token_and_primary_calendar(monkeypatch)
+    await _mock_token_and_primary_calendar(monkeypatch)
 
     async def mock_create_event(access_token, calendar_id, summary, start, end):
         raise httpx.ConnectError("Google 掛了")
@@ -513,7 +415,7 @@ async def test_create_calendar_events_network_error_marks_task_as_failed(monkeyp
 @pytest.mark.asyncio
 async def test_create_calendar_events_failure_writes_nothing_to_task(monkeypatch):
     """寫入 Google 失敗 → 不動任務的 calendar_event_id、scheduled_start、scheduled_end（AC8）。"""
-    _mock_token_and_primary_calendar(monkeypatch)
+    await _mock_token_and_primary_calendar(monkeypatch)
 
     async def mock_create_event(*args):
         raise httpx.ConnectError("Google 掛了")
@@ -531,11 +433,11 @@ async def test_create_calendar_events_failure_writes_nothing_to_task(monkeypatch
 
 # ========== 刪除任務時一起刪除行事曆事件 ==========
 
-@pytest.fixture
-def google_events(monkeypatch):
+@pytest_asyncio.fixture
+async def google_events(monkeypatch):
     """假的 Google 事件：events 是 event_id → 事件或要丟的例外；delete_errors 是刪除時要丟的例外；記錄實際刪掉哪些。"""
     state = {"events": {}, "delete_errors": {}, "deleted": []}
-    _mock_token_and_primary_calendar(monkeypatch)
+    await _mock_token_and_primary_calendar(monkeypatch)
 
     async def mock_get_event(access_token, calendar_id, event_id):
         value = state["events"][event_id]
@@ -579,13 +481,8 @@ async def test_issue30_ac9_event_already_gone_counts_as_deleted(google_events, s
 
 
 @pytest.mark.asyncio
-async def test_issue30_ac10_not_connected_requires_reconnect(monkeypatch):
+async def test_issue30_ac10_not_connected_requires_reconnect():
     """issue-30 AC10：需要刪事件但沒有連接 Google → ReauthRequiredError，要求重新連接。"""
-    async def mock_find_one(query):
-        return None
-
-    monkeypatch.setattr(google_tokens.database.db.googleCalendarTokens, "find_one", mock_find_one)
-
     with pytest.raises(ReauthRequiredError):
         await calendar_service.delete_calendar_events("uid123", ["ev-1"])
 
@@ -629,7 +526,7 @@ async def test_issue30_ac8_no_events_to_delete_does_not_call_google(monkeypatch)
     async def fail_if_called(*args, **kwargs):
         raise AssertionError("不該呼叫 Google")
 
-    monkeypatch.setattr(google_tokens.database.db.googleCalendarTokens, "find_one", fail_if_called)
+    monkeypatch.setattr(db.googleCalendarTokens, "find_one", fail_if_called)
     monkeypatch.setattr(calendar_service, "is_google_calendar_connected", fail_if_called)
     monkeypatch.setattr(calendar_service, "fetch_google_calendar_list", fail_if_called)
 
@@ -665,11 +562,8 @@ def _google_status_error(status_code: int, reason: str | None = None) -> httpx.H
     return httpx.HTTPStatusError("error", request=request, response=response)
 
 
-def _connected(monkeypatch, calendar_list=None):
-    async def mock_find_one(query):
-        return {"_id": "uid123", "access_token": encrypt_secret("expired-token"), "refresh_token": encrypt_secret("rt")}
-
-    monkeypatch.setattr(google_tokens.database.db.googleCalendarTokens, "find_one", mock_find_one)
+async def _connected(monkeypatch, calendar_list=None):
+    await db.googleCalendarTokens.insert_one({"_id": "uid123", "access_token": encrypt_secret("expired-token"), "refresh_token": encrypt_secret("rt")})
     if calendar_list is not None:
         async def mock_fetch_calendar_list(token):
             return calendar_list
@@ -685,7 +579,7 @@ def _connected(monkeypatch, calendar_list=None):
 ], ids=["403-rate-limit", "403-permission", "400", "other-4xx"])
 async def test_calendar_list_4xx_after_refresh_has_error_code(monkeypatch, retry_error, error_code):
     """換新 token 後再抓行事曆清單遇到 401 以外的 4xx，依 Google 的原因給 error_code（狀態碼照對照表）。"""
-    _connected(monkeypatch)
+    await _connected(monkeypatch)
 
     async def mock_fetch_calendar_list(token):
         if token == "expired-token":
@@ -707,7 +601,7 @@ async def test_calendar_list_4xx_after_refresh_has_error_code(monkeypatch, retry
 @pytest.mark.asyncio
 async def test_no_primary_calendar_is_upstream_error(monkeypatch):
     """沒有 primary calendar → 502 UPSTREAM_ERROR：Google 的回應缺少必要內容。"""
-    _connected(monkeypatch, calendar_list=[{"id": "other"}])
+    await _connected(monkeypatch, calendar_list=[{"id": "other"}])
 
     with pytest.raises(AppError) as exc_info:
         await calendar_service.get_free_slots_for_user("uid123")
@@ -722,10 +616,11 @@ async def test_no_primary_calendar_is_upstream_error(monkeypatch):
     (_google_status_error(403, "quotaExceeded"), 429, "RATE_LIMITED"),
     (_google_status_error(500), 502, "UPSTREAM_ERROR"),
     (httpx.ReadTimeout("slow"), 504, "UPSTREAM_TIMEOUT"),
-], ids=["429", "403-quota", "5xx", "timeout"])
+    (httpx.ConnectError("down"), 502, "UPSTREAM_ERROR"),
+], ids=["429", "403-quota", "5xx", "timeout", "connect-error"])
 async def test_freebusy_errors_have_error_codes(monkeypatch, error, status_code, error_code):
     """查忙碌時段時的 Google 錯誤也依原因給 error_code，狀態碼照對照表。"""
-    _connected(monkeypatch, calendar_list=[{"id": "primary-cal-id", "primary": True}])
+    await _connected(monkeypatch, calendar_list=[{"id": "primary-cal-id", "primary": True}])
 
     async def mock_fetch_freebusy(token, calendar_id):
         raise error
@@ -740,13 +635,8 @@ async def test_freebusy_errors_have_error_codes(monkeypatch, error, status_code,
 
 
 @pytest.mark.asyncio
-async def test_delete_events_without_connection_is_reauth_required(monkeypatch):
+async def test_delete_events_without_connection_is_reauth_required():
     """issue-30 AC10：任務帶著行事曆事件但尚未連接 → REAUTH_REQUIRED（用 NOT_LINKED 前端不會顯示錯誤，刪除會悄悄失敗）。"""
-    async def not_connected(clerk_id):
-        return False
-
-    monkeypatch.setattr(calendar_service, "is_google_calendar_connected", not_connected)
-
     with pytest.raises(AppError) as exc_info:
         await calendar_service.delete_calendar_events("uid123", ["evt1"])
 
@@ -776,7 +666,7 @@ async def test_issue42_ac3_no_event_ids_does_not_call_google(monkeypatch):
     async def fail_if_called(*args, **kwargs):
         raise AssertionError("不該呼叫 Google")
 
-    monkeypatch.setattr(google_tokens.database.db.googleCalendarTokens, "find_one", fail_if_called)
+    monkeypatch.setattr(db.googleCalendarTokens, "find_one", fail_if_called)
     monkeypatch.setattr(calendar_service, "fetch_google_calendar_list", fail_if_called)
 
     assert await calendar_service.find_removed_calendar_events("uid123", []) == set()
@@ -799,11 +689,6 @@ async def test_issue42_ac24_event_lookup_auth_failure_requires_reauth(google_eve
 @pytest.mark.asyncio
 async def test_issue42_ac24_not_connected_requires_reauth(monkeypatch):
     """AC24：已經沒有連接 Google → REAUTH_REQUIRED，不是 NOT_LINKED。"""
-    async def mock_find_one(query):
-        return None
-
-    monkeypatch.setattr(google_tokens.database.db.googleCalendarTokens, "find_one", mock_find_one)
-
     with pytest.raises(ReauthRequiredError):
         await calendar_service.find_removed_calendar_events("uid123", ["ev-1"])
 
@@ -830,7 +715,7 @@ async def test_issue42_ac25_event_lookup_errors_follow_adr_0011(google_events, e
 @pytest.mark.asyncio
 async def test_issue42_ac25_no_primary_calendar_is_upstream_error(monkeypatch):
     """AC25：找不到主要行事曆 → 502 UPSTREAM_ERROR。"""
-    _connected(monkeypatch, calendar_list=[{"id": "other"}])
+    await _connected(monkeypatch, calendar_list=[{"id": "other"}])
 
     with pytest.raises(AppError) as exc_info:
         await calendar_service.find_removed_calendar_events("uid123", ["ev-1"])

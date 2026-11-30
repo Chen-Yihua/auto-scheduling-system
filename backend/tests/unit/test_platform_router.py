@@ -6,7 +6,6 @@ import logging
 
 import httpx
 import pytest
-import pytest_asyncio
 from fastapi import Response
 from pymongo.errors import OperationFailure, ServerSelectionTimeoutError
 
@@ -26,20 +25,12 @@ from tests.unit.sync_fakes import (
     ControlledFetch,
     PausingCollection,
     account,
-    cleanup,
     item,
     link_github,
 )
 
 SYNCED_AT = datetime(2026, 9, 1, tzinfo=timezone.utc)
 ITEM = {"id": "item-1", "title": "項目"}
-
-
-@pytest_asyncio.fixture(autouse=True)
-async def clean():
-    await cleanup()
-    yield
-    await cleanup()
 
 
 def _sync_returning(result: SyncResult, calls: list | None = None):

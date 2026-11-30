@@ -4,35 +4,25 @@ import json
 import httpx
 import pytest
 
-import crud.google_tokens as google_tokens
 import services.google_oauth as google_oauth
 from core.crypto import encrypt_secret
+from core.database import db
 import routers.google_calendar as google_calendar_router
 import services.google_calendar_client as gcal
+from tests.http_mock import mock_http
 
 # httpx 預設 5 秒；DNS 卡住的時間剛好也是 5 秒，要明顯大於它才夠
 MIN_CONNECT_TIMEOUT_SECONDS = 10
 
 
 def _record_timeouts(monkeypatch, handler):
-    """把 httpx.AsyncClient 換成會記錄「建立時用了什麼 timeout」的版本，回傳記錄用的 list。"""
-    timeouts = []
-    transport = httpx.MockTransport(handler)
-    real_async_client = httpx.AsyncClient
-
-    def factory(**kw):
-        timeouts.append(kw.get("timeout", "未指定（httpx 預設 5 秒）"))
-        return real_async_client(transport=transport, **kw)
-
-    monkeypatch.setattr(httpx, "AsyncClient", factory)
-    return timeouts
+    """回傳收到的請求；httpx 把建立 client 時給的 timeout 放在每個請求的 extensions["timeout"]。"""
+    return mock_http(monkeypatch, handler)
 
 
-def _assert_relaxed(timeouts):
-    assert len(timeouts) == 1
-    timeout = timeouts[0]
-    assert isinstance(timeout, httpx.Timeout), f"沒有指定逾時：{timeout}"
-    assert timeout.connect >= MIN_CONNECT_TIMEOUT_SECONDS
+def _assert_relaxed(requests):
+    assert len(requests) == 1
+    assert requests[0].extensions["timeout"]["connect"] >= MIN_CONNECT_TIMEOUT_SECONDS
 
 
 @pytest.mark.asyncio
@@ -66,7 +56,7 @@ async def test_oauth_callback_uses_relaxed_timeout(monkeypatch):
         clerk_user={"sub": "uid123"},
     )
 
-    assert json.loads(result.body) == {"message": "Google Calendar 授權成功"}
+    assert json.loads(bytes(result.body)) == {"message": "Google Calendar 授權成功"}
     _assert_relaxed(timeouts)
 
 
@@ -75,14 +65,7 @@ async def test_refresh_google_calendar_token_uses_relaxed_timeout(monkeypatch):
     """用 refresh token 換新的 access token：逾時要比 httpx 預設的 5 秒長。"""
     timeouts = _record_timeouts(monkeypatch, lambda req: httpx.Response(200, json={"access_token": "new-access"}))
 
-    async def mock_find_one(query):
-        return {"_id": "uid123", "refresh_token": encrypt_secret("rt")}
-
-    async def mock_update_one(*a, **k):
-        pass
-
-    monkeypatch.setattr(google_tokens.database.db.googleCalendarTokens, "find_one", mock_find_one)
-    monkeypatch.setattr(google_tokens.database.db.googleCalendarTokens, "update_one", mock_update_one)
+    await db.googleCalendarTokens.insert_one({"_id": "uid123", "refresh_token": encrypt_secret("rt")})
 
     assert await google_oauth.refresh_google_calendar_token("uid123") == "new-access"
     _assert_relaxed(timeouts)

@@ -216,12 +216,12 @@ async def test_delete_manual_task_not_found(mock_get_task, logged_in_user):
 """
 @pytest.mark.asyncio
 async def test_get_user_tasks_requires_login():
-    """沒帶登入 token → 被擋在門外（401/403），不能進到函式裡。"""
+    """沒帶登入 token → 被擋在門外（401），不能進到函式裡。"""
     # 這個測試刻意不用 logged_in_user，所以請求是沒登入的
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
         response = await ac.get("/manual-tasks/me")
 
-    assert response.status_code in (401, 403)
+    assert response.status_code == 401
 
 
 """
@@ -229,12 +229,6 @@ async def test_get_user_tasks_requires_login():
 """
 import pytest_asyncio
 from core.database import db
-
-
-@pytest_asyncio.fixture
-async def stage_cleanup():
-    yield
-    await db.manual_tasks.delete_many({"user_id": "test_user_123", "title": {"$regex": "^階段API"}})
 
 
 def _staged_payload(subtasks, **fields):
@@ -252,7 +246,7 @@ async def _count_stage_docs():
 
 
 @pytest.mark.asyncio
-async def test_ac1_create_with_subtasks_returns_parent_and_stages(logged_in_user, stage_cleanup):
+async def test_ac1_create_with_subtasks_returns_parent_and_stages(logged_in_user):
     """AC1：POST /manual-tasks/ 帶 subtasks → 201，回應是主任務並附上依填寫順序編號的子任務。"""
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
         response = await ac.post("/manual-tasks/", json=_staged_payload([_api_sub("一"), _api_sub("二")]))
@@ -269,7 +263,7 @@ async def test_ac1_create_with_subtasks_returns_parent_and_stages(logged_in_user
 
 @pytest.mark.asyncio
 @patch("routers.manual_task.infer_missing_task_fields", new_callable=AsyncMock)
-async def test_ac2_create_without_subtasks_behaves_as_before(mock_infer, logged_in_user, stage_cleanup):
+async def test_ac2_create_without_subtasks_behaves_as_before(mock_infer, logged_in_user):
     """AC2：不帶 subtasks → 和現在一樣建立一般任務（status 仍是必填，缺欄位才問 AI），不是主任務。"""
     mock_infer.return_value = {"priority": "High", "duration": 45, "reason": "理由"}
 
@@ -291,7 +285,7 @@ async def test_ac2_create_without_subtasks_behaves_as_before(mock_infer, logged_
     [{"priority": "Low", "duration": 30}],
     [_api_sub("有標題"), {"title": "   ", "priority": "Low", "duration": 30}],
 ])
-async def test_ac3_invalid_subtasks_are_rejected_with_422_and_nothing_created(logged_in_user, stage_cleanup, subtasks):
+async def test_ac3_invalid_subtasks_are_rejected_with_422_and_nothing_created(logged_in_user, subtasks):
     """AC3：超過 10 個、空的 subtasks、子任務沒有標題 → 422，不建立任何資料。"""
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
         response = await ac.post("/manual-tasks/", json=_staged_payload(subtasks))
@@ -302,7 +296,7 @@ async def test_ac3_invalid_subtasks_are_rejected_with_422_and_nothing_created(lo
 
 
 @pytest.mark.asyncio
-async def test_ac4_one_invalid_subtask_creates_nothing_and_explains_which_stage(logged_in_user, stage_cleanup):
+async def test_ac4_one_invalid_subtask_creates_nothing_and_explains_which_stage(logged_in_user):
     """AC4 / AC8：一筆子任務驗證失敗 → 400 且 detail 指出階段，主任務和子任務都不建立。"""
     payload = _staged_payload(
         [_api_sub("一"), _api_sub("二", due_date="2030-02-01T00:00:00Z")], due_date="2030-01-01T00:00:00Z",
@@ -316,7 +310,7 @@ async def test_ac4_one_invalid_subtask_creates_nothing_and_explains_which_stage(
 
 
 @pytest.mark.asyncio
-async def test_ac9_create_with_subtasks_counts_as_one_request_for_rate_limit(logged_in_user, stage_cleanup):
+async def test_ac9_create_with_subtasks_counts_as_one_request_for_rate_limit(logged_in_user):
     """AC9：一次建立主任務加子任務只算一次請求：20/分 內的第 20 次成功、第 21 次才 429。"""
     from core.rate_limit import limiter
 
@@ -336,7 +330,7 @@ async def test_ac9_create_with_subtasks_counts_as_one_request_for_rate_limit(log
 
 
 @pytest.mark.asyncio
-async def test_ac10_ac12_add_subtask_to_plain_task_converts_it(logged_in_user, stage_cleanup):
+async def test_ac10_ac12_add_subtask_to_plain_task_converts_it(logged_in_user):
     """AC10 / AC12：POST /manual-tasks/{id}/subtasks 對一般任務新增第 1 個子任務 → 201，它變成主任務。"""
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
         plain = (await ac.post("/manual-tasks/", json={
@@ -352,7 +346,7 @@ async def test_ac10_ac12_add_subtask_to_plain_task_converts_it(logged_in_user, s
 
 
 @pytest.mark.asyncio
-async def test_ac11_ac14_add_subtask_errors_return_400(logged_in_user, stage_cleanup):
+async def test_ac11_ac14_add_subtask_errors_return_400(logged_in_user):
     """AC11 / AC14：已有 10 個子任務、或對子任務再新增 → 400 並帶說明。"""
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
         parent = (await ac.post("/manual-tasks/", json=_staged_payload([_api_sub(str(i)) for i in range(10)]))).json()
@@ -364,7 +358,7 @@ async def test_ac11_ac14_add_subtask_errors_return_400(logged_in_user, stage_cle
 
 
 @pytest.mark.asyncio
-async def test_ac13_add_subtask_to_done_task_returns_400(logged_in_user, stage_cleanup):
+async def test_ac13_add_subtask_to_done_task_returns_400(logged_in_user):
     """AC13：已完成的一般任務不能新增子任務 → 400 並說明原因。"""
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
         done = (await ac.post("/manual-tasks/", json={
@@ -380,13 +374,10 @@ async def test_ac13_add_subtask_to_done_task_returns_400(logged_in_user, stage_c
 async def test_ac15_add_subtask_to_other_users_task_returns_404(logged_in_user):
     """AC15：別人的任務 id → 404，和查詢一致。"""
     await db.manual_tasks.insert_one({"_id": "api-alice-task", "user_id": "alice", "title": "Alice", "status": "To Do"})
-    try:
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
-            response = await ac.post("/manual-tasks/api-alice-task/subtasks", json=_api_sub("偷塞"))
-        assert response.status_code == 404
-        assert response.json()["detail"] == "Task not found"
-    finally:
-        await db.manual_tasks.delete_many({"_id": "api-alice-task"})
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        response = await ac.post("/manual-tasks/api-alice-task/subtasks", json=_api_sub("偷塞"))
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Task not found"
 
 
 @pytest.mark.asyncio
@@ -399,7 +390,7 @@ async def test_ac37_add_subtask_requires_login():
 
 
 @pytest.mark.asyncio
-async def test_ac38_put_ignores_parent_id_stage_and_is_parent(logged_in_user, stage_cleanup):
+async def test_ac38_put_ignores_parent_id_stage_and_is_parent(logged_in_user):
     """AC38：PUT 帶 parent_id、stage、is_parent → 這三個欄位不會被寫入，子任務不會被掛到別的主任務或改階段。"""
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
         parent = (await ac.post("/manual-tasks/", json=_staged_payload([_api_sub("一"), _api_sub("二")]))).json()
@@ -423,7 +414,7 @@ async def test_ac38_put_ignores_parent_id_stage_and_is_parent(logged_in_user, st
 
 
 @pytest.mark.asyncio
-async def test_ac40_add_subtask_retry_with_same_idempotency_key_returns_first_result(logged_in_user, stage_cleanup):
+async def test_ac40_add_subtask_retry_with_same_idempotency_key_returns_first_result(logged_in_user):
     """AC40：新增子任務帶相同 Idempotency-Key 重送 → 回傳第一次的結果，不會重複新增子任務。"""
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
         parent = (await ac.post("/manual-tasks/", json=_staged_payload([_api_sub("一")]))).json()
@@ -455,7 +446,7 @@ async def _snapshot(ac, parent_id):
 
 
 @pytest.mark.asyncio
-async def test_issue32_ac3_ac8_create_retry_returns_same_adjustments_and_changes_nothing(logged_in_user, stage_cleanup, monkeypatch):
+async def test_issue32_ac3_ac8_create_retry_returns_same_adjustments_and_changes_nothing(logged_in_user, monkeypatch):
     """issue-32 AC3 / AC8：一次建立時有階段被調整，用同一個 key 重送 → 回應的清單和第一次相同，任務資料不變。"""
     monkeypatch.setattr("routers.manual_task.infer_missing_subtask_fields", _adjusting_inference("High"))
     payload = _staged_payload([_api_sub("一", priority="Medium"), _api_sub("二", priority=None)])
@@ -477,7 +468,7 @@ async def test_issue32_ac3_ac8_create_retry_returns_same_adjustments_and_changes
 
 
 @pytest.mark.asyncio
-async def test_issue32_ac6_ac8_add_retry_returns_adjustments_of_that_add_not_parents(logged_in_user, stage_cleanup, monkeypatch):
+async def test_issue32_ac6_ac8_add_retry_returns_adjustments_of_that_add_not_parents(logged_in_user, monkeypatch):
     """issue-32 AC6 / AC8：主任務建立時有調整，再新增一個也被調整的階段，用同一個 key 重送新增 → 回應是新增那次的清單，任務資料不變。"""
     monkeypatch.setattr("routers.manual_task.infer_missing_subtask_fields", _adjusting_inference("High"))
     headers = {"Idempotency-Key": "issue32-ac6-key"}
@@ -502,7 +493,7 @@ async def test_issue32_ac6_ac8_add_retry_returns_adjustments_of_that_add_not_par
 
 
 @pytest.mark.asyncio
-async def test_issue32_ac9_query_apis_do_not_include_adjustments(logged_in_user, stage_cleanup, monkeypatch):
+async def test_issue32_ac9_query_apis_do_not_include_adjustments(logged_in_user, monkeypatch):
     """issue-32 AC9：建立有調整的主任務、再新增一個被調整的階段後，GET /me 與 GET /{id} 的主任務、子任務都沒有這份清單。"""
     monkeypatch.setattr("routers.manual_task.infer_missing_subtask_fields", _adjusting_inference("High"))
 

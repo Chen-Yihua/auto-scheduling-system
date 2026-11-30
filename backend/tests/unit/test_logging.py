@@ -121,12 +121,8 @@ def test_no_print_left_in_converted_modules():
 # ========== 實際行為：debug/error 真的有透過 logging 發出 ==========
 
 @pytest.mark.asyncio
-async def test_create_linked_account_logs_debug(monkeypatch, caplog):
+async def test_create_linked_account_logs_debug(monkeypatch, caplog, no_sync_after_link):
     """建立綁定帳號時要留下 debug log（記錄是哪個平台）。"""
-    async def mock_update_one(*args, **kwargs):
-        return type("Mock", (), {"matched_count": 1, "modified_count": 1, "upserted_id": None})()
-
-    monkeypatch.setattr(linked_mod.database.db.linkedAccounts, "update_one", mock_update_one)
     monkeypatch.setattr(moodle_platform, "verify_moodle_login", lambda username, password: True)
 
     account = LinkedAccountCreate(

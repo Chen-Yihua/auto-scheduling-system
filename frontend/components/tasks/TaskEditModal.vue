@@ -2,7 +2,7 @@
 import NoticeBox from '~/components/NoticeBox.vue';
 import { useTaskForm } from '~/composables/useTaskForm';
 import { useSchedulableTasks } from '~/composables/useSchedulableTasks';
-import { onMounted, computed } from 'vue';
+import { onMounted, computed, watch } from 'vue';
 import type { FormSubmitEvent } from '@nuxt/ui';
 import type { Task } from '~/types/manualTask';
 

@@ -148,12 +148,12 @@ async def test_delete_user_not_found(mock_delete_user, logged_in_user):
 """
 @pytest.mark.asyncio
 async def test_get_current_user_requires_login():
-    """沒帶登入 token → 被擋在門外（401/403），不能進到函式裡。"""
+    """沒帶登入 token → 被擋在門外（401），不能進到函式裡。"""
     # 這個測試刻意不用 logged_in_user，所以請求是沒登入的
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
         response = await ac.get("/users/me")
 
-    assert response.status_code in (401, 403)
+    assert response.status_code == 401
 
 
 """
@@ -181,13 +181,11 @@ def _rule(**overrides):
 
 @pytest_asyncio.fixture
 async def prefs_users():
-    """準備 test_user_123 與 other_user 兩份 users 文件，結束後清掉。"""
+    """準備 test_user_123 與 other_user 兩份 users 文件。"""
     users = database.db.users
-    await users.delete_many({})
     await users.insert_one({"_id": "test_user_123", "name": "A", "email": "a@example.com"})
     await users.insert_one({"_id": "other_user", "name": "B", "email": "b@example.com"})
-    yield users
-    await users.delete_many({})
+    return users
 
 
 async def _put(body):

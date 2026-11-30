@@ -1,13 +1,11 @@
 // GitHub、Jira、Moodle 三個平台頁面：打開時只讀資料，立即同步按鈕接到那一頁平台的 syncNow（issue #13）
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mount, flushPromises, enableAutoUnmount } from '@vue/test-utils';
-import { ref, watch, h, defineComponent } from 'vue';
+import { ref, h, defineComponent } from 'vue';
 
 import GithubPage from '~/pages/github.vue';
 import JiraPage from '~/pages/jira.vue';
 import MoodlePage from '~/pages/moodle.vue';
-
-vi.stubGlobal('watch', watch);
 
 vi.mock('@clerk/vue', async () => {
   const { ref } = await import('vue');

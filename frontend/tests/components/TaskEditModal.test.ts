@@ -14,16 +14,14 @@ const tokenSpy = vi.fn().mockResolvedValue('dummy-token');
 let fetchSpy = vi.fn();
 const userRef = ref<{ id: string } | null>({ id: 'u1' });
 
-vi.stubGlobal('useAuth', () => ({ getToken: { value: tokenSpy } }));
-vi.stubGlobal('useUser', () => ({ user: userRef }));
 vi.stubGlobal('useToast', () => ({ add: vi.fn() }));
 vi.stubGlobal('useRuntimeConfig', () => ({ public: { apiBaseUrl: 'http://localhost:8000' } }));
 vi.stubGlobal('$fetch', (...args: unknown[]) => fetchSpy(...args));
 vi.stubGlobal('useState', (_key: string, init: () => unknown) => ref(init()));
 
-// useSchedulableTasks 明確 import useAuth，stubGlobal 攔不到，要 mock 整個模組
 vi.mock('@clerk/vue', () => ({
   useAuth: () => ({ getToken: { value: tokenSpy } }),
+  useUser: () => ({ user: userRef }),
 }));
 vi.mock('@/composables/useGoogleCalendar', () => ({
   useGoogleCalendar: () => ({ triggerCalendarReload: vi.fn() }),

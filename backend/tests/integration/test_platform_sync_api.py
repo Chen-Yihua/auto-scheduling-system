@@ -12,9 +12,8 @@ from main import app
 from platforms.github import GITHUB, transform_github_item
 from platforms.jira import JIRA, transform_jira_item
 from platforms.moodle import MOODLE
-from tests.integration.platform_http_fakes import (  # noqa: F401  clean_platform_data 是 fixture
+from tests.integration.platform_http_fakes import (
     USER_ID,
-    clean_platform_data,
     link_account,
     reset_items,
 )
@@ -79,7 +78,7 @@ def _fetch_returns(monkeypatch, platform, items, *, during=None):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("platform, fields, db_item, _", PLATFORM_CASES)
-async def test_get_returns_db_items_without_fetching(monkeypatch, logged_in_user, clean_platform_data, platform, fields, db_item, _):
+async def test_get_returns_db_items_without_fetching(monkeypatch, logged_in_user, platform, fields, db_item, _):
     """AC16：GET 回資料庫裡的項目，不向平台抓資料。"""
     await link_account(platform.name, fields)
     await reset_items(platform.collection, db_item)
@@ -93,7 +92,7 @@ async def test_get_returns_db_items_without_fetching(monkeypatch, logged_in_user
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("platform, fields, db_item, _", PLATFORM_CASES)
-async def test_get_sets_synced_at_from_last_successful_sync(monkeypatch, logged_in_user, clean_platform_data, platform, fields, db_item, _):
+async def test_get_sets_synced_at_from_last_successful_sync(monkeypatch, logged_in_user, platform, fields, db_item, _):
     """AC17：帳號有成功同步過時，GET 帶 X-Synced-At，值是最近一次成功同步的時間。"""
     await link_account(platform.name, fields)
     await _set_account(platform, {"last_synced_at": SYNCED_AT})
@@ -106,7 +105,7 @@ async def test_get_sets_synced_at_from_last_successful_sync(monkeypatch, logged_
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("platform, fields, db_item, _", PLATFORM_CASES)
-async def test_get_without_sync_record_has_no_synced_at(monkeypatch, logged_in_user, clean_platform_data, platform, fields, db_item, _):
+async def test_get_without_sync_record_has_no_synced_at(monkeypatch, logged_in_user, platform, fields, db_item, _):
     """AC18：帳號從來沒有成功同步過時，GET 不帶 X-Synced-At（項目上的舊時間也不算）。"""
     await link_account(platform.name, fields)
     await reset_items(platform.collection, {**db_item, "synced_at": SYNCED_AT})
@@ -122,7 +121,7 @@ async def test_get_without_sync_record_has_no_synced_at(monkeypatch, logged_in_u
     ("REAUTH_REQUIRED", True), ("UPSTREAM_ERROR", False), (None, False),
 ], ids=["reauth", "temporary-failure", "success"])
 async def test_get_auth_error_follows_last_sync_result(
-    monkeypatch, logged_in_user, clean_platform_data, platform, fields, db_item, _, error_code, auth_error,
+    monkeypatch, logged_in_user, platform, fields, db_item, _, error_code, auth_error,
 ):
     """AC19、AC20：最近一次同步因 REAUTH_REQUIRED 失敗時 GET 帶 X-Auth-Error: true；暫時性失敗或成功時不帶。"""
     await link_account(platform.name, fields)
@@ -165,7 +164,7 @@ async def test_sync_over_rate_limit_returns_429(monkeypatch, logged_in_user, ena
 
 
 @pytest.mark.asyncio
-async def test_get_is_not_rate_limited(monkeypatch, logged_in_user, enabled_rate_limit, clean_platform_data):
+async def test_get_is_not_rate_limited(monkeypatch, logged_in_user, enabled_rate_limit):
     """GET 只讀資料庫，和其他讀取的 endpoint 一樣不限流。"""
     await link_account("moodle", {"username": "stu001", "password": "pw"})
 
@@ -179,7 +178,7 @@ async def test_get_is_not_rate_limited(monkeypatch, logged_in_user, enabled_rate
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("method, path", [("GET", "/github/issues"), ("POST", "/github/sync")])
-async def test_cross_origin_response_exposes_sync_headers(monkeypatch, logged_in_user, clean_platform_data, method, path):
+async def test_cross_origin_response_exposes_sync_headers(monkeypatch, logged_in_user, method, path):
     """AC56：帶 Origin 呼叫平台 GET 與 POST 時，Access-Control-Expose-Headers 包含三個同步狀態的 header。"""
     await link_account("github", {"apiKey": "gh-token"})
     _fetch_returns(monkeypatch, GITHUB, [])
@@ -194,7 +193,7 @@ async def test_cross_origin_response_exposes_sync_headers(monkeypatch, logged_in
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("platform, fields, db_item, fetched", PLATFORM_CASES)
-async def test_superseded_sync_returns_db_items(monkeypatch, logged_in_user, clean_platform_data, platform, fields, db_item, fetched):
+async def test_superseded_sync_returns_db_items(monkeypatch, logged_in_user, platform, fields, db_item, fetched):
     """AC57：這次同步被比較晚開始的同步取代時，回資料庫目前的項目與資料庫裡的 X-Synced-At，不是這次抓到的。"""
     await link_account(platform.name, fields)
     await _set_account(platform, {
@@ -212,7 +211,7 @@ async def test_superseded_sync_returns_db_items(monkeypatch, logged_in_user, cle
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("has_old_data", [True, False], ids=["with-old-data", "without-old-data"])
-async def test_lock_wait_timeout(monkeypatch, logged_in_user, clean_platform_data, has_old_data):
+async def test_lock_wait_timeout(monkeypatch, logged_in_user, has_old_data):
     """AC58、AC59：等不到寫入鎖時，有舊資料回舊資料並帶 X-Data-Stale: true；沒有舊資料回 503 SERVICE_UNAVAILABLE。"""
     case = PLATFORM_CASES[0].values
     platform, fields, db_item, fetched = case[0], case[1], case[2], case[3]
@@ -238,7 +237,7 @@ async def test_lock_wait_timeout(monkeypatch, logged_in_user, clean_platform_dat
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("platform, fields, _, __", PLATFORM_CASES)
-async def test_undecryptable_credentials_keep_sync_result(monkeypatch, logged_in_user, clean_platform_data, platform, fields, _, __):
+async def test_undecryptable_credentials_keep_sync_result(monkeypatch, logged_in_user, platform, fields, _, __):
     """AC60：POST 解不開憑證時回 REAUTH_REQUIRED，不改這個帳號的同步結果與 sync_started_at。"""
     await link_account(platform.name, fields)
     started_at = datetime(2026, 10, 1, tzinfo=timezone.utc)
@@ -260,7 +259,7 @@ async def test_undecryptable_credentials_keep_sync_result(monkeypatch, logged_in
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("platform, fields, _, __", PLATFORM_CASES)
-async def test_incomplete_credentials_is_not_linked(monkeypatch, logged_in_user, clean_platform_data, platform, fields, _, __):
+async def test_incomplete_credentials_is_not_linked(monkeypatch, logged_in_user, platform, fields, _, __):
     """AC62：帳號文件缺少憑證欄位時，POST 回 409 NOT_LINKED。"""
     await link_account(platform.name, fields)
     await db.linkedAccounts.update_one({"_id": f"{USER_ID}_{platform.name}"}, {"$unset": {platform.secret_field: ""}})
@@ -274,7 +273,7 @@ async def test_incomplete_credentials_is_not_linked(monkeypatch, logged_in_user,
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("platform, fields, _, fetched", PLATFORM_CASES)
-async def test_account_deleted_during_sync_is_not_linked(monkeypatch, logged_in_user, clean_platform_data, platform, fields, _, fetched):
+async def test_account_deleted_during_sync_is_not_linked(monkeypatch, logged_in_user, platform, fields, _, fetched):
     """AC64：同步途中帳號連結被刪除時，POST 回 409 NOT_LINKED。"""
     await link_account(platform.name, fields)
 
@@ -291,7 +290,7 @@ async def test_account_deleted_during_sync_is_not_linked(monkeypatch, logged_in_
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("platform, fields, db_item, fetched", PLATFORM_CASES)
-async def test_relinked_during_sync_returns_db_items(monkeypatch, logged_in_user, clean_platform_data, platform, fields, db_item, fetched):
+async def test_relinked_during_sync_returns_db_items(monkeypatch, logged_in_user, platform, fields, db_item, fetched):
     """AC65：同步途中帳號換成另一次連結時，回資料庫目前的項目與資料庫裡的 X-Synced-At。"""
     await link_account(platform.name, fields)
     await _set_account(platform, {"last_synced_at": SYNCED_AT})

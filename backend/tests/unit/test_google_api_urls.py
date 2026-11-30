@@ -1,11 +1,14 @@
-"""GOOGLE_API_BASE_URL 設定與否時，後端呼叫 Google 的完整網址。"""
 import httpx
+"""GOOGLE_API_BASE_URL 設定與否時，後端呼叫 Google 的完整網址。"""
 import pytest
 
 import routers.google_calendar as google_calendar_router
 import services.google_calendar_client as gcal
 import services.google_oauth as google_oauth
+from core.crypto import encrypt_secret
+from core.database import db
 from services import google_api_urls
+from tests.http_mock import mock_http
 
 FAKE = "http://localhost:9999"
 CAL = "https://www.googleapis.com"
@@ -57,15 +60,7 @@ def test_AC2_設成空字串視為沒設定(monkeypatch):
 @pytest.mark.asyncio
 async def test_AC1_用戶端函式實際送出的請求都到設定的位址(monkeypatch):
     monkeypatch.setenv("GOOGLE_API_BASE_URL", FAKE)
-    seen: list[tuple[str, str]] = []
-
-    def handler(request):
-        seen.append((request.method, str(request.url)))
-        return httpx.Response(200, json={"items": []})
-
-    real_async_client = httpx.AsyncClient
-    transport = httpx.MockTransport(handler)
-    monkeypatch.setattr(gcal.httpx, "AsyncClient", lambda **kw: real_async_client(transport=transport, **kw))
+    requests = mock_http(monkeypatch, httpx.Response(200, json={"items": []}))
 
     await gcal.fetch_google_calendar_list("t")
     await gcal.fetch_freebusy("t", "c")
@@ -73,7 +68,7 @@ async def test_AC1_用戶端函式實際送出的請求都到設定的位址(mon
     await gcal.get_calendar_event("t", "c", "e")
     await gcal.delete_calendar_event("t", "c", "e")
 
-    assert seen == [
+    assert [(r.method, str(r.url)) for r in requests] == [
         ("GET", f"{FAKE}/calendar/v3/users/me/calendarList"),
         ("POST", f"{FAKE}/calendar/v3/freeBusy"),
         ("POST", f"{FAKE}/calendar/v3/calendars/c/events"),
@@ -82,42 +77,15 @@ async def test_AC1_用戶端函式實際送出的請求都到設定的位址(mon
     ]
 
 
-class _TokenClient:
-    """記下 post 的網址，回傳可用的 token 回應。"""
-
-    urls: list[str] = []
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *a):
-        pass
-
-    async def post(self, url, **kw):
-        self.urls.append(url)
-        return httpx.Response(200, json={"access_token": "a", "refresh_token": "r"}, request=httpx.Request("POST", url))
-
-
 @pytest.mark.asyncio
 async def test_AC1_token_refresh_與_oauth_callback_都送到設定的位址(monkeypatch):
     monkeypatch.setenv("GOOGLE_API_BASE_URL", FAKE)
-    _TokenClient.urls = []
-
-    async def fake_refresh_token(clerk_id):
-        return "r"
-
-    async def noop(*a, **k):
-        return None
-
-    monkeypatch.setattr(google_oauth, "get_google_refresh_token", fake_refresh_token)
-    monkeypatch.setattr(google_oauth, "update_google_calendar_token", noop)
-    monkeypatch.setattr(google_oauth.httpx, "AsyncClient", lambda **kw: _TokenClient())
-    monkeypatch.setattr(google_calendar_router.httpx, "AsyncClient", lambda **kw: _TokenClient())
-    monkeypatch.setattr(google_calendar_router, "save_google_calendar_token", noop)
+    await db.googleCalendarTokens.insert_one({"_id": "u", "refresh_token": encrypt_secret("r")})
+    requests = mock_http(monkeypatch, httpx.Response(200, json={"access_token": "a", "refresh_token": "r"}))
 
     await google_oauth.refresh_google_calendar_token("u")
     await google_calendar_router.oauth_callback(
         payload=google_calendar_router.OAuthCallbackPayload(code="c"), clerk_user={"sub": "u"}
     )
 
-    assert _TokenClient.urls == [f"{FAKE}/token", f"{FAKE}/token"]
+    assert [str(r.url) for r in requests] == [f"{FAKE}/token", f"{FAKE}/token"]

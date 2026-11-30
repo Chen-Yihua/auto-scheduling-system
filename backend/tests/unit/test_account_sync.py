@@ -2,7 +2,6 @@
 import asyncio
 
 import pytest
-import pytest_asyncio
 
 import platforms.account_sync as account_sync
 from core.database import db
@@ -16,7 +15,6 @@ from tests.unit.sync_fakes import (
     ControlledFetch,
     PausingCollection,
     account,
-    cleanup,
     expire_lock,
     hold_lock_by_someone_else,
     item,
@@ -24,13 +22,6 @@ from tests.unit.sync_fakes import (
     link_github,
     start_after,
 )
-
-
-@pytest_asyncio.fixture(autouse=True)
-async def clean():
-    await cleanup()
-    yield
-    await cleanup()
 
 
 @pytest.fixture(autouse=True)

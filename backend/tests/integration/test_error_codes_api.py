@@ -9,11 +9,11 @@ from httpx import AsyncClient
 from httpx._transports.asgi import ASGITransport
 
 from main import app
-from core import cache
 from core.database import db
 import routers.pr_review_webhook as webhook_router
 import routers.schedule as schedule_router
 import routers.user as user_router
+from tests.http_mock import mock_http
 
 
 async def _request(method, path, **kwargs):
@@ -29,10 +29,7 @@ async def test_register_existing_user_is_already_exists(logged_in_user):
     await db.users.delete_many({"_id": "test_user_123"})
     await db.users.insert_one({"_id": "test_user_123", "name": "me", "email": "me@example.com"})
 
-    try:
-        res = await _request("POST", "/users/", json={"clerk_id": "test_user_123", "name": "me", "email": "me@example.com"})
-    finally:
-        await db.users.delete_many({"_id": "test_user_123"})
+    res = await _request("POST", "/users/", json={"clerk_id": "test_user_123", "name": "me", "email": "me@example.com"})
 
     assert res.status_code == 409
     assert res.json()["error_code"] == "ALREADY_EXISTS"
@@ -76,7 +73,6 @@ async def test_clerk_webhook_without_configured_secret_is_401(monkeypatch):
 @pytest.mark.asyncio
 async def test_confirm_expired_suggestion_is_suggestion_expired(logged_in_user):
     """排程建議過期 → 409 SUGGESTION_EXPIRED。"""
-    cache._memory_store.clear()
 
     res = await _request("POST", "/schedule/confirm")
 
@@ -157,23 +153,7 @@ async def test_pr_webhook_comment_post_failure_is_upstream_error(monkeypatch, er
 
     monkeypatch.setattr(webhook_router.client.aio.models, "generate_content", failing_generate)
 
-    class FailingClient:
-        def __init__(self, *args, **kwargs):
-            pass
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *args):
-            pass
-
-        async def get(self, *args, **kwargs):
-            raise error
-
-        async def post(self, *args, **kwargs):
-            raise error
-
-    monkeypatch.setattr(webhook_router.httpx, "AsyncClient", FailingClient)
+    mock_http(monkeypatch, error)
     payload = {"action": "opened", "pull_request": {"number": 1, "title": "t", "body": ""},
                "repository": {"full_name": "o/r"}}
     body = json.dumps(payload).encode()

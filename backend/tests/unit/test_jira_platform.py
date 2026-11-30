@@ -1,154 +1,79 @@
+import httpx
 import pytest
 from datetime import datetime, timezone
-from unittest.mock import AsyncMock, patch
 from platforms import jira
-from platforms.sync import NonRetryableError
+from platforms.sync import InvalidResponseError, NonRetryableError, UpstreamError
+from core.errors import AppError
+from tests.http_mock import mock_http
+
+
+def _page(issues, **extra):
+    return httpx.Response(200, json={"issues": issues, **extra})
 
 
 @pytest.mark.asyncio
-async def test_fetch_jira_user_issues_success():
-    """成功時回傳 Jira 的 issue 清單。"""
-    from unittest.mock import AsyncMock, MagicMock
+async def test_fetch_jira_user_issues_uses_enhanced_search_endpoint_with_explicit_fields(monkeypatch):
+    """呼叫 /rest/api/3/search/jql、帶 API key 並明確指定 fields，回傳 Jira 的 issue 清單。"""
+    requests = mock_http(monkeypatch, httpx.Response(200, json={"issues": [{"id": "123", "key": "JIRA-1"}], "isLast": True}))
 
-    with patch("httpx.AsyncClient.get", new_callable=AsyncMock) as mock_get:
-        mock_response = MagicMock()
-        mock_response.status_code = 200
-        mock_response.json.return_value = {"issues": [{"id": "123", "key": "JIRA-1"}]}
-        mock_get.return_value = mock_response
+    issues = await jira.fetch_jira_user_issues("key", "https://fake.atlassian.net")
 
-        issues = await jira.fetch_jira_user_issues("fake_key", "fake.atlassian.net")
-        assert isinstance(issues, list)
-        assert issues[0]["key"] == "JIRA-1"
-
-
-@pytest.mark.asyncio
-async def test_fetch_jira_user_issues_uses_enhanced_search_endpoint_with_explicit_fields():
-    """呼叫 /rest/api/3/search/jql 並明確指定 fields。"""
-    from unittest.mock import AsyncMock, MagicMock
-
-    page = MagicMock()
-    page.status_code = 200
-    page.json.return_value = {"issues": [], "isLast": True}
-
-    with patch("httpx.AsyncClient.get", new_callable=AsyncMock) as mock_get:
-        mock_get.return_value = page
-
-        await jira.fetch_jira_user_issues("key", "https://fake.atlassian.net")
-
-        url = mock_get.call_args.args[0]
-        params = mock_get.call_args.kwargs["params"]
-        assert url == "https://fake.atlassian.net/rest/api/3/search/jql"
-        assert params["fields"] == jira.JIRA_ISSUE_FIELDS
-        # 第一頁不能帶 nextPageToken，也不該再出現舊端點的 startAt
-        assert "nextPageToken" not in params
-        assert "startAt" not in params
+    assert issues == [{"id": "123", "key": "JIRA-1"}]
+    request = requests[0]
+    assert str(request.url.copy_with(query=None)) == "https://fake.atlassian.net/rest/api/3/search/jql"
+    assert request.headers["Authorization"] == "Basic key"
+    assert request.url.params["fields"] == jira.JIRA_ISSUE_FIELDS
+    # 第一頁不能帶 nextPageToken，也不該再出現舊端點的 startAt
+    assert "nextPageToken" not in request.url.params
+    assert "startAt" not in request.url.params
 
 
 @pytest.mark.asyncio
-async def test_fetch_jira_user_issues_paginates_across_multiple_pages():
+async def test_fetch_jira_user_issues_paginates_across_multiple_pages(monkeypatch):
     """有 nextPageToken 時帶著它抓下一頁，收齊所有 issue。"""
-    from unittest.mock import AsyncMock, MagicMock
+    pages = iter([
+        _page([{"id": "1"}, {"id": "2"}], nextPageToken="tok-2", isLast=False),
+        _page([{"id": "3"}], isLast=True),
+    ])
+    requests = mock_http(monkeypatch, lambda request: next(pages))
 
-    first_page = MagicMock()
-    first_page.status_code = 200
-    first_page.json.return_value = {"issues": [{"id": "1"}, {"id": "2"}], "nextPageToken": "tok-2", "isLast": False}
+    issues = await jira.fetch_jira_user_issues("key", "domain", max_results=2)
 
-    second_page = MagicMock()
-    second_page.status_code = 200
-    second_page.json.return_value = {"issues": [{"id": "3"}], "isLast": True}
-
-    with patch("httpx.AsyncClient.get", new_callable=AsyncMock) as mock_get:
-        mock_get.side_effect = [first_page, second_page]
-
-        issues = await jira.fetch_jira_user_issues("key", "domain", max_results=2)
-
-        assert [i["id"] for i in issues] == ["1", "2", "3"]
-        assert mock_get.call_count == 2
-        # 第二次呼叫要帶第一頁給的 nextPageToken，不能每次都從第一頁重抓
-        assert mock_get.call_args_list[1].kwargs["params"]["nextPageToken"] == "tok-2"
+    assert [i["id"] for i in issues] == ["1", "2", "3"]
+    assert len(requests) == 2
+    # 第二次呼叫要帶第一頁給的 nextPageToken，不能每次都從第一頁重抓
+    assert requests[1].url.params["nextPageToken"] == "tok-2"
 
 
 @pytest.mark.asyncio
-async def test_fetch_jira_user_issues_stops_when_no_next_page_token():
+async def test_fetch_jira_user_issues_stops_when_no_next_page_token(monkeypatch):
     """回應裡沒有 nextPageToken 就要停止翻頁：就算 isLast 欄位缺漏，也不能繼續翻下去。"""
-    from unittest.mock import AsyncMock, MagicMock
+    requests = mock_http(monkeypatch, httpx.Response(200, json={"issues": [{"id": "1"}]}))
 
-    page = MagicMock()
-    page.status_code = 200
-    page.json.return_value = {"issues": [{"id": "1"}]}  # 沒有 nextPageToken，也沒有 isLast
+    issues = await jira.fetch_jira_user_issues("key", "domain")
 
-    with patch("httpx.AsyncClient.get", new_callable=AsyncMock) as mock_get:
-        mock_get.return_value = page
-
-        issues = await jira.fetch_jira_user_issues("key", "domain")
-
-        assert [i["id"] for i in issues] == ["1"]
-        assert mock_get.call_count == 1  # 第一頁就停了，不會繼續翻頁
+    assert [i["id"] for i in issues] == ["1"]
+    assert len(requests) == 1
 
 
 @pytest.mark.asyncio
-async def test_fetch_jira_user_issues_stops_when_is_last_even_with_token():
+async def test_fetch_jira_user_issues_stops_when_is_last_even_with_token(monkeypatch):
     """isLast=True 就是最後一頁，就算回應裡還附了 nextPageToken 也要停。"""
-    from unittest.mock import AsyncMock, MagicMock
+    requests = mock_http(monkeypatch, httpx.Response(200, json={"issues": [{"id": "1"}], "nextPageToken": "tok", "isLast": True}))
 
-    page = MagicMock()
-    page.status_code = 200
-    page.json.return_value = {"issues": [{"id": "1"}], "nextPageToken": "tok", "isLast": True}
+    await jira.fetch_jira_user_issues("key", "domain")
 
-    with patch("httpx.AsyncClient.get", new_callable=AsyncMock) as mock_get:
-        mock_get.return_value = page
-
-        await jira.fetch_jira_user_issues("key", "domain")
-
-        assert mock_get.call_count == 1
+    assert len(requests) == 1
 
 
 @pytest.mark.asyncio
-async def test_fetch_jira_user_issues_stops_at_max_pages_safety_cap():
+async def test_fetch_jira_user_issues_stops_at_max_pages_safety_cap(monkeypatch):
     """Jira 一直回傳 nextPageToken 時，在 JIRA_MAX_PAGES 停止。"""
-    from unittest.mock import AsyncMock, MagicMock
+    requests = mock_http(monkeypatch, httpx.Response(200, json={"issues": [{"id": "x"}], "nextPageToken": "again", "isLast": False}))
 
-    page = MagicMock()
-    page.status_code = 200
-    page.json.return_value = {"issues": [{"id": "x"}], "nextPageToken": "again", "isLast": False}
+    await jira.fetch_jira_user_issues("key", "domain", max_results=1)
 
-    with patch("httpx.AsyncClient.get", new_callable=AsyncMock) as mock_get:
-        mock_get.return_value = page
-
-        await jira.fetch_jira_user_issues("key", "domain", max_results=1)
-
-        assert mock_get.call_count == jira.JIRA_MAX_PAGES
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("status_code", [400, 401, 403, 404])
-async def test_fetch_jira_user_issues_client_error_is_non_retryable(status_code):
-    """400/401/403/404 重試也沒用 → NonRetryableError。"""
-    with patch("httpx.AsyncClient.get", new_callable=AsyncMock) as mock_get:
-        mock_get.return_value.status_code = status_code
-        mock_get.return_value.text = "error"
-
-        with pytest.raises(NonRetryableError) as exc_info:
-            await jira.fetch_jira_user_issues("fake_key", "fake.atlassian.net")
-
-        assert f"Jira API failed: {status_code}" in str(exc_info.value)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("status_code", [429, 500, 502, 503])
-async def test_fetch_jira_user_issues_transient_error_is_retryable(status_code):
-    """429（被限流）和 5xx（伺服器錯誤）是暫時性問題，重試可能成功 → 要丟一般例外，不能是 NonRetryableError。"""
-    with patch("httpx.AsyncClient.get", new_callable=AsyncMock) as mock_get:
-        mock_get.return_value.status_code = status_code
-        mock_get.return_value.text = "error"
-        # 限流時會讀 Retry-After；AsyncMock 的屬性預設是 coroutine，要給真的 header
-        mock_get.return_value.headers = {}
-
-        with pytest.raises(Exception) as exc_info:
-            await jira.fetch_jira_user_issues("fake_key", "fake.atlassian.net")
-
-        assert not isinstance(exc_info.value, NonRetryableError)
-        assert f"Jira API failed: {status_code}" in str(exc_info.value)
+    assert len(requests) == jira.JIRA_MAX_PAGES
 
 
 # ---------- transform_jira_item ----------
@@ -259,21 +184,6 @@ def test_jira_issue_schema_reads_old_string_times_from_database():
     assert new.updated_at is None
 
 
-def _jira_client(status_code, headers=None, body=None, content=None):
-    from httpx import Request, Response
-
-    class MockClient:
-        async def __aenter__(self): return self
-        async def __aexit__(self, *args): pass
-        async def get(self, url, headers=None, params=None):
-            if content is not None:
-                return Response(status_code=status_code, content=content, request=Request("GET", url))
-            return Response(status_code=status_code, headers=headers_ or {}, json=body or {}, request=Request("GET", url))
-
-    headers_ = headers
-    return MockClient()
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("status_code, retryable, error_code", [
     (401, False, "REAUTH_REQUIRED"),
@@ -287,8 +197,7 @@ def _jira_client(status_code, headers=None, body=None, content=None):
 ])
 async def test_fetch_jira_classifies_error_responses(monkeypatch, status_code, retryable, error_code):
     """AC6：Jira 的錯誤回應依需求 5 分類；404 算憑證失效，detail 請使用者確認網域。"""
-    from platforms.sync import UpstreamError
-    monkeypatch.setattr("httpx.AsyncClient", lambda *a, **k: _jira_client(status_code, body={"errorMessages": ["x"]}))
+    mock_http(monkeypatch, httpx.Response(status_code, json={"errorMessages": ["x"]}))
 
     with pytest.raises((NonRetryableError, UpstreamError)) as exc_info:
         await jira.fetch_jira_user_issues("fake_key", "fake.atlassian.net")
@@ -302,8 +211,42 @@ async def test_fetch_jira_classifies_error_responses(monkeypatch, status_code, r
 @pytest.mark.asyncio
 async def test_fetch_jira_unparsable_response_is_invalid_response(monkeypatch):
     """AC6：Jira 回應不是 JSON → 可重試的 InvalidResponseError。"""
-    from platforms.sync import InvalidResponseError
-    monkeypatch.setattr("httpx.AsyncClient", lambda *a, **k: _jira_client(200, content=b"<html>"))
+    mock_http(monkeypatch, httpx.Response(200, content=b"<html>"))
 
     with pytest.raises(InvalidResponseError):
         await jira.fetch_jira_user_issues("fake_key", "fake.atlassian.net")
+
+
+# ---------- 連結帳號時驗證 API key 與網域（fetch_jira_userinfo） ----------
+
+@pytest.mark.asyncio
+async def test_fetch_jira_userinfo_success(monkeypatch):
+    """Jira 回 200 → 呼叫該網域的 /myself，回傳統一格式的使用者資訊（username 來自 displayName）。"""
+    requests = mock_http(monkeypatch, httpx.Response(200, json={"displayName": "Jira Tester", "avatarUrls": {"48x48": "https://avatar.com"}}))
+
+    result = await jira.fetch_jira_userinfo("base64key", "example.atlassian.net")
+
+    assert result == {"username": "Jira Tester", "avatar_url": "https://avatar.com"}
+    assert str(requests[0].url) == "https://example.atlassian.net/rest/api/3/myself"
+    assert requests[0].headers["Authorization"] == "Basic base64key"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status_code, error_code", [(401, "INVALID_CREDENTIALS"), (404, "INVALID_CREDENTIALS"), (500, "UPSTREAM_ERROR")])
+async def test_fetch_jira_userinfo_error_status(monkeypatch, status_code, error_code):
+    """API key 無效（401）或網域不存在（404）要請使用者重填；其他錯誤是 Jira 的問題。"""
+    mock_http(monkeypatch, httpx.Response(status_code))
+
+    with pytest.raises(AppError) as exc_info:
+        await jira.fetch_jira_userinfo("bad_key", "example.atlassian.net")
+    assert exc_info.value.error_code == error_code
+
+
+@pytest.mark.asyncio
+async def test_fetch_jira_userinfo_connection_error(monkeypatch):
+    """連不上 Jira → UPSTREAM_ERROR。"""
+    mock_http(monkeypatch, httpx.ConnectError("Jira 掛了"))
+
+    with pytest.raises(AppError) as exc_info:
+        await jira.fetch_jira_userinfo("base64key", "example.atlassian.net")
+    assert exc_info.value.error_code == "UPSTREAM_ERROR"

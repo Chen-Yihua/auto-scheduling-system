@@ -2,6 +2,7 @@ import type { FormError, FormSubmitEvent } from '@nuxt/ui';
 import { DateFormatter, getLocalTimeZone, fromDate, toZoned, type DateValue } from '@internationalized/date'
 import { ref, computed, reactive, shallowRef } from 'vue'
 import { createSharedComposable } from '@vueuse/core'
+import { useAuth, useUser } from '@clerk/vue'
 import type { Task, TaskWithSubtasks } from '~/types/manualTask'
 import { getErrorDetail, getFriendlyErrorTitle, isAuthError, logApiError } from '@/utils/errorMessages'
 import { useGoogleCalendarAuth } from '@/composables/useGoogleCalendarAuth'

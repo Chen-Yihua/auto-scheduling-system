@@ -13,24 +13,18 @@ from pymongo.errors import DuplicateKeyError
 async def test_get_manual_task_by_id_returns_own_task_with_id():
     """查自己的任務 → 回傳任務內容，任務 id 放在 id 欄位（跟 API 回傳的格式一致），不是 _id。"""
     await manual_task_crud.database.db.manual_tasks.insert_one({"_id": "crud-t1", "user_id": "alice", "title": "Alice 的任務"})
-    try:
-        task = await manual_task_crud.get_manual_task_by_id("crud-t1", "alice")
-        assert task["title"] == "Alice 的任務"
-        assert task["id"] == "crud-t1"
-        assert "_id" not in task
-    finally:
-        await manual_task_crud.database.db.manual_tasks.delete_many({"_id": "crud-t1"})
+    task = await manual_task_crud.get_manual_task_by_id("crud-t1", "alice")
+    assert task["title"] == "Alice 的任務"
+    assert task["id"] == "crud-t1"
+    assert "_id" not in task
 
 
 @pytest.mark.asyncio
 async def test_get_manual_task_by_id_hides_other_users_task():
     """使用者 bob 查 alice 的任務 → 404，不能讓他看到。"""
     await manual_task_crud.database.db.manual_tasks.insert_one({"_id": "crud-t2", "user_id": "alice", "title": "Alice 的任務"})
-    try:
-        with pytest.raises(NotFoundError) as exc_info:
-            await manual_task_crud.get_manual_task_by_id("crud-t2", "bob")
-    finally:
-        await manual_task_crud.database.db.manual_tasks.delete_many({"_id": "crud-t2"})
+    with pytest.raises(NotFoundError) as exc_info:
+        await manual_task_crud.get_manual_task_by_id("crud-t2", "bob")
 
 
 @pytest.mark.asyncio
@@ -42,43 +36,26 @@ async def test_get_manual_tasks_by_user_id_returns_only_own_tasks():
         {"_id": "crud-t4", "user_id": "alice", "title": "Alice 的任務二"},
         {"_id": "crud-t5", "user_id": "bob", "title": "Bob 的任務"},
     ])
-    try:
-        tasks = await manual_task_crud.get_manual_tasks_by_user_id("alice")
-        assert sorted(t["id"] for t in tasks) == ["crud-t3", "crud-t4"]
-        assert all("_id" not in t for t in tasks)
-    finally:
-        await collection.delete_many({"_id": {"$in": ["crud-t3", "crud-t4", "crud-t5"]}})
+    tasks = await manual_task_crud.get_manual_tasks_by_user_id("alice")
+    assert sorted(t["id"] for t in tasks) == ["crud-t3", "crud-t4"]
+    assert all("_id" not in t for t in tasks)
 
 
 # ---------- get_manual_task_by_id ----------
 
 @pytest.mark.asyncio
-async def test_get_manual_task_by_id_raises_404_when_not_found(monkeypatch):
+async def test_get_manual_task_by_id_raises_404_when_not_found():
     """查無此任務 → 404。"""
-    async def mock_find_one(query):
-        return None
-
-    monkeypatch.setattr(manual_task_crud.database.db.manual_tasks, "find_one", mock_find_one)
-
-    with pytest.raises(NotFoundError) as exc_info:
+    with pytest.raises(NotFoundError):
         await manual_task_crud.get_manual_task_by_id("task1", "uid123")
-
 
 
 # ---------- get_manual_tasks_by_user_id ----------
 
 @pytest.mark.asyncio
-async def test_get_manual_tasks_by_user_id_returns_empty_list_when_no_tasks(monkeypatch):
+async def test_get_manual_tasks_by_user_id_returns_empty_list_when_no_tasks():
     """使用者沒有任何任務 → 回傳空清單，不是 None，呼叫端不用再特別處理。"""
-    class FakeCursor:
-        async def to_list(self):
-            return []
-
-    monkeypatch.setattr(manual_task_crud.database.db.manual_tasks, "find", lambda query: FakeCursor())
-
-    result = await manual_task_crud.get_manual_tasks_by_user_id("uid123")
-
-    assert result == []
+    assert await manual_task_crud.get_manual_tasks_by_user_id("uid123") == []
 
 
 # ---------- set_calendar_event_id ----------
@@ -93,15 +70,12 @@ async def test_set_calendar_event_id_writes_id_and_does_not_touch_other_tasks():
         {"_id": "confirm-t1", "user_id": "alice", "title": "任務一"},
         {"_id": "confirm-t2", "user_id": "alice", "title": "任務二"},
     ])
-    try:
-        await manual_task_crud.set_calendar_event_id("confirm-t1", "alice", "event-abc", _T, _T)
+    await manual_task_crud.set_calendar_event_id("confirm-t1", "alice", "event-abc", _T, _T)
 
-        task1 = await collection.find_one({"_id": "confirm-t1"})
-        task2 = await collection.find_one({"_id": "confirm-t2"})
-        assert task1["calendar_event_id"] == "event-abc"
-        assert task2.get("calendar_event_id") is None
-    finally:
-        await collection.delete_many({"_id": {"$in": ["confirm-t1", "confirm-t2"]}})
+    task1 = await collection.find_one({"_id": "confirm-t1"})
+    task2 = await collection.find_one({"_id": "confirm-t2"})
+    assert task1["calendar_event_id"] == "event-abc"
+    assert task2.get("calendar_event_id") is None
 
 
 @pytest.mark.asyncio
@@ -111,15 +85,12 @@ async def test_set_calendar_event_id_writes_scheduled_times_in_same_update():
     await collection.insert_one({"_id": "confirm-times", "user_id": "alice", "title": "任務"})
     start = datetime(2026, 9, 10, 9, 0, tzinfo=timezone.utc)
     end = datetime(2026, 9, 10, 10, 0, tzinfo=timezone.utc)
-    try:
-        await manual_task_crud.set_calendar_event_id("confirm-times", "alice", "event-abc", start, end)
+    await manual_task_crud.set_calendar_event_id("confirm-times", "alice", "event-abc", start, end)
 
-        task = await collection.find_one({"_id": "confirm-times"})
-        assert task["calendar_event_id"] == "event-abc"
-        assert task["scheduled_start"].replace(tzinfo=timezone.utc) == start
-        assert task["scheduled_end"].replace(tzinfo=timezone.utc) == end
-    finally:
-        await collection.delete_many({"_id": "confirm-times"})
+    task = await collection.find_one({"_id": "confirm-times"})
+    assert task["calendar_event_id"] == "event-abc"
+    assert task["scheduled_start"].replace(tzinfo=timezone.utc) == start
+    assert task["scheduled_end"].replace(tzinfo=timezone.utc) == end
 
 
 @pytest.mark.asyncio
@@ -131,17 +102,14 @@ async def test_clear_calendar_event_id_clears_scheduled_times_in_same_update():
         "_id": "clear-times", "user_id": "alice", "title": "任務",
         "calendar_event_id": "ev-1", "scheduled_start": start, "scheduled_end": start,
     })
-    try:
-        assert await manual_task_crud.clear_calendar_event_id("clear-times", "alice", "ev-other") is False
-        kept = await collection.find_one({"_id": "clear-times"})
-        assert kept["calendar_event_id"] == "ev-1" and kept["scheduled_start"] is not None
+    assert await manual_task_crud.clear_calendar_event_id("clear-times", "alice", "ev-other") is False
+    kept = await collection.find_one({"_id": "clear-times"})
+    assert kept["calendar_event_id"] == "ev-1" and kept["scheduled_start"] is not None
 
-        assert await manual_task_crud.clear_calendar_event_id("clear-times", "alice", "ev-1") is True
-        cleared = await collection.find_one({"_id": "clear-times"})
-        assert cleared["calendar_event_id"] is None
-        assert cleared["scheduled_start"] is None and cleared["scheduled_end"] is None
-    finally:
-        await collection.delete_many({"_id": "clear-times"})
+    assert await manual_task_crud.clear_calendar_event_id("clear-times", "alice", "ev-1") is True
+    cleared = await collection.find_one({"_id": "clear-times"})
+    assert cleared["calendar_event_id"] is None
+    assert cleared["scheduled_start"] is None and cleared["scheduled_end"] is None
 
 
 # ---------- write_manual_task_order ----------
@@ -163,17 +131,14 @@ async def test_write_manual_task_order_writes_sort_order_from_each_item():
         {"_id": "reorder-t2", "user_id": "alice", "title": "任務二", "priority": "Medium"},
         {"_id": "reorder-t3", "user_id": "alice", "title": "任務三", "priority": "Medium"},
     ])
-    try:
-        await manual_task_crud.write_manual_task_order("alice", [
-            _reorder_item("reorder-t3", "Medium", 0),
-            _reorder_item("reorder-t1", "Medium", 1),
-            _reorder_item("reorder-t2", "Medium", 2),
-        ])
+    await manual_task_crud.write_manual_task_order("alice", [
+        _reorder_item("reorder-t3", "Medium", 0),
+        _reorder_item("reorder-t1", "Medium", 1),
+        _reorder_item("reorder-t2", "Medium", 2),
+    ])
 
-        by_id = {task_id: order for task_id, (order, _) in (await _sort_orders("alice")).items()}
-        assert by_id == {"reorder-t3": 0, "reorder-t1": 1, "reorder-t2": 2}
-    finally:
-        await collection.delete_many({"_id": {"$in": ["reorder-t1", "reorder-t2", "reorder-t3"]}})
+    by_id = {task_id: order for task_id, (order, _) in (await _sort_orders("alice")).items()}
+    assert by_id == {"reorder-t3": 0, "reorder-t1": 1, "reorder-t2": 2}
 
 
 @pytest.mark.asyncio
@@ -183,14 +148,11 @@ async def test_write_manual_task_order_writes_priority_from_which_column_task_wa
     await collection.insert_many([
         {"_id": "reorder-t8", "user_id": "alice", "title": "任務", "priority": "Low"},
     ])
-    try:
-        await manual_task_crud.write_manual_task_order("alice", [
-            _reorder_item("reorder-t8", "High", 0),  # 使用者把它從 Low 欄拖到 High 欄
-        ])
+    await manual_task_crud.write_manual_task_order("alice", [
+        _reorder_item("reorder-t8", "High", 0),  # 使用者把它從 Low 欄拖到 High 欄
+    ])
 
-        assert (await _sort_orders("alice"))["reorder-t8"] == (0, "High")
-    finally:
-        await collection.delete_many({"_id": "reorder-t8"})
+    assert (await _sort_orders("alice"))["reorder-t8"] == (0, "High")
 
 
 @pytest.mark.asyncio
@@ -200,12 +162,9 @@ async def test_write_manual_task_order_does_not_touch_another_users_task():
     await collection.insert_many([
         {"_id": "reorder-t5", "user_id": "bob", "title": "Bob 的任務", "priority": "Medium", "sort_order": 9},
     ])
-    try:
-        await manual_task_crud.write_manual_task_order("alice", [_reorder_item("reorder-t5", "High", 0)])
+    await manual_task_crud.write_manual_task_order("alice", [_reorder_item("reorder-t5", "High", 0)])
 
-        assert (await _sort_orders("bob"))["reorder-t5"] == (9, "Medium")
-    finally:
-        await collection.delete_many({"_id": "reorder-t5"})
+    assert (await _sort_orders("bob"))["reorder-t5"] == (9, "Medium")
 
 
 @pytest.mark.asyncio
@@ -216,63 +175,40 @@ async def test_write_manual_task_order_same_order_again_does_not_raise():
         {"_id": "reorder-t6", "user_id": "alice", "title": "任務一", "priority": "Medium", "sort_order": 0},
         {"_id": "reorder-t7", "user_id": "alice", "title": "任務二", "priority": "Medium", "sort_order": 1},
     ])
-    try:
-        await manual_task_crud.write_manual_task_order("alice", [
-            _reorder_item("reorder-t6", "Medium", 0),
-            _reorder_item("reorder-t7", "Medium", 1),
-        ])
-        by_id = {task_id: order for task_id, (order, _) in (await _sort_orders("alice")).items()}
-        assert by_id == {"reorder-t6": 0, "reorder-t7": 1}
-    finally:
-        await collection.delete_many({"_id": {"$in": ["reorder-t6", "reorder-t7"]}})
+    await manual_task_crud.write_manual_task_order("alice", [
+        _reorder_item("reorder-t6", "Medium", 0),
+        _reorder_item("reorder-t7", "Medium", 1),
+    ])
+    by_id = {task_id: order for task_id, (order, _) in (await _sort_orders("alice")).items()}
+    assert by_id == {"reorder-t6": 0, "reorder-t7": 1}
 
 
 # ---------- update_manual_task_by_id ----------
 
 @pytest.mark.asyncio
-async def test_update_manual_task_by_id_raises_400_when_nothing_modified(monkeypatch):
+async def test_update_manual_task_by_id_raises_400_when_nothing_modified():
     """更新後沒有任何欄位真的變動 → 400。"""
-    async def mock_update_one(query, update):
-        return type("Result", (), {"modified_count": 0})()
+    await manual_task_crud.database.db.manual_tasks.insert_one({"_id": "task1", "title": "沒變"})
 
-    monkeypatch.setattr(manual_task_crud.database.db.manual_tasks, "update_one", mock_update_one)
-
-    with pytest.raises(InvalidRequestError) as exc_info:
+    with pytest.raises(InvalidRequestError):
         await manual_task_crud.update_manual_task_by_id("task1", {"title": "沒變"})
 
 
-
 @pytest.mark.asyncio
-async def test_update_manual_task_by_id_returns_updated_doc(monkeypatch):
-    """更新成功 → 重新查一次，回傳更新後的完整任務；傳進來的 id 不會被當成要更新的欄位。"""
-    updates = []
-
-    async def mock_update_one(query, update):
-        updates.append((query, update))
-        return type("Result", (), {"modified_count": 1})()
-
-    async def mock_find_one(query):
-        return {"_id": "task1", "title": "新標題"}
-
-    monkeypatch.setattr(manual_task_crud.database.db.manual_tasks, "update_one", mock_update_one)
-    monkeypatch.setattr(manual_task_crud.database.db.manual_tasks, "find_one", mock_find_one)
+async def test_update_manual_task_by_id_returns_updated_doc():
+    """更新成功 → 回傳更新後的完整任務；傳進來的 id 不會被當成要更新的欄位。"""
+    await manual_task_crud.database.db.manual_tasks.insert_one({"_id": "task1", "title": "舊標題", "priority": "Low"})
 
     result = await manual_task_crud.update_manual_task_by_id("task1", {"id": "task1", "title": "新標題"})
 
-    assert updates == [({"_id": "task1"}, {"$set": {"title": "新標題"}})]
-    assert result == {"id": "task1", "title": "新標題"}
+    assert result == {"id": "task1", "title": "新標題", "priority": "Low"}
 
 
 # ---------- delete_manual_task_by_id ----------
 
 @pytest.mark.asyncio
-async def test_delete_manual_task_by_id_raises_404_when_nothing_deleted(monkeypatch):
+async def test_delete_manual_task_by_id_raises_404_when_nothing_deleted():
     """要刪除的任務不存在 → 404。"""
-    async def mock_delete_one(query):
-        return type("Result", (), {"deleted_count": 0})()
-
-    monkeypatch.setattr(manual_task_crud.database.db.manual_tasks, "delete_one", mock_delete_one)
-
     with pytest.raises(NotFoundError):
         await manual_task_crud.delete_manual_task_by_id("task1", "alice")
 
@@ -282,15 +218,12 @@ async def test_delete_manual_task_by_id_only_deletes_own_task():
     """issue-30 AC18：刪除時同時以 user_id 篩選 → 別人的任務刪不到（404），仍在資料庫裡。"""
     collection = manual_task_crud.database.db.manual_tasks
     await collection.insert_one({"_id": "issue30-own", "user_id": "alice", "title": "Alice 的任務"})
-    try:
-        with pytest.raises(NotFoundError):
-            await manual_task_crud.delete_manual_task_by_id("issue30-own", "bob")
-        assert await collection.find_one({"_id": "issue30-own"}) is not None
+    with pytest.raises(NotFoundError):
+        await manual_task_crud.delete_manual_task_by_id("issue30-own", "bob")
+    assert await collection.find_one({"_id": "issue30-own"}) is not None
 
-        await manual_task_crud.delete_manual_task_by_id("issue30-own", "alice")
-        assert await collection.find_one({"_id": "issue30-own"}) is None
-    finally:
-        await collection.delete_many({"_id": "issue30-own"})
+    await manual_task_crud.delete_manual_task_by_id("issue30-own", "alice")
+    assert await collection.find_one({"_id": "issue30-own"}) is None
 
 
 # ---------- 建立任務：Idempotency-Key ----------
@@ -306,32 +239,23 @@ def _task(user_id="idem_user"):
 
 
 @pytest.mark.asyncio
-async def test_create_manual_task_stores_idempotency_key(monkeypatch):
+async def test_create_manual_task_stores_idempotency_key():
     """帶 key 建立 → key 一起存進資料庫，之後才查得到。"""
-    saved = {}
-
-    async def fake_insert_one(doc):
-        saved.update(doc)
-
-    monkeypatch.setattr(manual_task_crud.database.db.manual_tasks, "insert_one", fake_insert_one)
-
     await manual_task_crud.create_manual_task(_task(), "key-1")
 
-    assert saved["idempotency_key"] == "key-1"
+    assert (await manual_task_crud.database.db.manual_tasks.find_one({"_id": "new-task"}))["idempotency_key"] == "key-1"
 
 
 @pytest.mark.asyncio
 async def test_create_manual_task_returns_existing_when_same_key_inserted_concurrently(monkeypatch):
     """同一個 key 的兩個請求同時送達，另一個先寫入 → 回傳已建立的那筆，不丟錯誤。"""
-    async def fake_insert_one(doc):
+    await manual_task_crud.database.db.manual_tasks.insert_one({"_id": "first-task", "user_id": "idem_user", "title": "期末報告", "idempotency_key": "key-1"})
+
+    async def insert_loses_race(doc):
         raise DuplicateKeyError("duplicate")
 
-    async def fake_find_one(query):
-        assert query == {"user_id": "idem_user", "idempotency_key": "key-1"}
-        return {"_id": "first-task", "user_id": "idem_user", "title": "期末報告"}
-
-    monkeypatch.setattr(manual_task_crud.database.db.manual_tasks, "insert_one", fake_insert_one)
-    monkeypatch.setattr(manual_task_crud.database.db.manual_tasks, "find_one", fake_find_one)
+    # 要撞在另一個請求剛寫入的時間點，只能讓 insert_one 直接丟 DuplicateKeyError
+    monkeypatch.setattr(manual_task_crud.database.db.manual_tasks, "insert_one", insert_loses_race)
 
     result = await manual_task_crud.create_manual_task(_task(), "key-1")
 
@@ -381,18 +305,15 @@ async def test_ac16_reading_parent_returns_computed_status_and_progress_not_stor
         {"_id": "ac16-s1", "user_id": "alice", "title": "一", "parent_id": "ac16-p", "status": "Done", "priority": "High", "duration": 30},
         {"_id": "ac16-s2", "user_id": "alice", "title": "二", "parent_id": "ac16-p", "status": "To Do", "priority": "High", "duration": 30},
     ])
-    try:
-        one = await manual_task_crud.get_manual_task_by_id("ac16-p", "alice")
-        listed = {t["id"]: t for t in await manual_task_crud.get_manual_tasks_by_user_id("alice")}
+    one = await manual_task_crud.get_manual_task_by_id("ac16-p", "alice")
+    listed = {t["id"]: t for t in await manual_task_crud.get_manual_tasks_by_user_id("alice")}
 
-        for parent in (one, listed["ac16-p"]):
-            assert parent["status"] == "In Progress"
-            assert parent["progress"] == {"done": 1, "total": 2}
-            assert parent["priority"] is None
-            assert parent["duration"] is None
-        assert "status" not in await collection.find_one({"_id": "ac16-p"})
-    finally:
-        await collection.delete_many({"_id": {"$regex": "^ac16-"}})
+    for parent in (one, listed["ac16-p"]):
+        assert parent["status"] == "In Progress"
+        assert parent["progress"] == {"done": 1, "total": 2}
+        assert parent["priority"] is None
+        assert parent["duration"] is None
+    assert "status" not in await collection.find_one({"_id": "ac16-p"})
 
 
 # ---------- 階段任務：階段鏈的驗證（AC7、AC8）----------
@@ -500,32 +421,26 @@ async def _stage_titles(parent_id):
 async def test_ac10_inserting_shifts_later_stages_by_one():
     """AC10：在位置 2 插入 → 新的子任務成為階段 2，原本的階段 2、3 變成 3、4。"""
     await _insert_chain("ac10", 3)
-    try:
-        new = {"_id": "ac10-new", "user_id": "alice", "title": "插入的", "status": "To Do", "priority": "Medium", "duration": 30}
-        await manual_task_crud.insert_subtask("ac10-p", "alice", new, position=2)
+    new = {"_id": "ac10-new", "user_id": "alice", "title": "插入的", "status": "To Do", "priority": "Medium", "duration": 30}
+    await manual_task_crud.insert_subtask("ac10-p", "alice", new, position=2)
 
-        stages = await manual_task_crud.get_subtasks("ac10-p", "alice")
-        assert [(s["title"], s["stage"]) for s in stages] == [("階段1", 1), ("插入的", 2), ("階段2", 3), ("階段3", 4)]
-        assert stages[1]["parent_id"] == "ac10-p"
-        # ADR 0001：階段編號是在主任務 subtask_ids 裡的位置，不存在子任務上
-        assert (await manual_task_crud.database.db.manual_tasks.find_one({"_id": "ac10-p"}))["subtask_ids"][1] == "ac10-new"
-        assert await manual_task_crud.database.db.manual_tasks.count_documents({"_id": {"$regex": "^ac10-"}, "stage": {"$exists": True}}) == 0
-    finally:
-        await manual_task_crud.database.db.manual_tasks.delete_many({"_id": {"$regex": "^ac10-"}})
+    stages = await manual_task_crud.get_subtasks("ac10-p", "alice")
+    assert [(s["title"], s["stage"]) for s in stages] == [("階段1", 1), ("插入的", 2), ("階段2", 3), ("階段3", 4)]
+    assert stages[1]["parent_id"] == "ac10-p"
+    # ADR 0001：階段編號是在主任務 subtask_ids 裡的位置，不存在子任務上
+    assert (await manual_task_crud.database.db.manual_tasks.find_one({"_id": "ac10-p"}))["subtask_ids"][1] == "ac10-new"
+    assert await manual_task_crud.database.db.manual_tasks.count_documents({"_id": {"$regex": "^ac10-"}, "stage": {"$exists": True}}) == 0
 
 
 @pytest.mark.asyncio
 async def test_ac29_deleting_a_stage_moves_later_stages_forward():
     """AC29：刪除階段 2 → 原本的階段 3 變成階段 2。"""
     await _insert_chain("ac29", 3)
-    try:
-        stage2 = await manual_task_crud.get_manual_task_by_id("ac29-s2", "alice")
-        await manual_task_crud.delete_subtask(stage2)
+    stage2 = await manual_task_crud.get_manual_task_by_id("ac29-s2", "alice")
+    await manual_task_crud.delete_subtask(stage2)
 
-        stages = await manual_task_crud.get_subtasks("ac29-p", "alice")
-        assert [(s["title"], s["stage"]) for s in stages] == [("階段1", 1), ("階段3", 2)]
-    finally:
-        await manual_task_crud.database.db.manual_tasks.delete_many({"_id": {"$regex": "^ac29-"}})
+    stages = await manual_task_crud.get_subtasks("ac29-p", "alice")
+    assert [(s["title"], s["stage"]) for s in stages] == [("階段1", 1), ("階段3", 2)]
 
 
 @pytest.mark.asyncio
@@ -533,13 +448,10 @@ async def test_ac28_deleting_parent_removes_all_its_subtasks_only():
     """AC28：刪除主任務 → 主任務和它的子任務都刪掉，別的任務不受影響。"""
     await _insert_chain("ac28", 2)
     await manual_task_crud.database.db.manual_tasks.insert_one({"_id": "ac28-other", "user_id": "alice", "title": "別的"})
-    try:
-        await manual_task_crud.delete_parent_with_subtasks("ac28-p", "alice")
+    await manual_task_crud.delete_parent_with_subtasks("ac28-p", "alice")
 
-        remaining = await manual_task_crud.database.db.manual_tasks.find({"_id": {"$regex": "^ac28-"}}).to_list(length=None)
-        assert [d["_id"] for d in remaining] == ["ac28-other"]
-    finally:
-        await manual_task_crud.database.db.manual_tasks.delete_many({"_id": {"$regex": "^ac28-"}})
+    remaining = await manual_task_crud.database.db.manual_tasks.find({"_id": {"$regex": "^ac28-"}}).to_list(length=None)
+    assert [d["_id"] for d in remaining] == ["ac28-other"]
 
 
 def test_ac6_inferred_priority_lower_than_next_stage_is_raised_to_next():
@@ -611,27 +523,21 @@ def _new_subtask(task_id):
 async def test_ac39_insert_into_full_parent_is_rejected_and_leaves_no_trace():
     """AC39：主任務在寫入當下已經有 10 個子任務（例如另一個請求先放進去）→ 400，數量不超過 10，也不留下新的子任務。"""
     await _insert_chain("ac39a", 10)
-    try:
-        with pytest.raises(InvalidRequestError):
-            await manual_task_crud.insert_subtask("ac39a-p", "alice", _new_subtask("ac39a-new"), position=11)
+    with pytest.raises(InvalidRequestError):
+        await manual_task_crud.insert_subtask("ac39a-p", "alice", _new_subtask("ac39a-new"), position=11)
 
-        assert len(await _visible_titles("ac39a-p")) == 10
-        assert await manual_task_crud.database.db.manual_tasks.find_one({"_id": "ac39a-new"}) is None
-    finally:
-        await manual_task_crud.database.db.manual_tasks.delete_many({"_id": {"$regex": "^ac39a-"}})
+    assert len(await _visible_titles("ac39a-p")) == 10
+    assert await manual_task_crud.database.db.manual_tasks.find_one({"_id": "ac39a-new"}) is None
 
 
 @pytest.mark.asyncio
 async def test_ac39_insert_position_beyond_current_count_is_rejected():
     """AC39：插入位置在寫入當下已經不存在（例如另一個請求刪掉了階段）→ 400，不產生空號。"""
     await _insert_chain("ac39b", 2)
-    try:
-        with pytest.raises(InvalidRequestError):
-            await manual_task_crud.insert_subtask("ac39b-p", "alice", _new_subtask("ac39b-new"), position=4)
+    with pytest.raises(InvalidRequestError):
+        await manual_task_crud.insert_subtask("ac39b-p", "alice", _new_subtask("ac39b-new"), position=4)
 
-        assert await _visible_titles("ac39b-p") == ["階段1", "階段2"]
-    finally:
-        await manual_task_crud.database.db.manual_tasks.delete_many({"_id": {"$regex": "^ac39b-"}})
+    assert await _visible_titles("ac39b-p") == ["階段1", "階段2"]
 
 
 @pytest.mark.asyncio
@@ -654,12 +560,9 @@ async def test_ac39_failure_updating_parent_keeps_stages_unchanged():
             await manual_task_crud.insert_subtask("ac39c-p", "alice", _new_subtask("ac39c-new"), position=1)
     finally:
         collection.update_one = original
-    try:
-        assert await _visible_titles("ac39c-p") == ["階段1", "階段2"]
-        listed = [t["id"] for t in await manual_task_crud.get_manual_tasks_by_user_id("alice")]
-        assert "ac39c-new" not in listed
-    finally:
-        await collection.delete_many({"_id": {"$regex": "^ac39c-"}})
+    assert await _visible_titles("ac39c-p") == ["階段1", "階段2"]
+    listed = [t["id"] for t in await manual_task_crud.get_manual_tasks_by_user_id("alice")]
+    assert "ac39c-new" not in listed
 
 
 @pytest.mark.asyncio
@@ -667,15 +570,12 @@ async def test_ac39_converting_task_that_changed_meanwhile_is_rejected_and_uncha
     """AC39：一般任務在轉換當下已經完成（另一個請求改的）→ 400，任務維持一般任務，不留下子任務。"""
     collection = manual_task_crud.database.db.manual_tasks
     await collection.insert_one({"_id": "ac39d-t", "user_id": "alice", "title": "一般", "status": "Done", "priority": "Low"})
-    try:
-        with pytest.raises(InvalidRequestError):
-            await manual_task_crud.insert_subtask("ac39d-t", "alice", _new_subtask("ac39d-new"), position=1, convert=True)
+    with pytest.raises(InvalidRequestError):
+        await manual_task_crud.insert_subtask("ac39d-t", "alice", _new_subtask("ac39d-new"), position=1, convert=True)
 
-        stored = await collection.find_one({"_id": "ac39d-t"})
-        assert stored.get("is_parent") is None and stored["priority"] == "Low"
-        assert await collection.find_one({"_id": "ac39d-new"}) is None
-    finally:
-        await collection.delete_many({"_id": {"$regex": "^ac39d-"}})
+    stored = await collection.find_one({"_id": "ac39d-t"})
+    assert stored.get("is_parent") is None and stored["priority"] == "Low"
+    assert await collection.find_one({"_id": "ac39d-new"}) is None
 
 
 @pytest.mark.asyncio
@@ -686,27 +586,21 @@ async def test_ac39_conversion_sets_parent_fields_and_first_subtask_in_one_updat
         "_id": "ac39e-t", "user_id": "alice", "title": "一般", "status": "In Progress", "priority": "Low",
         "duration": 30, "inference_hint": "提醒",
     })
-    try:
-        await manual_task_crud.insert_subtask("ac39e-t", "alice", _new_subtask("ac39e-new"), position=1, convert=True)
+    await manual_task_crud.insert_subtask("ac39e-t", "alice", _new_subtask("ac39e-new"), position=1, convert=True)
 
-        stored = await collection.find_one({"_id": "ac39e-t"})
-        assert stored["is_parent"] is True and stored["subtask_ids"] == ["ac39e-new"]
-        assert all(field not in stored for field in ("priority", "duration", "inference_hint", "status"))
-    finally:
-        await collection.delete_many({"_id": {"$regex": "^ac39e-"}})
+    stored = await collection.find_one({"_id": "ac39e-t"})
+    assert stored["is_parent"] is True and stored["subtask_ids"] == ["ac39e-new"]
+    assert all(field not in stored for field in ("priority", "duration", "inference_hint", "status"))
 
 
 @pytest.mark.asyncio
 async def test_issue30_ac6_removing_the_only_stage_from_the_list_is_refused():
     """issue-30 AC6、AC17：主任務只剩這個子任務時，「移出清單」不成立（回 False、不改資料），改由刪整個主任務處理。"""
     await _insert_chain("ac39f", 1)
-    try:
-        only = await manual_task_crud.get_manual_task_by_id("ac39f-s1", "alice")
-        assert await manual_task_crud.delete_subtask(only) is False
+    only = await manual_task_crud.get_manual_task_by_id("ac39f-s1", "alice")
+    assert await manual_task_crud.delete_subtask(only) is False
 
-        assert await _visible_titles("ac39f-p") == ["階段1"]
-    finally:
-        await manual_task_crud.database.db.manual_tasks.delete_many({"_id": {"$regex": "^ac39f-"}})
+    assert await _visible_titles("ac39f-p") == ["階段1"]
 
 
 @pytest.mark.asyncio
@@ -714,16 +608,13 @@ async def test_issue30_ac6_deleting_parent_through_only_subtask_requires_list_to
     """issue-30 AC6、AC24：清單正好只有這個子任務才刪整個主任務；清單還有別的子任務時回 False、什麼都不刪。"""
     await _insert_chain("i30only", 1)
     await _insert_chain("i30two", 2)
-    try:
-        two_s1 = await manual_task_crud.get_manual_task_by_id("i30two-s1", "alice")
-        assert await manual_task_crud.delete_parent_if_only_subtask(two_s1) is False
-        assert await _visible_titles("i30two-p") == ["階段1", "階段2"]
+    two_s1 = await manual_task_crud.get_manual_task_by_id("i30two-s1", "alice")
+    assert await manual_task_crud.delete_parent_if_only_subtask(two_s1) is False
+    assert await _visible_titles("i30two-p") == ["階段1", "階段2"]
 
-        only = await manual_task_crud.get_manual_task_by_id("i30only-s1", "alice")
-        assert await manual_task_crud.delete_parent_if_only_subtask(only) is True
-        assert await manual_task_crud.database.db.manual_tasks.count_documents({"_id": {"$regex": "^i30only-"}}) == 0
-    finally:
-        await manual_task_crud.database.db.manual_tasks.delete_many({"_id": {"$regex": "^i30(only|two)-"}})
+    only = await manual_task_crud.get_manual_task_by_id("i30only-s1", "alice")
+    assert await manual_task_crud.delete_parent_if_only_subtask(only) is True
+    assert await manual_task_crud.database.db.manual_tasks.count_documents({"_id": {"$regex": "^i30only-"}}) == 0
 
 
 @pytest.mark.asyncio
@@ -737,15 +628,12 @@ async def test_ac39_subtask_not_in_parent_order_is_hidden_everywhere():
         {**_new_subtask("ac39g-stray"), "parent_id": "ac39g-p"},
         {**_new_subtask("ac39g-orphan"), "parent_id": "ac39g-gone"},
     ])
-    try:
-        listed = {t["id"] for t in await manual_task_crud.get_manual_tasks_by_user_id("alice")}
-        schedulable = {t["id"] for t in await schedulable_items.get_all_schedulable_items("alice")}
+    listed = {t["id"] for t in await manual_task_crud.get_manual_tasks_by_user_id("alice")}
+    schedulable = {t["id"] for t in await schedulable_items.get_all_schedulable_items("alice")}
 
-        assert "ac39g-s1" in listed
-        assert not {"ac39g-stray", "ac39g-orphan"} & listed
-        assert not {"manual:ac39g-stray", "manual:ac39g-orphan"} & schedulable
-        assert (await manual_task_crud.get_manual_task_by_id("ac39g-p", "alice"))["progress"] == {"done": 0, "total": 1}
-        with pytest.raises(NotFoundError):
-            await manual_task_crud.get_manual_task_by_id("ac39g-stray", "alice")
-    finally:
-        await collection.delete_many({"_id": {"$regex": "^ac39g-"}})
+    assert "ac39g-s1" in listed
+    assert not {"ac39g-stray", "ac39g-orphan"} & listed
+    assert not {"manual:ac39g-stray", "manual:ac39g-orphan"} & schedulable
+    assert (await manual_task_crud.get_manual_task_by_id("ac39g-p", "alice"))["progress"] == {"done": 0, "total": 1}
+    with pytest.raises(NotFoundError):
+        await manual_task_crud.get_manual_task_by_id("ac39g-stray", "alice")

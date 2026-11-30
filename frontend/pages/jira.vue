@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { watch } from 'vue';
 import { useUser } from '@clerk/vue';
 import { usePlatformItems } from '~/composables/usePlatformItems';
 import AppHeader from '~/components/header/AppHeader.vue';

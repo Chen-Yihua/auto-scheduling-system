@@ -1,6 +1,6 @@
 // 搭配真的 useLinkedAccount（只 mock $fetch），測換使用者時帳號列表的狀態不會沿用到下一個使用者
 import { describe, it, expect, vi } from 'vitest';
-import { ref as vueRef, computed as vueComputed, nextTick, type Ref } from 'vue';
+import { nextTick, type Ref } from 'vue';
 
 import { useLinkedAccount } from '~/composables/useLinkedAccount';
 import { usePlatformItems } from '~/composables/usePlatformItems';
@@ -19,8 +19,6 @@ vi.mock('@clerk/vue', async () => {
   };
 });
 
-vi.stubGlobal('ref', vueRef);
-vi.stubGlobal('computed', vueComputed);
 vi.stubGlobal('useToast', () => ({ add: vi.fn() }));
 vi.stubGlobal('useRuntimeConfig', () => ({ public: { apiBaseUrl: 'http://api' } }));
 vi.stubGlobal('useLinkedAccount', useLinkedAccount);

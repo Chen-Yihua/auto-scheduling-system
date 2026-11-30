@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { ref as vueRef, computed as vueComputed, nextTick, type Ref } from 'vue';
+import { ref as vueRef, nextTick, type Ref } from 'vue';
+import { apiError, httpError } from '~/tests/support/fetchError'
 
 // ---------- 載入被測 composable ----------
 // 共用狀態（包括最近一次已知的結果）存在模組裡，每個測試重新載入才不會互相影響
@@ -19,10 +20,6 @@ vi.mock('@clerk/vue', async () => {
     }),
   }
 })
-
-// ---------- Nuxt auto-import 的 ref/computed ----------
-vi.stubGlobal('ref', vueRef)                                         /** MOD */
-vi.stubGlobal('computed', vueComputed)                               /** MOD */
 
 // ---------- 其他 Nuxt 全域 stub ----------
 const toastSpy = { add: vi.fn() }
@@ -134,7 +131,7 @@ describe('useGoogleCalendar composable', () => {
 
   it('已授權但實際呼叫仍拿到 NOT_LINKED（狀態剛好變化）時，isConnected 為 false 但不跳錯誤 toast', async () => {
     fetchSpy.mockResolvedValueOnce({ connected: true })
-    fetchSpy.mockRejectedValueOnce({ response: { status: 400 }, data: { error_code: 'NOT_LINKED' } })
+    fetchSpy.mockRejectedValueOnce(apiError('NOT_LINKED'))
 
     const ctx = useGoogleCalendar()
     await ctx.fetchGoogleCalendars()
@@ -146,7 +143,7 @@ describe('useGoogleCalendar composable', () => {
   it('AC2、AC9：授權失效（REAUTH_REQUIRED）時，首頁和帳號設定同時抓取也不跳任何 toast，卡片顯示需要連接', async () => {
     respondByUrl({
       '/oauth/status': async () => ({ connected: true }),
-      '/oauth/calendars': async () => { throw { response: { status: 401 }, data: { error_code: 'REAUTH_REQUIRED' } } },
+      '/oauth/calendars': async () => { throw apiError('REAUTH_REQUIRED') },
     })
 
     const ctx = useGoogleCalendar()
@@ -161,7 +158,7 @@ describe('useGoogleCalendar composable', () => {
   it('reauth AC4、AC10：前一次還沒結束時再呼叫，共用同一個請求：/oauth/status、/oauth/calendars 各只打一次，失敗時不跳 toast', async () => {
     respondByUrl({
       '/oauth/status': async () => ({ connected: true }),
-      '/oauth/calendars': async () => { throw { response: { status: 502 } } },
+      '/oauth/calendars': async () => { throw httpError(502) },
     })
 
     const ctx = useGoogleCalendar()
@@ -189,7 +186,7 @@ describe('useGoogleCalendar composable', () => {
 
   it('reauth AC6：授權失效後重新連接、再抓取成功，isConnected 變回 true，卡片恢復顯示行事曆', async () => {
     fetchSpy.mockResolvedValueOnce({ connected: true })
-    fetchSpy.mockRejectedValueOnce({ response: { status: 401 }, data: { error_code: 'REAUTH_REQUIRED' } })
+    fetchSpy.mockRejectedValueOnce(apiError('REAUTH_REQUIRED'))
 
     const ctx = useGoogleCalendar()
     await ctx.fetchGoogleCalendars()
@@ -218,7 +215,7 @@ describe('useGoogleCalendar composable', () => {
     fetchSpy.mockResolvedValueOnce({ items: [{ id: 'cal1', summary: '主行事曆', primary: true }] })
     await ctx.fetchGoogleCalendars()
 
-    rejectStale({ response: { status: 401 }, data: { error_code: 'REAUTH_REQUIRED' } })
+    rejectStale(apiError('REAUTH_REQUIRED'))
     await stale
 
     expect(callsTo('/oauth/calendars')).toBe(2)
@@ -233,11 +230,11 @@ describe('useGoogleCalendar composable', () => {
   }
 
   it.each([
-    ['Google 403 限流', { response: { status: 400 }, data: { error_code: 'RATE_LIMITED', detail: 'Google 請求太頻繁，請稍後再試' } }],
-    ['伺服器限流', { response: { status: 429 }, data: { error_code: 'RATE_LIMITED', detail: '請求太頻繁，請稍後再試' } }],
-    ['Google 其他 4xx', { response: { status: 400 }, data: { error_code: 'UPSTREAM_ERROR', detail: '取得行事曆列表失敗' } }],
-    ['Google 5xx', { response: { status: 502 }, data: { error_code: 'UPSTREAM_ERROR', detail: 'Google 暫時無法處理請求' } }],
-    ['伺服器錯誤', { response: { status: 500 } }],
+    ['Google 403 限流', apiError('RATE_LIMITED', 'Google 請求太頻繁，請稍後再試')],
+    ['伺服器限流', apiError('RATE_LIMITED', '請求太頻繁，請稍後再試')],
+    ['Google 其他 4xx', apiError('UPSTREAM_ERROR', '取得行事曆列表失敗')],
+    ['Google 5xx', apiError('UPSTREAM_ERROR', 'Google 暫時無法處理請求')],
+    ['伺服器錯誤', httpError(500)],
   ])('issue-77 AC1(1)、AC10：曾載入成功後遇到%s → 保留清單照常嵌入、帳號設定維持已連接、不跳 toast', async (_, error) => {
     const ctx = useGoogleCalendar()
     await loadedOnce(ctx)
@@ -254,7 +251,7 @@ describe('useGoogleCalendar composable', () => {
 
   it('AC2：權限不足或換新 token 後仍 401（REAUTH_REQUIRED）→ 沒連上、不是暫時無法載入、有結果', async () => {
     fetchSpy.mockResolvedValueOnce({ connected: true })
-    fetchSpy.mockRejectedValueOnce({ response: { status: 400 }, data: { error_code: 'REAUTH_REQUIRED', detail: 'Google 授權的權限不足' } })
+    fetchSpy.mockRejectedValueOnce(apiError('REAUTH_REQUIRED', 'Google 授權的權限不足'))
 
     const ctx = useGoogleCalendar()
     await ctx.fetchGoogleCalendars()
@@ -278,7 +275,7 @@ describe('useGoogleCalendar composable', () => {
 
   it('AC2、issue-77 AC20(2)：最近一次是授權已失效，之後授權狀態檢查失敗 → 維持需要連接的畫面', async () => {
     fetchSpy.mockResolvedValueOnce({ connected: true })
-    fetchSpy.mockRejectedValueOnce({ response: { status: 401 }, data: { error_code: 'REAUTH_REQUIRED' } })
+    fetchSpy.mockRejectedValueOnce(apiError('REAUTH_REQUIRED'))
     const ctx = useGoogleCalendar()
     await ctx.fetchGoogleCalendars()
 
@@ -321,9 +318,9 @@ describe('useGoogleCalendar composable', () => {
     it.each([
       ['已連接', () => { fetchSpy.mockResolvedValueOnce({ connected: true }); fetchSpy.mockResolvedValueOnce({ items: [] }) }],
       ['未連接', () => { fetchSpy.mockResolvedValueOnce({ connected: false }) }],
-      ['授權失效', () => { fetchSpy.mockResolvedValueOnce({ connected: true }); fetchSpy.mockRejectedValueOnce({ response: { status: 401 }, data: { error_code: 'REAUTH_REQUIRED' } }) }],
+      ['授權失效', () => { fetchSpy.mockResolvedValueOnce({ connected: true }); fetchSpy.mockRejectedValueOnce(apiError('REAUTH_REQUIRED')) }],
       ['授權狀態檢查失敗（暫時無法載入）', () => { fetchSpy.mockRejectedValueOnce(new Error('網路爆炸')) }],
-      ['抓清單遇到暫時性錯誤（暫時無法載入）', () => { fetchSpy.mockResolvedValueOnce({ connected: true }); fetchSpy.mockRejectedValueOnce({ response: { status: 502 } }) }],
+      ['抓清單遇到暫時性錯誤（暫時無法載入）', () => { fetchSpy.mockResolvedValueOnce({ connected: true }); fetchSpy.mockRejectedValueOnce(httpError(502)) }],
     ])('AC7：第一次查詢前是還沒有結果，查詢後（%s）變成有結果', async (_, arrange) => {
       const ctx = useGoogleCalendar()
       expect(ctx.awaitingFirstResult.value).toBe(true)
@@ -393,7 +390,7 @@ describe('useGoogleCalendar composable', () => {
 
     it.each([
       ['未連接', () => { fetchSpy.mockResolvedValueOnce({ connected: false }) }],
-      ['授權失效', () => { fetchSpy.mockResolvedValueOnce({ connected: true }); fetchSpy.mockRejectedValueOnce({ response: { status: 401 }, data: { error_code: 'REAUTH_REQUIRED' } }) }],
+      ['授權失效', () => { fetchSpy.mockResolvedValueOnce({ connected: true }); fetchSpy.mockRejectedValueOnce(apiError('REAUTH_REQUIRED')) }],
     ])('AC15：已有結果（%s）後連接成功，回到還沒有結果；重新查詢成功後變成有結果、已連接', async (_, arrange) => {
       const ctx = useGoogleCalendar()
       arrange()
@@ -437,7 +434,7 @@ describe('useGoogleCalendar composable', () => {
 
     it('AC26：授權已失效（抓行事曆清單回 REAUTH_REQUIRED）→ reauth', async () => {
       fetchSpy.mockResolvedValueOnce({ connected: true })
-      fetchSpy.mockRejectedValueOnce({ response: { status: 409 }, data: { error_code: 'REAUTH_REQUIRED' } })
+      fetchSpy.mockRejectedValueOnce(apiError('REAUTH_REQUIRED'))
       expect(await useGoogleCalendar().fetchGoogleCalendars()).toBe('reauth')
     })
 
@@ -458,7 +455,7 @@ describe('useGoogleCalendar composable', () => {
 
     it('AC28：抓行事曆清單遇到暫時性錯誤 → unknown', async () => {
       fetchSpy.mockResolvedValueOnce({ connected: true })
-      fetchSpy.mockRejectedValueOnce({ response: { status: 429 }, data: { error_code: 'RATE_LIMITED' } })
+      fetchSpy.mockRejectedValueOnce(apiError('RATE_LIMITED'))
       expect(await useGoogleCalendar().fetchGoogleCalendars()).toBe('unknown')
     })
   })

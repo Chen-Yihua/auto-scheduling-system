@@ -1,7 +1,7 @@
 // 任務管理頁的任務列表：6 欄、標籤、按鈕與同步提示；composable 的呼叫方式見 TaskForm.actions.test.ts
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { shallowMount, flushPromises, enableAutoUnmount } from '@vue/test-utils';
-import { ref, computed, watch, defineComponent, h } from 'vue';
+import { ref, defineComponent, h } from 'vue';
 import type { Component } from 'vue';
 import type { SchedulableTask } from '~/types/schedulableTask';
 
@@ -17,11 +17,6 @@ const toastSpy = { add: vi.fn() };
 let fetchSpy = vi.fn();
 
 // usePlatformItems 沒有 import 這些，靠 Nuxt 自動匯入
-vi.stubGlobal('ref', ref)
-vi.stubGlobal('computed', computed)
-vi.stubGlobal('watch', watch)
-vi.stubGlobal('useAuth',         () => ({ getToken: { value: tokenSpy } }))
-vi.stubGlobal('useUser',         () => ({ user: ref({ id: 'u1' }) }))
 vi.stubGlobal('useToast',        () => toastSpy)
 vi.stubGlobal('useRuntimeConfig',() => ({ public: { apiBaseUrl: 'http://localhost:8000' } }))
 vi.stubGlobal('$fetch',          (...args: unknown[]) => fetchSpy(...args))
@@ -43,10 +38,14 @@ const noneLinked = (): LinkedKey[] => [
   { platform: 'moodle', value: '' },
 ]
 
-// useSchedulableTasks 明確 import useAuth，stubGlobal 攔不到，要 mock 整個模組
-vi.mock('@clerk/vue', () => ({
-  useAuth: () => ({ getToken: { value: tokenSpy } }),
-}));
+vi.mock('@clerk/vue', async () => {
+  const { ref } = await import('vue')
+  const user = ref({ id: 'u1' })
+  return {
+    useAuth: () => ({ getToken: { value: tokenSpy } }),
+    useUser: () => ({ user }),
+  }
+});
 
 // useSchedulableTasks 用 useGoogleCalendar 重新載入日曆，這個檔案不測日曆
 vi.mock('@/composables/useGoogleCalendar', () => ({

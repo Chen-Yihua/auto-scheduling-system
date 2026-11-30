@@ -40,14 +40,8 @@ def _user_of(credentials: dict) -> str:
 
 @pytest_asyncio.fixture(autouse=True)
 async def isolated_accounts(monkeypatch):
-    # 定時同步會處理資料庫裡所有帳號，先清掉其他測試留下的帳號
     monkeypatch.setattr(scheduled_sync_router, "SCHEDULED_SYNC_SECRET", SECRET)
     skip_retry_delay(monkeypatch)
-    await db.linkedAccounts.delete_many({})
-    yield
-    await db.linkedAccounts.delete_many({})
-    for collection in (db.github_issues, db.jira_issues, db.moodle_assignments):
-        await collection.delete_many({"user_id": {"$in": USERS + CATEGORY_USERS}})
 
 
 async def _link(uid: str, platform: str, **extra) -> None:

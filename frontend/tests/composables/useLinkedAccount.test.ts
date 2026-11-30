@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { ref as vueRef, computed as vueComputed } from 'vue';
+import { ref as vueRef } from 'vue';
+import { apiError, httpError } from '~/tests/support/fetchError'
 
 vi.mock('@vueuse/core', () => ({
   until: () => ({
@@ -17,10 +18,6 @@ vi.mock('@clerk/vue', () => ({
     user: vueRef({ username: 'tester' }),
   }),
 }));
-
-/* ---------- 全域 auto-import helpers ---------- */
-vi.stubGlobal('ref', vueRef);
-vi.stubGlobal('computed', vueComputed);
 
 /* ---------- $fetch / toast ---------- */
 let fetchSpy = vi.fn();
@@ -176,10 +173,7 @@ describe('useLinkedAccount', () => {
     openEdit(git)
     git.inputValue = 'NEWKEY'
 
-    fetchSpy.mockRejectedValueOnce({
-      data: { error_code: 'RATE_LIMITED', detail: '請求太頻繁，請稍後再試' },
-      response: { status: 429 },
-    })
+    fetchSpy.mockRejectedValueOnce(apiError('RATE_LIMITED', '請求太頻繁，請稍後再試'))
 
     await saveKey(git)
 
@@ -349,7 +343,7 @@ describe('useLinkedAccount', () => {
     openEdit(git)
     git.inputValue = 'NEWKEY'
     vi.spyOn(console, 'error').mockImplementationOnce(() => {})
-    fetchSpy.mockRejectedValueOnce({ response: { status }, data: { error_code: code, detail } })
+    fetchSpy.mockRejectedValueOnce(httpError(status, { error_code: code, detail }))
 
     await saveKey(git)
 
@@ -364,7 +358,7 @@ describe('useLinkedAccount', () => {
     openEdit(git)
     git.inputValue = 'NEWKEY'
     vi.spyOn(console, 'error').mockImplementationOnce(() => {})
-    fetchSpy.mockRejectedValueOnce({ response: { status: 409 }, data: { error_code: 'ALREADY_EXISTS', detail: 'Linked account already exists' } })
+    fetchSpy.mockRejectedValueOnce(apiError('ALREADY_EXISTS', 'Linked account already exists'))
 
     await saveKey(git)
 
@@ -378,15 +372,13 @@ describe('useLinkedAccount', () => {
     moo.inputValue = 'stu'
     moo.password = 'pw-secret'
     const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
-    // ofetch 的 FetchError 帶著 request 與 options（含 body 與 headers）
-    fetchSpy.mockImplementationOnce((url: string, options: unknown) => Promise.reject(Object.assign(new Error('fail'), {
-      request: url, options, response: { status: 401 }, data: { error_code: 'INVALID_CREDENTIALS', detail: 'Moodle 帳號或密碼錯誤' },
-    })))
+    fetchSpy.mockImplementationOnce((_url: string, options: Record<string, unknown>) =>
+      Promise.reject(apiError('INVALID_CREDENTIALS', 'Moodle 帳號或密碼錯誤', { options })))
 
     await saveKey(moo)
 
     const logged = JSON.stringify(consoleSpy.mock.calls)
-    expect(consoleSpy).toHaveBeenCalledWith(expect.any(String), { status: 401, error_code: 'INVALID_CREDENTIALS' })
+    expect(consoleSpy).toHaveBeenCalledWith(expect.any(String), { status: 400, error_code: 'INVALID_CREDENTIALS' })
     expect(logged).not.toContain('pw-secret')
     expect(logged).not.toContain('jwt')
     consoleSpy.mockRestore()

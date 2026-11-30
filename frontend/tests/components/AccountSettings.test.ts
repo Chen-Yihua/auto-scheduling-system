@@ -1,12 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { mount } from '@vue/test-utils';
-import { defineComponent, h, ref, watch, onMounted } from 'vue';
+import { defineComponent, h, ref } from 'vue';
 
 import AccountSettings from '~/components/header/AccountSettings.vue';
 
-vi.stubGlobal('ref', ref);
-vi.stubGlobal('watch', watch);
-vi.stubGlobal('onMounted', onMounted);
 vi.stubGlobal('useToast', () => ({ add: vi.fn() }));
 
 // UserButton 與 UserProfilePage 只要把 slot 畫出來

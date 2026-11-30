@@ -1,106 +1,53 @@
+import httpx
 import pytest
 from datetime import datetime, timezone
 import platforms.github as github_mod
-from platforms.sync import NonRetryableError
-from httpx import Response, Request
+from platforms.sync import InvalidResponseError, NonRetryableError, UpstreamError
+from core.errors import AppError
+from tests.http_mock import mock_http
+
+
+def _search_page(items):
+    return httpx.Response(200, json={"items": items})
+
 
 @pytest.mark.asyncio
 async def test_fetch_github_user_issues(monkeypatch):
-    """使用者同時有 issue 和 PR → 回傳的清單兩種都要包含。"""
-    calls = []  # 記錄函式實際問了哪些 query，最後用來驗證「問了什麼、順序對不對」
+    """使用者同時有 issue 和 PR → 回傳的清單兩種都要包含，每個請求都帶 token 與 X-GitHub-Api-Version。"""
+    def handler(request):
+        if "is:issue" in request.url.params["q"]:
+            return _search_page([{"number": 1, "title": "Issue 1"}])
+        return _search_page([{"number": 2, "title": "PR 2", "pull_request": {}}])
 
-    class MockResponse:
-        """模擬 GitHub 的 HTTP 回應：有 status_code，也有 json()"""
-        status_code = 200
-
-        def __init__(self, query):
-            self._query = query  # 記下這次問的是什麼，json() 才知道要回 issue 還是 PR
-
-        def json(self):
-            if "is:issue" in self._query:
-                return {"items": [{"number": 1, "title": "Issue 1"}]}
-            else:
-                return {"items": [{"number": 2, "title": "PR 2", "pull_request": {}}]}
-
-    class MockClient:
-        async def __aenter__(self): return self
-        async def __aexit__(self, *args): pass
-        async def get(self, url, headers, params):
-            calls.append(params["q"])
-            return MockResponse(params["q"])
-
-    monkeypatch.setattr("httpx.AsyncClient", lambda *a, **k: MockClient())
+    requests = mock_http(monkeypatch, handler)
 
     result = await github_mod.fetch_github_user_issues("fake_token")
 
-    assert isinstance(result, list)
-    assert len(result) == 2
-    assert any(item["title"] == "Issue 1" for item in result)
-    assert any(item["title"] == "PR 2" for item in result)
-    assert calls == ["involves:@me is:issue", "involves:@me is:pull-request"]
-
-
-@pytest.mark.asyncio
-async def test_fetch_github_user_issues_pins_api_version_header(monkeypatch):
-    """每個請求都要帶 X-GitHub-Api-Version。"""
-    sent_headers = []
-
-    class MockResponse:
-        status_code = 200
-
-        def json(self):
-            return {"items": []}
-
-    class MockClient:
-        async def __aenter__(self): return self
-        async def __aexit__(self, *args): pass
-        async def get(self, url, headers, params):
-            sent_headers.append(headers)
-            return MockResponse()
-
-    monkeypatch.setattr("httpx.AsyncClient", lambda *a, **k: MockClient())
-
-    await github_mod.fetch_github_user_issues("fake_token")
-
-    assert sent_headers  # 確實有發出請求
-    assert all(h["X-GitHub-Api-Version"] == github_mod.GITHUB_API_VERSION for h in sent_headers)
+    assert [item["title"] for item in result] == ["Issue 1", "PR 2"]
+    assert [r.url.params["q"] for r in requests] == ["involves:@me is:issue", "involves:@me is:pull-request"]
+    assert all(r.url.host == "api.github.com" for r in requests)
+    assert all(r.headers["Authorization"] == "Bearer fake_token" for r in requests)
+    assert all(r.headers["X-GitHub-Api-Version"] == github_mod.GITHUB_API_VERSION for r in requests)
 
 
 @pytest.mark.asyncio
 async def test_fetch_github_user_issues_paginates_full_pages(monkeypatch):
     """一頁抓滿代表可能還有下一頁，要繼續抓，不能只抓第一頁。"""
-    calls = []
+    # 第 1 頁回滿 2 筆（等於這次測試用的 per_page=2），第 2 頁只回 1 筆代表抓到底了
+    def handler(request):
+        if request.url.params["page"] == "1":
+            return _search_page([{"number": 1}, {"number": 2}])
+        return _search_page([{"number": 3}])
 
-    class MockResponse:
-        """模擬 GitHub 的 HTTP 回應：有 status_code，也有 json()"""
-        status_code = 200
-
-        def __init__(self, page):
-            self._page = page  # 記下這次問的是第幾頁，json() 才知道要回滿頁還是最後一頁
-
-        def json(self):
-            # 第 1 頁回滿 2 筆（等於這次測試用的 per_page=2），第 2 頁只回 1 筆代表抓到底了
-            if self._page == 1:
-                return {"items": [{"number": 1}, {"number": 2}]}
-            return {"items": [{"number": 3}]}
-
-    class MockClient:
-        async def __aenter__(self): return self
-        async def __aexit__(self, *args): pass
-        async def get(self, url, headers, params):
-            calls.append((params["q"], params["page"]))
-            return MockResponse(params["page"])
-
-    monkeypatch.setattr("httpx.AsyncClient", lambda *a, **k: MockClient())
+    requests = mock_http(monkeypatch, handler)
 
     result = await github_mod.fetch_github_user_issues("fake_token", per_page=2)
 
-    # 兩個 query（issue / PR）各自都要翻到第 2 頁才停下來
-    assert calls == [
-        ("involves:@me is:issue", 1),
-        ("involves:@me is:issue", 2),
-        ("involves:@me is:pull-request", 1),
-        ("involves:@me is:pull-request", 2),
+    assert [(r.url.params["q"], r.url.params["page"]) for r in requests] == [
+        ("involves:@me is:issue", "1"),
+        ("involves:@me is:issue", "2"),
+        ("involves:@me is:pull-request", "1"),
+        ("involves:@me is:pull-request", "2"),
     ]
     assert len(result) == 6  # 每個 query 3 筆 x 2 個 query
 
@@ -108,65 +55,11 @@ async def test_fetch_github_user_issues_paginates_full_pages(monkeypatch):
 @pytest.mark.asyncio
 async def test_fetch_github_user_issues_stops_at_max_pages_safety_cap(monkeypatch):
     """就算 GitHub 一直回滿頁（理論上不該發生），也要在 GITHUB_MAX_PAGES 停下來，不能無限翻頁。"""
-    call_count = {"n": 0}
-
-    class MockResponse:
-        """模擬 GitHub 的 HTTP 回應：有 status_code，也有 json()"""
-        status_code = 200
-
-        def json(self):
-            return {"items": [{"number": 1}]}  # 每頁都回滿（per_page=1）
-
-    class MockClient:
-        async def __aenter__(self): return self
-        async def __aexit__(self, *args): pass
-        async def get(self, url, headers, params):
-            call_count["n"] += 1
-            return MockResponse()
-
-    monkeypatch.setattr("httpx.AsyncClient", lambda *a, **k: MockClient())
+    requests = mock_http(monkeypatch, lambda request: _search_page([{"number": 1}]))
 
     await github_mod.fetch_github_user_issues("fake_token", per_page=1)
 
-    # 2 個 query x GITHUB_MAX_PAGES(10) 頁 = 20 次呼叫，不能超過
-    assert call_count["n"] == 2 * github_mod.GITHUB_MAX_PAGES
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("status_code", [400, 401, 403, 404])
-async def test_fetch_github_user_issues_client_error_is_non_retryable(monkeypatch, status_code):
-    """400/401/403/404 重試也沒用 → NonRetryableError。"""
-    class MockClient:
-        async def __aenter__(self): return self
-        async def __aexit__(self, *args): pass
-        async def get(self, url, headers, params):
-            return Response(status_code=status_code, content=b"error", request=Request("GET", url))
-
-    monkeypatch.setattr("httpx.AsyncClient", lambda *a, **k: MockClient())
-
-    with pytest.raises(NonRetryableError) as exc_info:
-        await github_mod.fetch_github_user_issues("fake_token")
-
-    assert f"GitHub API failed: {status_code}" in str(exc_info.value)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("status_code", [429, 500, 502, 503])
-async def test_fetch_github_user_issues_transient_error_is_retryable(monkeypatch, status_code):
-    """429（被限流）和 5xx（伺服器錯誤）是暫時性問題，重試可能成功 → 要丟一般例外，不能是 NonRetryableError。"""
-    class MockClient:
-        async def __aenter__(self): return self
-        async def __aexit__(self, *args): pass
-        async def get(self, url, headers, params):
-            return Response(status_code=status_code, content=b"error", request=Request("GET", url))
-
-    monkeypatch.setattr("httpx.AsyncClient", lambda *a, **k: MockClient())
-
-    with pytest.raises(Exception) as exc_info:
-        await github_mod.fetch_github_user_issues("fake_token")
-
-    assert not isinstance(exc_info.value, NonRetryableError)
-    assert f"GitHub API failed: {status_code}" in str(exc_info.value)
+    assert len(requests) == 2 * github_mod.GITHUB_MAX_PAGES
 
 
 def test_transform_github_item_issue():
@@ -306,15 +199,6 @@ def test_github_completed_at_accepts_stored_datetime_and_old_string():
     assert github_mod.GITHUB.completed_at({"closed_at": "2026-10-03T00:30:00Z"}) == expected
 
 
-def _client_returning(response_factory):
-    class MockClient:
-        async def __aenter__(self): return self
-        async def __aexit__(self, *args): pass
-        async def get(self, url, headers=None, params=None):
-            return response_factory(Request("GET", url))
-    return MockClient
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("status_code, headers, body, retryable, error_code", [
     (403, {"x-ratelimit-remaining": "0"}, {"message": "API rate limit exceeded"}, False, "RATE_LIMITED"),
@@ -332,9 +216,7 @@ def _client_returning(response_factory):
         "400", "404", "500", "other-4xx", "3xx"])
 async def test_fetch_github_classifies_error_responses(monkeypatch, status_code, headers, body, retryable, error_code):
     """AC5、AC6：GitHub 的錯誤回應依需求 5 分成可否重試與 error_code；只有 REAUTH_REQUIRED 算憑證失效。"""
-    from platforms.sync import UpstreamError
-    monkeypatch.setattr("httpx.AsyncClient", lambda *a, **k: _client_returning(
-        lambda req: Response(status_code=status_code, headers=headers, json=body, request=req))())
+    mock_http(monkeypatch, httpx.Response(status_code, headers=headers, json=body))
 
     with pytest.raises((NonRetryableError, UpstreamError)) as exc_info:
         await github_mod.fetch_github_user_issues("fake_token")
@@ -348,9 +230,7 @@ async def test_fetch_github_classifies_error_responses(monkeypatch, status_code,
 @pytest.mark.asyncio
 async def test_fetch_github_unparsable_response_is_retryable_invalid_response(monkeypatch):
     """AC6：回應不是 JSON → 可重試的 InvalidResponseError（沒有舊資料時 500 UPSTREAM_ERROR）。"""
-    from platforms.sync import InvalidResponseError
-    monkeypatch.setattr("httpx.AsyncClient", lambda *a, **k: _client_returning(
-        lambda req: Response(status_code=200, content=b"<html>", request=req))())
+    mock_http(monkeypatch, httpx.Response(200, content=b"<html>"))
 
     with pytest.raises(InvalidResponseError):
         await github_mod.fetch_github_user_issues("fake_token")
@@ -359,7 +239,6 @@ async def test_fetch_github_unparsable_response_is_retryable_invalid_response(mo
 @pytest.mark.asyncio
 async def test_github_fetch_items_missing_field_is_invalid_response(monkeypatch):
     """AC6：回應少欄位（轉換時 KeyError）→ InvalidResponseError，不是程式錯誤。"""
-    from platforms.sync import InvalidResponseError
 
     async def fake_fetch(token):
         return [{"id": 1}]
@@ -368,3 +247,38 @@ async def test_github_fetch_items_missing_field_is_invalid_response(monkeypatch)
 
     with pytest.raises(InvalidResponseError):
         await github_mod.GITHUB.fetch_items({"token": "t"})
+
+
+# ---------- 連結帳號時驗證 token（fetch_github_userinfo） ----------
+
+@pytest.mark.asyncio
+async def test_fetch_github_userinfo_success(monkeypatch):
+    """GitHub 回 200 → 用 token 呼叫 /user，回傳統一格式的使用者資訊（username 來自 login）。"""
+    requests = mock_http(monkeypatch, httpx.Response(200, json={"login": "tester", "avatar_url": "https://avatar.com"}))
+
+    result = await github_mod.fetch_github_userinfo("token123")
+
+    assert result == {"username": "tester", "avatar_url": "https://avatar.com"}
+    assert str(requests[0].url) == "https://api.github.com/user"
+    assert requests[0].headers["Authorization"] == "Bearer token123"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status_code, error_code", [(401, "INVALID_CREDENTIALS"), (404, "UPSTREAM_ERROR")])
+async def test_fetch_github_userinfo_error_status(monkeypatch, status_code, error_code):
+    """token 無效（401）要請使用者重填；其他錯誤（例如 404）是 GitHub 的問題。"""
+    mock_http(monkeypatch, httpx.Response(status_code))
+
+    with pytest.raises(AppError) as exc_info:
+        await github_mod.fetch_github_userinfo("bad_token")
+    assert exc_info.value.error_code == error_code
+
+
+@pytest.mark.asyncio
+async def test_fetch_github_userinfo_connection_error(monkeypatch):
+    """連不上 GitHub → UPSTREAM_ERROR。"""
+    mock_http(monkeypatch, httpx.ConnectError("GitHub 掛了"))
+
+    with pytest.raises(AppError) as exc_info:
+        await github_mod.fetch_github_userinfo("token123")
+    assert exc_info.value.error_code == "UPSTREAM_ERROR"

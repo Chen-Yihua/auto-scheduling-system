@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 import { useRemovedCalendarEvents } from '~/composables/useRemovedCalendarEvents';
 import type { RemovedCalendarEvent } from '~/types/schedule';
+import { apiError } from '~/tests/support/fetchError'
 
 vi.mock('@clerk/vue', () => ({
   useAuth: () => ({
@@ -17,8 +18,8 @@ vi.stubGlobal('useRuntimeConfig', () => ({
 let fetchSpy = vi.fn();
 vi.stubGlobal('$fetch', (...args: unknown[]) => fetchSpy(...args));
 
-const reauthError = { response: { status: 409 }, data: { error_code: 'REAUTH_REQUIRED' } };
-const upstreamError = { response: { status: 502 }, data: { error_code: 'UPSTREAM_ERROR' } };
+const reauthError = apiError('REAUTH_REQUIRED');
+const upstreamError = apiError('UPSTREAM_ERROR');
 
 function removed(overrides: Partial<RemovedCalendarEvent> = {}): RemovedCalendarEvent {
   return {

@@ -102,12 +102,12 @@ async def test_get_schedule_suggestion_when_calendar_not_connected(monkeypatch, 
 
 @pytest.mark.asyncio
 async def test_get_schedule_suggestion_requires_login():
-    """沒帶登入 token → 被擋在門外（401/403），不能進到函式裡。"""
+    """沒帶登入 token → 被擋在門外（401），不能進到函式裡。"""
     # 這個測試刻意不用 logged_in_user，所以請求是沒登入的
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
         res = await ac.post("/schedule/suggest", json={})
 
-    assert res.status_code in (status.HTTP_401_UNAUTHORIZED, status.HTTP_403_FORBIDDEN)
+    assert res.status_code == status.HTTP_401_UNAUTHORIZED
 
 
 @pytest.mark.asyncio
@@ -151,11 +151,11 @@ async def test_suggest_then_confirm_writes_exactly_what_the_user_saw(monkeypatch
 
 @pytest.mark.asyncio
 async def test_confirm_schedule_requires_login():
-    """沒帶登入 token → 被擋在門外（401/403）。"""
+    """沒帶登入 token → 被擋在門外（401）。"""
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
         res = await ac.post("/schedule/confirm", json={})
 
-    assert res.status_code in (status.HTTP_401_UNAUTHORIZED, status.HTTP_403_FORBIDDEN)
+    assert res.status_code == status.HTTP_401_UNAUTHORIZED
 
 
 @pytest.mark.asyncio
@@ -185,7 +185,7 @@ async def test_list_schedulable_tasks_requires_login():
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
         res = await ac.get("/schedule/tasks")
 
-    assert res.status_code in (status.HTTP_401_UNAUTHORIZED, status.HTTP_403_FORBIDDEN)
+    assert res.status_code == status.HTTP_401_UNAUTHORIZED
 
 
 @pytest.mark.asyncio
@@ -268,13 +268,7 @@ from core.database import db
 USER = "test_user_123"
 
 
-async def _cleanup_schedule_data():
-    for collection in (db.manual_tasks, db.github_issues, db.jira_issues, db.moodle_assignments):
-        await collection.delete_many({"user_id": {"$in": [USER, "someone-else"]}})
-
-
 async def _seed_reorder_data():
-    await _cleanup_schedule_data()
     await db.manual_tasks.insert_many([
         {"_id": "t1", "user_id": USER, "title": "手動", "status": "To Do", "priority": "Low", "sort_order": 5},
         {"_id": "p1", "user_id": USER, "title": "主任務", "is_parent": True, "subtask_ids": ["s1", "s2"]},
@@ -315,23 +309,20 @@ async def _snapshot_order():
 async def test_reorder_rejects_whole_batch_without_writing_anything(logged_in_user, bad_item):
     """AC8：reorder 任何一項會回 400 時，整批 400 INVALID_REQUEST，資料庫的順序完全沒變（合法的項目也不寫）。"""
     await _seed_reorder_data()
-    try:
-        before = await _snapshot_order()
-        items = [
-            {"task_id": "github:1", "priority": "High"},
-            {"task_id": "jira:100", "priority": "High"},
-            {"task_id": "manual:t1", "priority": "High"},
-            bad_item,
-        ]
+    before = await _snapshot_order()
+    items = [
+        {"task_id": "github:1", "priority": "High"},
+        {"task_id": "jira:100", "priority": "High"},
+        {"task_id": "manual:t1", "priority": "High"},
+        bad_item,
+    ]
 
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
-            res = await ac.put("/schedule/reorder", json={"items": items})
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        res = await ac.put("/schedule/reorder", json={"items": items})
 
-        assert res.status_code == status.HTTP_400_BAD_REQUEST
-        assert res.json()["error_code"] == "INVALID_REQUEST"
-        assert await _snapshot_order() == before
-    finally:
-        await _cleanup_schedule_data()
+    assert res.status_code == status.HTTP_400_BAD_REQUEST
+    assert res.json()["error_code"] == "INVALID_REQUEST"
+    assert await _snapshot_order() == before
 
 
 @pytest.mark.parametrize("missing_id", ["github:999", "github:2", "manual:missing", "manual:other"])
@@ -339,35 +330,29 @@ async def test_reorder_rejects_whole_batch_without_writing_anything(logged_in_us
 async def test_reorder_unknown_id_uses_same_message_as_manual_task(logged_in_user, missing_id):
     """AC8、AC10：外部與手動的 id 不存在或屬於別人，都是同一個訊息，列出送出的組合 id，不透露資料是否存在。"""
     await _seed_reorder_data()
-    try:
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
-            res = await ac.put("/schedule/reorder", json={"items": [{"task_id": missing_id, "priority": "High"}]})
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        res = await ac.put("/schedule/reorder", json={"items": [{"task_id": missing_id, "priority": "High"}]})
 
-        assert res.status_code == status.HTTP_400_BAD_REQUEST
-        assert res.json() == {"detail": f"包含不屬於你的任務 id: ['{missing_id}']", "error_code": "INVALID_REQUEST"}
-    finally:
-        await _cleanup_schedule_data()
+    assert res.status_code == status.HTTP_400_BAD_REQUEST
+    assert res.json() == {"detail": f"包含不屬於你的任務 id: ['{missing_id}']", "error_code": "INVALID_REQUEST"}
 
 
 @pytest.mark.asyncio
 async def test_reorder_valid_batch_still_writes_all_sources(logged_in_user):
     """AC8：全部合法時照常寫入各來源，sort_order 是整份清單的索引。"""
     await _seed_reorder_data()
-    try:
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
-            res = await ac.put("/schedule/reorder", json={"items": [
-                {"task_id": "jira:100", "priority": "High"},
-                {"task_id": "manual:t1", "priority": "Medium"},
-                {"task_id": "github:1", "priority": "Low"},
-            ]})
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        res = await ac.put("/schedule/reorder", json={"items": [
+            {"task_id": "jira:100", "priority": "High"},
+            {"task_id": "manual:t1", "priority": "Medium"},
+            {"task_id": "github:1", "priority": "Low"},
+        ]})
 
-        assert res.status_code == status.HTTP_200_OK
-        assert (await db.jira_issues.find_one({"id": "100"}))["sort_order"] == 0
-        manual = await db.manual_tasks.find_one({"_id": "t1"})
-        assert (manual["sort_order"], manual["priority"]) == (1, "Medium")
-        assert (await db.github_issues.find_one({"id": 1}))["sort_order"] == 2
-    finally:
-        await _cleanup_schedule_data()
+    assert res.status_code == status.HTTP_200_OK
+    assert (await db.jira_issues.find_one({"id": "100"}))["sort_order"] == 0
+    manual = await db.manual_tasks.find_one({"_id": "t1"})
+    assert (manual["sort_order"], manual["priority"]) == (1, "Medium")
+    assert (await db.github_issues.find_one({"id": 1}))["sort_order"] == 2
 
 
 @pytest.mark.parametrize("path, body", [
@@ -379,18 +364,15 @@ async def test_reorder_valid_batch_still_writes_all_sources(logged_in_user):
 async def test_fields_and_done_with_missing_external_id_is_404(logged_in_user, path, body, task_id):
     """AC8、AC10：fields、done 的外部 id 不存在或屬於別人 → 404 NOT_FOUND，訊息和手動任務不存在時相同，別人的資料也沒被改。"""
     await _seed_reorder_data()
-    try:
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
-            res = await ac.patch(path, json={"task_id": task_id, **body})
-            manual_res = await ac.patch(path, json={"task_id": "manual:missing", **body})
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        res = await ac.patch(path, json={"task_id": task_id, **body})
+        manual_res = await ac.patch(path, json={"task_id": "manual:missing", **body})
 
-        assert res.status_code == status.HTTP_404_NOT_FOUND
-        assert res.json() == {"detail": "Task not found", "error_code": "NOT_FOUND"}
-        assert res.json() == manual_res.json()
-        other = await db.github_issues.find_one({"id": 2})
-        assert "duration" not in other and "done" not in other
-    finally:
-        await _cleanup_schedule_data()
+    assert res.status_code == status.HTTP_404_NOT_FOUND
+    assert res.json() == {"detail": "Task not found", "error_code": "NOT_FOUND"}
+    assert res.json() == manual_res.json()
+    other = await db.github_issues.find_one({"id": 2})
+    assert "duration" not in other and "done" not in other
 
 
 @pytest.mark.parametrize("method, path, body", [
@@ -413,17 +395,14 @@ async def test_unknown_source_prefix_is_400_on_all_three_endpoints(logged_in_use
 async def test_fields_and_done_existing_external_item_still_updates(logged_in_user):
     """AC8：外部項目存在時 fields、done 照常寫入。"""
     await _seed_reorder_data()
-    try:
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
-            fields_res = await ac.patch("/schedule/tasks/fields", json={"task_id": "github:1", "duration": 30})
-            done_res = await ac.patch("/schedule/tasks/done", json={"task_id": "jira:100", "done": True})
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        fields_res = await ac.patch("/schedule/tasks/fields", json={"task_id": "github:1", "duration": 30})
+        done_res = await ac.patch("/schedule/tasks/done", json={"task_id": "jira:100", "done": True})
 
-        assert fields_res.status_code == status.HTTP_200_OK
-        assert done_res.status_code == status.HTTP_200_OK
-        assert (await db.github_issues.find_one({"id": 1}))["duration"] == 30
-        assert (await db.jira_issues.find_one({"id": "100"}))["done"] is True
-    finally:
-        await _cleanup_schedule_data()
+    assert fields_res.status_code == status.HTTP_200_OK
+    assert done_res.status_code == status.HTTP_200_OK
+    assert (await db.github_issues.find_one({"id": 1}))["duration"] == 30
+    assert (await db.jira_issues.find_one({"id": "100"}))["done"] is True
 
 
 # ---------- 確認排程（AC7、AC8）----------
@@ -440,7 +419,6 @@ async def _confirm_with_google_write_result(monkeypatch, write_result, tasks=Non
     """建議快照裡有 manual:t1；寫入 Google 時照 write_result（回傳值或要丟的例外）。"""
     import services.google_calendar as google_calendar_service
 
-    cache._memory_store.clear()
     tasks = tasks or [{"id": "manual:t1", "title": "任務一", "priority": "High", "status": "To Do",
                        "due_date": None, "calendar_event_id": None}]
     scheduled = scheduled or [{"task_id": "manual:t1", "title": "任務一", "priority": "High",
@@ -524,7 +502,6 @@ async def test_confirm_precheck_failure_and_previous_stage_have_null_error_code(
 @pytest.mark.asyncio
 async def test_confirm_succeeds_when_external_item_was_deleted_meanwhile(monkeypatch, logged_in_user):
     """AC8：確認排程期間外部項目被刪除，寫回事件 id 時找不到也不丟錯，確認仍成功。"""
-    await _cleanup_schedule_data()
     tasks = [{"id": "github:777", "title": "已刪除的 issue", "priority": "High", "status": "To Do", "calendar_event_id": None}]
     scheduled = [{"task_id": "github:777", "title": "已刪除的 issue", "priority": "High",
                   "start": "2030-01-01T09:00:00+00:00", "end": "2030-01-01T10:00:00+00:00"}]
@@ -550,16 +527,13 @@ async def test_confirm_succeeds_when_external_item_was_deleted_meanwhile(monkeyp
 async def test_fields_without_any_field_still_checks_task_id(logged_in_user, task_id, status_code, error_code):
     """AC8：fields 沒帶任何要更新的欄位時也先檢查 id，不存在 404、前綴或格式錯 400，訊息和有欄位時相同。"""
     await _seed_reorder_data()
-    try:
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
-            res = await ac.patch("/schedule/tasks/fields", json={"task_id": task_id})
-            with_field = await ac.patch("/schedule/tasks/fields", json={"task_id": task_id, "duration": 30})
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        res = await ac.patch("/schedule/tasks/fields", json={"task_id": task_id})
+        with_field = await ac.patch("/schedule/tasks/fields", json={"task_id": task_id, "duration": 30})
 
-        assert res.status_code == status_code
-        assert res.json()["error_code"] == error_code
-        assert res.json() == with_field.json()
-    finally:
-        await _cleanup_schedule_data()
+    assert res.status_code == status_code
+    assert res.json()["error_code"] == error_code
+    assert res.json() == with_field.json()
 
 
 @pytest.mark.parametrize("task_id", ["github:1", "jira:100", "manual:t1"])
@@ -567,15 +541,12 @@ async def test_fields_without_any_field_still_checks_task_id(logged_in_user, tas
 async def test_fields_without_any_field_on_valid_id_returns_200_without_writing(logged_in_user, task_id):
     """AC8：fields 沒帶欄位、id 合法 → 200，資料沒有任何改變。"""
     await _seed_reorder_data()
-    try:
-        before = await _snapshot_all()
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
-            res = await ac.patch("/schedule/tasks/fields", json={"task_id": task_id})
+    before = await _snapshot_all()
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        res = await ac.patch("/schedule/tasks/fields", json={"task_id": task_id})
 
-        assert res.status_code == status.HTTP_200_OK
-        assert await _snapshot_all() == before
-    finally:
-        await _cleanup_schedule_data()
+    assert res.status_code == status.HTTP_200_OK
+    assert await _snapshot_all() == before
 
 
 async def _snapshot_all():
@@ -661,14 +632,11 @@ async def test_issue42_resolve_google_rate_limited_is_429(monkeypatch, logged_in
         "_id": "issue42-api", "user_id": logged_in_user["sub"], "title": "任務", "status": "To Do",
         "calendar_event_id": "ev-1",
     })
-    try:
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
-            res = await ac.post("/schedule/removed-events/resolve", json={"reschedule": ["manual:issue42-api"]})
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        res = await ac.post("/schedule/removed-events/resolve", json={"reschedule": ["manual:issue42-api"]})
 
-        assert res.status_code == status.HTTP_429_TOO_MANY_REQUESTS
-        assert res.json()["error_code"] == "RATE_LIMITED"
-    finally:
-        await db.manual_tasks.delete_many({"_id": "issue42-api"})
+    assert res.status_code == status.HTTP_429_TOO_MANY_REQUESTS
+    assert res.json()["error_code"] == "RATE_LIMITED"
 
 
 @pytest.mark.asyncio
@@ -677,11 +645,11 @@ async def test_issue42_resolve_google_rate_limited_is_429(monkeypatch, logged_in
     ("POST", "/schedule/removed-events/resolve"),
 ])
 async def test_issue42_removed_events_endpoints_require_login(method, path):
-    """沒帶登入 token → 被擋在門外（401/403）。"""
+    """沒帶登入 token → 被擋在門外（401）。"""
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
         res = await ac.request(method, path, json={"reschedule": [], "delete": []} if method == "POST" else None)
 
-    assert res.status_code in (status.HTTP_401_UNAUTHORIZED, status.HTTP_403_FORBIDDEN)
+    assert res.status_code == status.HTTP_401_UNAUTHORIZED
 
 
 # ---------- 排程時段與重新排程 ----------

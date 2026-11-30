@@ -4,6 +4,7 @@ import { createSSRApp, defineComponent, ref, type Ref } from 'vue';
 import { renderToString } from 'vue/server-renderer';
 
 import { useGoogleOAuthCallback } from '~/composables/useGoogleOAuthCallback';
+import { apiError } from '~/tests/support/fetchError'
 
 // ---------- 可由測試控制的 route / router / Clerk / toast / $fetch ----------
 const route = { path: '/oauth/callback', query: {} as Record<string, string> };
@@ -161,10 +162,7 @@ describe('useGoogleOAuthCallback', () => {
 
   it('AC11：後端換 token 失敗時顯示後端的 detail，讓使用者分得出授權碼無效還是 Google 暫時故障', async () => {
     route.query.code = 'auth-code'
-    fetchSpy.mockRejectedValueOnce({
-      response: { status: 400 },
-      data: { error_code: 'UPSTREAM_ERROR', detail: 'Google 暫時無法處理請求，請稍後再試' },
-    })
+    fetchSpy.mockRejectedValueOnce(apiError('UPSTREAM_ERROR', 'Google 暫時無法處理請求，請稍後再試'))
 
     mount(Host)
     await flushPromises()

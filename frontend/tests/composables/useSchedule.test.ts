@@ -1,8 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { ref as vueRef, computed as vueComputed, type Ref } from 'vue'
+import { ref as vueRef, type Ref } from 'vue'
 
 import { useSchedule } from '~/composables/useSchedule'
 import { useGoogleCalendar } from '~/composables/useGoogleCalendar'
+import { apiError, httpError } from '~/tests/support/fetchError'
 
 vi.mock('@clerk/vue', () => ({
   useAuth: () => ({
@@ -10,9 +11,6 @@ vi.mock('@clerk/vue', () => ({
     isLoaded: { value: true },
   }),
 }))
-
-vi.stubGlobal('ref', vueRef)
-vi.stubGlobal('computed', vueComputed)
 
 const toastSpy = { add: vi.fn() }
 vi.stubGlobal('useToast', () => toastSpy)
@@ -103,15 +101,15 @@ describe('useSchedule composable', () => {
     fetchSpy.mockResolvedValueOnce({ scheduled: [], unscheduled: [] })
     expect(await ctx.fetchScheduleSuggestion()).toBe(true)
 
-    fetchSpy.mockRejectedValueOnce({ response: { status: 500 } })
+    fetchSpy.mockRejectedValueOnce(httpError(500))
     expect(await ctx.fetchScheduleSuggestion()).toBe(false)
 
-    fetchSpy.mockRejectedValueOnce({ response: { status: 400 }, data: { error_code: 'NOT_LINKED' } })
+    fetchSpy.mockRejectedValueOnce(apiError('NOT_LINKED'))
     expect(await ctx.fetchScheduleSuggestion()).toBe(false)
   })
 
   it('尚未連接 Google Calendar（NOT_LINKED）→ notLinked 為 true，不跳錯誤 toast', async () => {
-    fetchSpy.mockRejectedValueOnce({ response: { status: 400 }, data: { error_code: 'NOT_LINKED' } })
+    fetchSpy.mockRejectedValueOnce(apiError('NOT_LINKED'))
 
     const ctx = useSchedule()
     await ctx.fetchScheduleSuggestion()
@@ -121,7 +119,7 @@ describe('useSchedule composable', () => {
   })
 
   it('授權失效（REAUTH_REQUIRED）→ 跳出授權失效的 toast', async () => {
-    fetchSpy.mockRejectedValueOnce({ response: { status: 401 }, data: { error_code: 'REAUTH_REQUIRED' } })
+    fetchSpy.mockRejectedValueOnce(apiError('REAUTH_REQUIRED'))
 
     const ctx = useSchedule()
     await ctx.fetchScheduleSuggestion()
@@ -133,7 +131,7 @@ describe('useSchedule composable', () => {
   })
 
   it('AC5、issue-104 AC16：產生建議時授權失效（REAUTH_REQUIRED）→ toast 有「重新連接 Google Calendar」按鈕，按下導到 Google 授權頁，六個網址參數都正確', async () => {
-    fetchSpy.mockRejectedValueOnce({ response: { status: 401 }, data: { error_code: 'REAUTH_REQUIRED' } })
+    fetchSpy.mockRejectedValueOnce(apiError('REAUTH_REQUIRED'))
     vi.stubGlobal('location', { href: '' })
 
     const ctx = useSchedule()
@@ -196,7 +194,7 @@ describe('useSchedule composable', () => {
     })
 
     it('排程建議已過期（SUGGESTION_EXPIRED）→ 提示使用者，並自動重新產生一份建議讓他重新確認', async () => {
-      fetchSpy.mockRejectedValueOnce({ response: { status: 409 }, data: { error_code: 'SUGGESTION_EXPIRED' } })
+      fetchSpy.mockRejectedValueOnce(apiError('SUGGESTION_EXPIRED'))
       fetchSpy.mockResolvedValueOnce({ scheduled: [], unscheduled: [] })
 
       const ctx = useSchedule()
@@ -349,7 +347,7 @@ describe('useSchedule composable', () => {
 
   describe('依 error_code 判斷（#77）', () => {
     it('AC1、AC12：產生建議時收到 Google 限流（RATE_LIMITED，狀態碼 400）→ 不顯示尚未連接，顯示請求太頻繁', async () => {
-      fetchSpy.mockRejectedValueOnce({ response: { status: 400 }, data: { error_code: 'RATE_LIMITED', detail: 'Google 請求太頻繁，請稍後再試' } })
+      fetchSpy.mockRejectedValueOnce(apiError('RATE_LIMITED', 'Google 請求太頻繁，請稍後再試'))
 
       const ctx = useSchedule()
       await ctx.fetchScheduleSuggestion()
@@ -359,7 +357,7 @@ describe('useSchedule composable', () => {
     })
 
     it('AC1：產生建議時收到其他 Google 4xx（UPSTREAM_ERROR，狀態碼 400）→ 不顯示尚未連接，顯示錯誤並附加 detail', async () => {
-      fetchSpy.mockRejectedValueOnce({ response: { status: 400 }, data: { error_code: 'UPSTREAM_ERROR', detail: '取得行事曆列表失敗' } })
+      fetchSpy.mockRejectedValueOnce(apiError('UPSTREAM_ERROR', '取得行事曆列表失敗'))
 
       const ctx = useSchedule()
       await ctx.fetchScheduleSuggestion()
@@ -371,7 +369,7 @@ describe('useSchedule composable', () => {
     })
 
     it('AC12：沒有 error_code 的 400（例如不是本後端回的）→ 一般錯誤，不顯示尚未連接', async () => {
-      fetchSpy.mockRejectedValueOnce({ response: { status: 400 } })
+      fetchSpy.mockRejectedValueOnce(httpError(400))
 
       const ctx = useSchedule()
       await ctx.fetchScheduleSuggestion()
@@ -381,7 +379,7 @@ describe('useSchedule composable', () => {
     })
 
     it('AC12：確認排程時收到 NOT_LINKED → 這個畫面沒有尚未連接狀態，當成一般錯誤顯示並附加 detail', async () => {
-      fetchSpy.mockRejectedValueOnce({ response: { status: 400 }, data: { error_code: 'NOT_LINKED', detail: '尚未連接 Google Calendar' } })
+      fetchSpy.mockRejectedValueOnce(apiError('NOT_LINKED', '尚未連接 Google Calendar'))
 
       const ctx = useSchedule()
       await ctx.confirmSchedule()

@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { ref as vueRef, computed as vueComputed, nextTick, type Ref } from 'vue'
+import { ref as vueRef, nextTick, type Ref } from 'vue'
 
 import { usePlatformItems, type PlatformName } from '~/composables/usePlatformItems'
+import { apiError, httpError } from '~/tests/support/fetchError'
 
 // userId 要能切換，測登出／換使用者
 const clerk = vi.hoisted(() => ({ userId: null as unknown as Ref<string | null> }))
@@ -15,9 +16,6 @@ vi.mock('@clerk/vue', async () => {
     }),
   }
 })
-
-vi.stubGlobal('ref', vueRef)
-vi.stubGlobal('computed', vueComputed)
 
 const toastSpy = { add: vi.fn() }
 const fetchKeysSpy = vi.fn().mockResolvedValue(undefined)
@@ -74,7 +72,7 @@ describe.each([
   })
 
   it('憑證失效且沒有舊資料（REAUTH_REQUIRED）→ 顯示這個平台的「請重新連結」訊息', async () => {
-    fetchRawSpy.mockRejectedValueOnce({ response: { status: 401 }, data: { error_code: 'REAUTH_REQUIRED' } })
+    fetchRawSpy.mockRejectedValueOnce(apiError('REAUTH_REQUIRED'))
 
     const { fetchItems, authError } = usePlatformItems(platform as PlatformName)
     await fetchItems()
@@ -84,7 +82,7 @@ describe.each([
   })
 
   it('暫時性錯誤（例如 500）→ 顯示「稍後再試」，不是叫使用者重新連結', async () => {
-    fetchRawSpy.mockRejectedValueOnce({ response: { status: 500 } })
+    fetchRawSpy.mockRejectedValueOnce(httpError(500))
 
     const { fetchItems, authError, items, loading } = usePlatformItems(platform as PlatformName)
     await fetchItems()
@@ -138,10 +136,7 @@ describe('usePlatformItems 其他', () => {
   })
 
   it('被限流（429）→ toast 顯示「請求太頻繁」，不是一般的抓取失敗訊息', async () => {
-    fetchRawSpy.mockRejectedValueOnce({
-      data: { error_code: 'RATE_LIMITED', detail: '請求太頻繁，請稍後再試' },
-      response: { status: 429 },
-    })
+    fetchRawSpy.mockRejectedValueOnce(apiError('RATE_LIMITED', '請求太頻繁，請稍後再試'))
 
     const { fetchItems } = usePlatformItems('jira')
     await fetchItems()
@@ -166,7 +161,7 @@ describe('usePlatformItems：依 error_code 判斷與最近一次已知的結果
     ['UPSTREAM_TIMEOUT', 502, 'GitHub 資料暫時無法取得'],
     ['INTERNAL_ERROR', 401, 'GitHub 資料暫時無法取得'],
   ])('AC5、AC7：收到 %s（即使狀態碼是 %i）→ 不要求重新連結', async (code, status, title) => {
-    fetchRawSpy.mockRejectedValueOnce({ response: { status }, data: { error_code: code, detail: '說明' } })
+    fetchRawSpy.mockRejectedValueOnce(httpError(status, { error_code: code, detail: '說明' }))
 
     const { fetchItems, authError, notLinked } = usePlatformItems('github')
     await fetchItems()
@@ -179,7 +174,7 @@ describe('usePlatformItems：依 error_code 判斷與最近一次已知的結果
   })
 
   it('AC12：收到 NOT_LINKED → 設成尚未綁定，不跳 toast', async () => {
-    fetchRawSpy.mockRejectedValueOnce({ response: { status: 400 }, data: { error_code: 'NOT_LINKED' } })
+    fetchRawSpy.mockRejectedValueOnce(apiError('NOT_LINKED'))
 
     const { fetchItems, notLinked } = usePlatformItems('github')
     await fetchItems()
@@ -189,7 +184,7 @@ describe('usePlatformItems：依 error_code 判斷與最近一次已知的結果
   })
 
   it('AC12：其他 error_code → 原本的說明後面附加後端的 detail', async () => {
-    fetchRawSpy.mockRejectedValueOnce({ response: { status: 500 }, data: { error_code: 'INTERNAL_ERROR', detail: '後端說明' } })
+    fetchRawSpy.mockRejectedValueOnce(apiError('INTERNAL_ERROR', '後端說明'))
 
     const { fetchItems } = usePlatformItems('github')
     await fetchItems()
@@ -373,7 +368,7 @@ describe.each([
     const { fetchItems, syncNow, items, syncing } = usePlatformItems(platform as PlatformName)
     await fetchItems()
 
-    fetchRawSpy.mockRejectedValueOnce({ response: { status: 502 }, data: { error_code: 'UPSTREAM_ERROR', detail: '說明' } })
+    fetchRawSpy.mockRejectedValueOnce(apiError('UPSTREAM_ERROR', '說明'))
     await syncNow()
 
     expect(items.value).toEqual([{ id: 'kept' }])

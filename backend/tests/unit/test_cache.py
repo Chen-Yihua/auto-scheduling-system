@@ -1,12 +1,6 @@
 import pytest
 
 from core import cache
-@pytest.fixture(autouse=True)
-def clear_memory_store():
-    """每個測試前清空記憶體快取，避免測試互相汙染。"""
-    cache._memory_store.clear()
-    yield
-    cache._memory_store.clear()
 
 
 @pytest.mark.asyncio

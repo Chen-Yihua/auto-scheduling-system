@@ -11,6 +11,11 @@ logger = logging.getLogger(__name__)
 PRIORITY_RANK = {"Low": 0, "Medium": 1, "High": 2}
 PRIORITY_LABEL = {"Low": "低", "Medium": "中", "High": "高"}
 TASK_NOT_FOUND_DETAIL = "Task not found"
+# 主任務只當容器，這些欄位由子任務決定（檢查使用者輸入用，輸入沒有 completed_at）
+PARENT_ONLY_FROM_SUBTASKS = ("priority", "duration", "inference_hint", "status")
+# 主任務在資料庫裡不能有的欄位；寫入時用
+PARENT_FORBIDDEN_FIELDS = (*PARENT_ONLY_FROM_SUBTASKS, "completed_at")
+PARENT_FIELDS_REJECTED = "主任務不能設定優先序、時長、給 AI 的提醒或狀態，這些由子任務決定"
 
 
 # 資料庫用 _id 存任務 id，對外（API、其他模組）一律叫 id
@@ -485,15 +490,26 @@ async def update_manual_task_by_id(task_id: str, data: dict):
     """
     只寫入 data 裡的欄位。呼叫端只傳這次操作改到的欄位，不傳整筆讀到的任務：
     讀取後別的請求可能改了其他欄位（例如清掉 calendar_event_id），寫回舊值會蓋掉。
+
+    data 含主任務不能有的欄位（PARENT_FORBIDDEN_FIELDS）時，只在寫入當下不是主任務才寫入，
+    條件放在同一次 update_one 的 filter，不依賴呼叫端先檢查：
+    讀取後任務可能被同時進行的「新增階段」轉成主任務。
+    擋下時整筆都不寫，丟 InvalidRequestError（400）；任務不存在丟 NotFoundError（404）。
     """
     logger.debug("Updating manual task %s with data=%s", task_id, data)
-    # id 對應 _id，不能更新；狀態（主任務）、進度、階段編號是讀取時算的；
+    # id 對應 _id，不能更新；進度、階段編號是讀取時算的；
     # 階段關係只由插入、刪除子任務的流程改，這裡寫回讀到的舊值會蓋掉同時進行的插入或刪除
     computed = {"id", "progress", "stage", "subtask_ids", "parent_id", "is_parent"}
-    if data.get("is_parent"):
-        computed.add("status")
     fields = {key: value for key, value in data.items() if key not in computed}
-    result = await database.get_db().manual_tasks.update_one({"_id": task_id}, {"$set": fields})
+    query: dict = {"_id": task_id}
+    if any(field in fields for field in PARENT_FORBIDDEN_FIELDS):
+        query["is_parent"] = {"$ne": True}
+    result = await database.get_db().manual_tasks.update_one(query, {"$set": fields})
+    if result.matched_count == 0:
+        existing = await database.get_db().manual_tasks.find_one({"_id": task_id}, {"_id": 1})
+        if existing is None:
+            raise NotFoundError(TASK_NOT_FOUND_DETAIL)
+        raise InvalidRequestError(PARENT_FIELDS_REJECTED)
     if result.modified_count == 0:
         raise InvalidRequestError("No valid fields to update")
     doc = await database.get_db().manual_tasks.find_one({"_id": task_id})

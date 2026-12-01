@@ -23,9 +23,6 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/manual-tasks", tags=["manual-tasks"])
 
-# 主任務只當容器，這些欄位由子任務決定
-PARENT_ONLY_FROM_SUBTASKS = ("priority", "duration", "inference_hint", "status")
-PARENT_FIELDS_REJECTED = "主任務不能設定優先序、時長、給 AI 的提醒或狀態，這些由子任務決定"
 # 每一輪的條件都不成立，代表別的請求一直在改同一個主任務的階段；不無限重試
 SUBTASK_DELETE_ATTEMPTS = 3
 SUBTASK_DELETE_CONFLICT_DETAIL = "另一個請求正在改動這個主任務的階段，請重新整理後再試"
@@ -93,8 +90,8 @@ async def _fill_inferred_fields(
 
 async def _create_with_subtasks(task_input: ManualTaskInput, user_id: str, idempotency_key: str | None) -> dict:
     """先完成所有驗證與 AI 推斷，再一次寫入；任何一步失敗都不留下資料。"""
-    if any(getattr(task_input, field) is not None for field in PARENT_ONLY_FROM_SUBTASKS):
-        raise InvalidRequestError(PARENT_FIELDS_REJECTED)
+    if any(getattr(task_input, field) is not None for field in manual_task_crud.PARENT_ONLY_FROM_SUBTASKS):
+        raise InvalidRequestError(manual_task_crud.PARENT_FIELDS_REJECTED)
 
     subtasks = [s.model_dump() for s in task_input.subtasks or []]
     # 截止日不需要 AI 結果就能檢查，先擋下，不浪費一次 LLM 呼叫
@@ -290,8 +287,8 @@ async def update_manual_task(
     task = await manual_task_crud.get_manual_task_by_id(task_id, clerk_user["sub"])
     # exclude_none：沒帶的欄位保留原值，不被 None 覆蓋
     changes = taskInput.model_dump(exclude_none=True)
-    if task.get("is_parent") and any(field in changes for field in PARENT_ONLY_FROM_SUBTASKS):
-        raise InvalidRequestError(PARENT_FIELDS_REJECTED)
+    if task.get("is_parent") and any(field in changes for field in manual_task_crud.PARENT_ONLY_FROM_SUBTASKS):
+        raise InvalidRequestError(manual_task_crud.PARENT_FIELDS_REJECTED)
     await manual_task_crud.validate_task_change(task, changes)
 
     now = datetime.now(timezone.utc)

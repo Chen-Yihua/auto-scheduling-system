@@ -16,7 +16,13 @@ export default withNuxt(
   },
   // 放在 Nuxt 設定之後，才蓋得掉 @nuxt/eslint 開的排版規則
   prettier,
-  // eslint-config-prettier 沒有關這條，但它和 Prettier 的屬性換行互相衝突
-  { rules: { 'vue/first-attribute-linebreak': 'off' } },
+  {
+    rules: {
+      // 排版交給 Prettier；eslint-config-prettier 沒涵蓋這條排版規則
+      'vue/first-attribute-linebreak': 'off',
+      // eslint-config-prettier 會關掉它，但它是邏輯檢查，和 Prettier 不衝突
+      'no-unexpected-multiline': 'error',
+    },
+  },
 );
 // Your custom configs here

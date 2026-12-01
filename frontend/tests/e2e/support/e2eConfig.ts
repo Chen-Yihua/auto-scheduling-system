@@ -1,35 +1,37 @@
 // Playwright 設定的內容：用環境變數決定要跳過、啟動哪些伺服器、CI 要關掉什麼輸出。
 // 放在這裡而不是直接寫在 playwright.config.ts，單元測試才能用不同的環境變數檢查結果。
-import { existsSync } from 'node:fs'
-import { resolve } from 'node:path'
-import { defineConfig, devices, type PlaywrightTestConfig } from '@playwright/test'
-import { E2E_DB_NAME, STORAGE_STATE_PATH, e2eEndpoints } from './e2eEnv'
+import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { defineConfig, devices, type PlaywrightTestConfig } from '@playwright/test';
+import { E2E_DB_NAME, STORAGE_STATE_PATH, e2eEndpoints } from './e2eEnv';
 
-type Env = Record<string, string | undefined>
-type WebServer = Extract<NonNullable<PlaywrightTestConfig['webServer']>, { command: string }>
+type Env = Record<string, string | undefined>;
+type WebServer = Extract<NonNullable<PlaywrightTestConfig['webServer']>, { command: string }>;
 
 // 固定的測試用金鑰（Fernet：32 bytes 的 url-safe base64），只加密 E2E 資料庫裡的假 token，不是機密。
 // 不每次產生：沿用已開著的後端時（UI 模式），另一次執行的 setup 才會和後端用同一把
-export const E2E_SECRET_ENCRYPTION_KEY = 'ZTJlLWZpeGVkLXRlc3Qta2V5LW5vdC1hLXNlY3JldF8='
+export const E2E_SECRET_ENCRYPTION_KEY = 'ZTJlLWZpeGVkLXRlc3Qta2V5LW5vdC1hLXNlY3JldF8=';
 
 // 後端與 setup 寫入假資料的 Python 腳本用同一個直譯器
 export function resolvePython(env: Env): string {
   // 從 frontend 資料夾執行（npm run test:e2e），repo 根目錄的 .venv 在上一層
-  const venvPython = resolve(process.cwd(), '../.venv/bin/python')
-  return env.E2E_PYTHON ?? (existsSync(venvPython) ? venvPython : 'python')
+  const venvPython = resolve(process.cwd(), '../.venv/bin/python');
+  return env.E2E_PYTHON ?? (existsSync(venvPython) ? venvPython : 'python');
 }
 
-export const NO_CLERK_KEYS_TITLE = '沒有 Clerk 金鑰，跳過 E2E'
+export const NO_CLERK_KEYS_TITLE = '沒有 Clerk 金鑰，跳過 E2E';
 
 // 公開金鑰 pk_test_<base64> 解開是 Clerk 專案的網域，後端的 issuer 與 JWKS 網址都從它來
 export function clerkDomain(publishableKey: string): string {
-  return Buffer.from(publishableKey.split('_')[2] ?? '', 'base64').toString().replace(/\$$/, '')
+  return Buffer.from(publishableKey.split('_')[2] ?? '', 'base64')
+    .toString()
+    .replace(/\$$/, '');
 }
 
 export function buildConfig(env: Env) {
-  const isCI = env.GITHUB_ACTIONS === 'true'
-  const publishableKey = env.NUXT_PUBLIC_CLERK_PUBLISHABLE_KEY
-  const secretKey = env.NUXT_CLERK_SECRET_KEY
+  const isCI = env.GITHUB_ACTIONS === 'true';
+  const publishableKey = env.NUXT_PUBLIC_CLERK_PUBLISHABLE_KEY;
+  const secretKey = env.NUXT_CLERK_SECRET_KEY;
 
   // 沒有金鑰時前端每個頁面都報錯，所以不啟動伺服器，只留一個標示跳過的測試（Playwright 收集到 0 個測試會失敗）
   if (!publishableKey || !secretKey) {
@@ -37,18 +39,27 @@ export function buildConfig(env: Env) {
       testDir: 'tests/e2e',
       projects: [{ name: 'no-clerk-keys', testMatch: /noClerkKeys\.ts$/ }],
       reporter: isCI ? [['list'], ['github']] : [['list']],
-    })
+    });
   }
 
-  const { frontendPort, backendPort, mongoPort, googlePort, frontendUrl, backendUrl, mongoUri, googleUrl } = e2eEndpoints(env)
-  const domain = clerkDomain(publishableKey)
-  const python = resolvePython(env)
+  const {
+    frontendPort,
+    backendPort,
+    mongoPort,
+    googlePort,
+    frontendUrl,
+    backendUrl,
+    mongoUri,
+    googleUrl,
+  } = e2eEndpoints(env);
+  const domain = clerkDomain(publishableKey);
+  const python = resolvePython(env);
 
   // CI 的 log 是公開的，伺服器的輸出不印也不存。
   // 本機把輸出導到 e2e-logs/（每次啟動覆寫）；指令以非 0 結束時把 log 印到 stderr，
   // 所以終端機平常只有測試進度，伺服器啟動失敗或中途掛掉時才看得到原因。
-  const logDir = resolve(process.cwd(), 'e2e-logs')
-  const logFile = (name: string) => `'${logDir}/${name}.log'`
+  const logDir = resolve(process.cwd(), 'e2e-logs');
+  const logFile = (name: string) => `'${logDir}/${name}.log'`;
   // 指令放背景、用 trap 接住 SIGTERM 並等指令結束：shell 不先結束，Playwright 才會等 startMongo.mjs 清理完。
   // Playwright 對整個行程群組送 SIGTERM，指令本來就收得到；trap 裡的 kill 是給只對 shell 送訊號的情況
   const toLog = (command: string, name: string) =>
@@ -56,8 +67,10 @@ export function buildConfig(env: Env) {
       ? command
       : `mkdir -p '${logDir}' && { { ${command}; } > ${logFile(name)} 2>&1 & p=$!; trap 'kill -TERM $p' TERM INT; ` +
         `wait $p; c=$?; while kill -0 $p 2>/dev/null; do wait $p; c=$?; done; ` +
-        `if [ $c -ne 0 ]; then cat ${logFile(name)} >&2; fi; exit $c; }`
-  const output = isCI ? ({ stdout: 'ignore', stderr: 'ignore' } as const) : ({ stdout: 'ignore', stderr: 'pipe' } as const)
+        `if [ $c -ne 0 ]; then cat ${logFile(name)} >&2; fi; exit $c; }`;
+  const output = isCI
+    ? ({ stdout: 'ignore', stderr: 'ignore' } as const)
+    : ({ stdout: 'ignore', stderr: 'pipe' } as const);
 
   const webServer: WebServer[] = [
     // CI 的 MongoDB 由 deploy.yml 的步驟用 docker run 啟動，不在這裡啟動
@@ -82,7 +95,10 @@ export function buildConfig(env: Env) {
       ...output,
     },
     {
-      command: toLog(`${python} -m uvicorn main:app --host 127.0.0.1 --port ${backendPort}`, 'backend'),
+      command: toLog(
+        `${python} -m uvicorn main:app --host 127.0.0.1 --port ${backendPort}`,
+        'backend',
+      ),
       cwd: '../backend',
       url: `${backendUrl}/docs`,
       timeout: 120_000,
@@ -120,10 +136,10 @@ export function buildConfig(env: Env) {
         NUXT_PUBLIC_FRONTEND_URL: frontendUrl,
       },
     },
-  ]
+  ];
 
   // 本機沿用已開著的 E2E 伺服器（npm run test:e2e:ui 開著時）；CI 每次都是新的環境，不沿用
-  for (const server of webServer) server.reuseExistingServer = !isCI
+  for (const server of webServer) server.reuseExistingServer = !isCI;
 
   return defineConfig({
     testDir: 'tests/e2e',
@@ -151,5 +167,5 @@ export function buildConfig(env: Env) {
       },
     ],
     webServer,
-  })
+  });
 }

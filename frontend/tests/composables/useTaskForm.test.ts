@@ -1,39 +1,39 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { ref } from 'vue'
-import { fromDate, getLocalTimeZone } from '@internationalized/date'
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { ref } from 'vue';
+import { fromDate, getLocalTimeZone } from '@internationalized/date';
 
 // ======== 被測 hook ========
-import { useTaskForm } from '~/composables/useTaskForm'
-import type { Task } from '~/types/manualTask'
-import { apiError } from '~/tests/support/fetchError'
+import { useTaskForm } from '~/composables/useTaskForm';
+import type { Task } from '~/types/manualTask';
+import { apiError } from '~/tests/support/fetchError';
 
 // ======== Nuxt auto-import 的 global mock ========
-const tokenSpy  = vi.fn().mockResolvedValue('dummy-token')
-const toastSpy  = { add: vi.fn() }
-const fetchSpy  = vi.fn().mockResolvedValue([])
+const tokenSpy = vi.fn().mockResolvedValue('dummy-token');
+const toastSpy = { add: vi.fn() };
+const fetchSpy = vi.fn().mockResolvedValue([]);
 
 vi.mock('@clerk/vue', async () => {
-  const { ref } = await import('vue')
-  const user = ref({ id: 'u1' })
+  const { ref } = await import('vue');
+  const user = ref({ id: 'u1' });
   return {
     useAuth: () => ({ getToken: { value: tokenSpy } }),
     useUser: () => ({ user }),
-  }
-})
-vi.stubGlobal('useToast',        () => toastSpy)
-vi.stubGlobal('useRuntimeConfig',() => ({ public: { apiBaseUrl: 'http://localhost:8000' } }))
-vi.stubGlobal('$fetch',          fetchSpy)
+  };
+});
+vi.stubGlobal('useToast', () => toastSpy);
+vi.stubGlobal('useRuntimeConfig', () => ({ public: { apiBaseUrl: 'http://localhost:8000' } }));
+vi.stubGlobal('$fetch', fetchSpy);
 // useGoogleCalendarAuth 用到 Nuxt 的 useState
-vi.stubGlobal('useState',        (_key: string, init: () => unknown) => ref(init()))
+vi.stubGlobal('useState', (_key: string, init: () => unknown) => ref(init()));
 
 // useTaskForm 在儲存後呼叫 rescheduleTasks；它的行為由 useSchedulableTasks.test.ts 負責
-const rescheduleTasksSpy = vi.fn()
+const rescheduleTasksSpy = vi.fn();
 vi.mock('~/composables/useSchedulableTasks', () => ({
   useSchedulableTasks: () => ({ rescheduleTasks: rescheduleTasksSpy }),
-}))
+}));
 vi.mock('@/composables/useSchedulableTasks', () => ({
   useSchedulableTasks: () => ({ rescheduleTasks: rescheduleTasksSpy }),
-}))
+}));
 
 // ======== 共用工具 ========
 function fakeTask(id = 't1'): Task {
@@ -45,214 +45,214 @@ function fakeTask(id = 't1'): Task {
     priority: 'High',
     status: 'To Do',
     due_date: new Date('2025-06-01T00:00:00Z').toISOString(),
-  }
+  };
 }
 
 // 送出表單的事件，測試只需要 data 這個欄位；型別直接跟著 onSubmit / onEdit 的參數走
-type SubmitEvent = Parameters<ReturnType<typeof useTaskForm>['onSubmit']>[0]
-const submitEvent = (state: unknown) => ({ data: state }) as unknown as SubmitEvent
+type SubmitEvent = Parameters<ReturnType<typeof useTaskForm>['onSubmit']>[0];
+const submitEvent = (state: unknown) => ({ data: state }) as unknown as SubmitEvent;
 
 // ======== 測試 ========
 describe('useTaskForm', () => {
   beforeEach(() => {
-    fetchSpy.mockClear()
-    toastSpy.add.mockClear()
-    tokenSpy.mockClear()
-  })
+    fetchSpy.mockClear();
+    toastSpy.add.mockClear();
+    tokenSpy.mockClear();
+  });
 
   it('預設狀態正確', () => {
-    const ctx = useTaskForm()
-    expect(ctx.showEditModal.value).toBe(false)
-    expect(ctx.editing_task.value).toBe(null)
-    expect(ctx.isEditMode.value).toBe(false)
+    const ctx = useTaskForm();
+    expect(ctx.showEditModal.value).toBe(false);
+    expect(ctx.editing_task.value).toBe(null);
+    expect(ctx.isEditMode.value).toBe(false);
     // 一開始還沒抓過資料，loading 應該是 true，不能跟「抓完發現沒有任務」混在一起判斷
-    expect(ctx.loading.value).toBe(true)
-  })
+    expect(ctx.loading.value).toBe(true);
+  });
 
   it('startEditTask 能切換為編輯模式', () => {
-    const ctx = useTaskForm()
-    const t = fakeTask()
-    ctx.startEditTask(t)
-    expect(ctx.editing_task.value).toEqual(t)
-    expect(ctx.isEditMode.value).toBe(true)
-    expect(ctx.showEditModal.value).toBe(true)
-  })
+    const ctx = useTaskForm();
+    const t = fakeTask();
+    ctx.startEditTask(t);
+    expect(ctx.editing_task.value).toEqual(t);
+    expect(ctx.isEditMode.value).toBe(true);
+    expect(ctx.showEditModal.value).toBe(true);
+  });
 
   it('validate 只要求 title——description/priority 都留給 AI 評估也能送出', () => {
-    const ctx = useTaskForm()
-    ctx.state.title = '標題'
-    ctx.state.description = ''
-    ctx.state.priority = ''
+    const ctx = useTaskForm();
+    ctx.state.title = '標題';
+    ctx.state.description = '';
+    ctx.state.priority = '';
 
-    expect(ctx.validate(ctx.state)).toEqual([])
-  })
+    expect(ctx.validate(ctx.state)).toEqual([]);
+  });
 
   it('validate 標題沒填時擋下來', () => {
-    const ctx = useTaskForm()
-    ctx.state.title = ''
+    const ctx = useTaskForm();
+    ctx.state.title = '';
 
-    expect(ctx.validate(ctx.state)).toEqual([{ name: 'title', message: 'Required' }])
-  })
+    expect(ctx.validate(ctx.state)).toEqual([{ name: 'title', message: 'Required' }]);
+  });
 
   it('clearDueDate 把 modelValue 設成 null，displayDate 顯示「無期限」', () => {
-    const ctx = useTaskForm()
-    ctx.modelValue.value = fromDate(new Date('2025-07-01T00:00:00Z'), getLocalTimeZone())
+    const ctx = useTaskForm();
+    ctx.modelValue.value = fromDate(new Date('2025-07-01T00:00:00Z'), getLocalTimeZone());
 
-    ctx.clearDueDate()
+    ctx.clearDueDate();
 
-    expect(ctx.modelValue.value).toBe(null)
-    expect(ctx.displayDate.value).toBe('無期限')
-  })
+    expect(ctx.modelValue.value).toBe(null);
+    expect(ctx.displayDate.value).toBe('無期限');
+  });
 
   it('startEditTask 遇到 due_date 是 null 的任務時，modelValue 設成 null 而不是噴例外', () => {
-    const ctx = useTaskForm()
-    const t = { ...fakeTask(), due_date: null }
+    const ctx = useTaskForm();
+    const t = { ...fakeTask(), due_date: null };
 
-    expect(() => ctx.startEditTask(t)).not.toThrow()
-    expect(ctx.modelValue.value).toBe(null)
-  })
+    expect(() => ctx.startEditTask(t)).not.toThrow();
+    expect(ctx.modelValue.value).toBe(null);
+  });
 
   it('startEditTask 會把既有的 duration/inference_hint 帶進表單', () => {
-    const ctx = useTaskForm()
-    const t = fakeTask()
-    t.duration = 120
-    t.inference_hint = '之前留給 AI 的提醒'
-    ctx.startEditTask(t)
+    const ctx = useTaskForm();
+    const t = fakeTask();
+    t.duration = 120;
+    t.inference_hint = '之前留給 AI 的提醒';
+    ctx.startEditTask(t);
 
-    expect(ctx.state.duration).toBe(120)
-    expect(ctx.state.inference_hint).toBe('之前留給 AI 的提醒')
-  })
+    expect(ctx.state.duration).toBe(120);
+    expect(ctx.state.inference_hint).toBe('之前留給 AI 的提醒');
+  });
 
   it('fetchTasks 會帶 token 呼叫正確路徑，並在結束後把 loading 設回 false', async () => {
-    const ctx = useTaskForm()
-    await ctx.fetchTasks()
+    const ctx = useTaskForm();
+    await ctx.fetchTasks();
     expect(fetchSpy).toHaveBeenCalledWith(
       'http://localhost:8000/manual-tasks/me',
       expect.objectContaining({
         method: 'GET',
         headers: { Authorization: 'Bearer dummy-token' },
       }),
-    )
-    expect(ctx.loading.value).toBe(false)
-  })
+    );
+    expect(ctx.loading.value).toBe(false);
+  });
 
   // onSubmit/onEdit 內部會等 300ms，要先呼叫、推進 fake timer，最後才 await
   async function submitAndFlushTimers(promiseFactory: () => Promise<unknown>) {
-    vi.useFakeTimers()
-    const promise = promiseFactory()
-    await vi.runAllTimersAsync()
-    await promise
-    vi.useRealTimers()
+    vi.useFakeTimers();
+    const promise = promiseFactory();
+    await vi.runAllTimersAsync();
+    await promise;
+    vi.useRealTimers();
   }
 
   // ---------- 新增任務 ----------
   it('onSubmit 會 POST 任務並刷新列表', async () => {
-    const ctx = useTaskForm()
-    ctx.state.title       = '新任務'
-    ctx.state.description = '內容'
-    ctx.state.priority    = 'Medium'
-    ctx.modelValue.value  = fromDate(new Date('2025-07-01T00:00:00Z'), getLocalTimeZone())
+    const ctx = useTaskForm();
+    ctx.state.title = '新任務';
+    ctx.state.description = '內容';
+    ctx.state.priority = 'Medium';
+    ctx.modelValue.value = fromDate(new Date('2025-07-01T00:00:00Z'), getLocalTimeZone());
 
-    await submitAndFlushTimers(() => ctx.onSubmit(submitEvent(ctx.state)))
+    await submitAndFlushTimers(() => ctx.onSubmit(submitEvent(ctx.state)));
 
     // 第一次呼叫：POST
     expect(fetchSpy).toHaveBeenNthCalledWith(
       1,
       'http://localhost:8000/manual-tasks/',
       expect.objectContaining({ method: 'POST' }),
-    )
+    );
     // 第二次呼叫：GET (由 fetchTasks)
     expect(fetchSpy).toHaveBeenNthCalledWith(
       2,
       'http://localhost:8000/manual-tasks/me',
       expect.objectContaining({ method: 'GET' }),
-    )
+    );
     // Toast 成功訊息
     expect(toastSpy.add).toHaveBeenCalledWith(
       expect.objectContaining({ title: '儲存成功', color: 'success' }),
-    )
+    );
     // 送出流程結束後，按鈕要恢復成可以再按一次的狀態
-    expect(ctx.submitting.value).toBe(false)
-  })
+    expect(ctx.submitting.value).toBe(false);
+  });
 
   it('送出期間重複呼叫 onSubmit 會被擋下來，不會送出第二次請求', async () => {
-    const ctx = useTaskForm()
-    ctx.state.title       = '新任務'
-    ctx.state.description = '內容'
-    ctx.state.priority    = 'Medium'
-    ctx.modelValue.value  = fromDate(new Date('2025-07-01T00:00:00Z'), getLocalTimeZone())
+    const ctx = useTaskForm();
+    ctx.state.title = '新任務';
+    ctx.state.description = '內容';
+    ctx.state.priority = 'Medium';
+    ctx.modelValue.value = fromDate(new Date('2025-07-01T00:00:00Z'), getLocalTimeZone());
 
-    vi.useFakeTimers()
-    const first = ctx.onSubmit(submitEvent(ctx.state))
-    const second = ctx.onSubmit(submitEvent(ctx.state)) // 在第一次還沒結束前手速很快地再按一次
-    await vi.runAllTimersAsync()
-    await Promise.all([first, second])
-    vi.useRealTimers()
+    vi.useFakeTimers();
+    const first = ctx.onSubmit(submitEvent(ctx.state));
+    const second = ctx.onSubmit(submitEvent(ctx.state)); // 在第一次還沒結束前手速很快地再按一次
+    await vi.runAllTimersAsync();
+    await Promise.all([first, second]);
+    vi.useRealTimers();
 
     // POST 只會被打一次，不會因為連點兩下就建出兩筆任務
-    const postCalls = fetchSpy.mock.calls.filter(([, options]) => options?.method === 'POST')
-    expect(postCalls).toHaveLength(1)
-  })
+    const postCalls = fetchSpy.mock.calls.filter(([, options]) => options?.method === 'POST');
+    expect(postCalls).toHaveLength(1);
+  });
 
   it('onSubmit 沒填 priority 時，送給後端的是 null（不是空字串）——留給 AI 評估', async () => {
-    const ctx = useTaskForm()
-    ctx.state.title       = '新任務'
-    ctx.state.description = '內容'
-    ctx.state.priority    = ''
-    ctx.modelValue.value  = fromDate(new Date('2025-07-01T00:00:00Z'), getLocalTimeZone())
+    const ctx = useTaskForm();
+    ctx.state.title = '新任務';
+    ctx.state.description = '內容';
+    ctx.state.priority = '';
+    ctx.modelValue.value = fromDate(new Date('2025-07-01T00:00:00Z'), getLocalTimeZone());
 
-    await submitAndFlushTimers(() => ctx.onSubmit(submitEvent(ctx.state)))
+    await submitAndFlushTimers(() => ctx.onSubmit(submitEvent(ctx.state)));
 
     expect(fetchSpy).toHaveBeenNthCalledWith(
       1,
       'http://localhost:8000/manual-tasks/',
       expect.objectContaining({ body: expect.objectContaining({ priority: null }) }),
-    )
-  })
+    );
+  });
 
   it('onSubmit 沒填 duration 時，送給後端的是 null（不是空字串）', async () => {
-    const ctx = useTaskForm()
-    ctx.state.title       = '新任務'
-    ctx.state.description = '內容'
-    ctx.state.priority    = 'Medium'
-    ctx.state.duration    = ''
-    ctx.modelValue.value  = fromDate(new Date('2025-07-01T00:00:00Z'), getLocalTimeZone())
+    const ctx = useTaskForm();
+    ctx.state.title = '新任務';
+    ctx.state.description = '內容';
+    ctx.state.priority = 'Medium';
+    ctx.state.duration = '';
+    ctx.modelValue.value = fromDate(new Date('2025-07-01T00:00:00Z'), getLocalTimeZone());
 
-    await submitAndFlushTimers(() => ctx.onSubmit(submitEvent(ctx.state)))
+    await submitAndFlushTimers(() => ctx.onSubmit(submitEvent(ctx.state)));
 
     expect(fetchSpy).toHaveBeenNthCalledWith(
       1,
       'http://localhost:8000/manual-tasks/',
       expect.objectContaining({ body: expect.objectContaining({ duration: null }) }),
-    )
-  })
+    );
+  });
 
   it('onSubmit 選了「無期限」時，送給後端的 due_date 是 null', async () => {
-    const ctx = useTaskForm()
-    ctx.state.title       = '新任務'
-    ctx.state.description = ''
-    ctx.state.priority    = 'Medium'
-    ctx.clearDueDate()
+    const ctx = useTaskForm();
+    ctx.state.title = '新任務';
+    ctx.state.description = '';
+    ctx.state.priority = 'Medium';
+    ctx.clearDueDate();
 
-    await submitAndFlushTimers(() => ctx.onSubmit(submitEvent(ctx.state)))
+    await submitAndFlushTimers(() => ctx.onSubmit(submitEvent(ctx.state)));
 
     expect(fetchSpy).toHaveBeenNthCalledWith(
       1,
       'http://localhost:8000/manual-tasks/',
       expect.objectContaining({ body: expect.objectContaining({ due_date: null }) }),
-    )
-  })
+    );
+  });
 
   it('onSubmit 有填 inference_hint 時，會一起送給後端', async () => {
-    const ctx = useTaskForm()
-    ctx.state.title          = '新任務'
-    ctx.state.description    = '內容'
-    ctx.state.priority       = 'Medium'
-    ctx.state.duration       = ''
-    ctx.state.inference_hint = '這比想像中難，可能要抓長一點'
-    ctx.modelValue.value     = fromDate(new Date('2025-07-01T00:00:00Z'), getLocalTimeZone())
+    const ctx = useTaskForm();
+    ctx.state.title = '新任務';
+    ctx.state.description = '內容';
+    ctx.state.priority = 'Medium';
+    ctx.state.duration = '';
+    ctx.state.inference_hint = '這比想像中難，可能要抓長一點';
+    ctx.modelValue.value = fromDate(new Date('2025-07-01T00:00:00Z'), getLocalTimeZone());
 
-    await submitAndFlushTimers(() => ctx.onSubmit(submitEvent(ctx.state)))
+    await submitAndFlushTimers(() => ctx.onSubmit(submitEvent(ctx.state)));
 
     expect(fetchSpy).toHaveBeenNthCalledWith(
       1,
@@ -260,51 +260,51 @@ describe('useTaskForm', () => {
       expect.objectContaining({
         body: expect.objectContaining({ inference_hint: '這比想像中難，可能要抓長一點' }),
       }),
-    )
-  })
+    );
+  });
 
   it('onSubmit 沒填 inference_hint 時，送給後端的是 null', async () => {
-    const ctx = useTaskForm()
-    ctx.state.title          = '新任務'
-    ctx.state.description    = '內容'
-    ctx.state.priority       = 'Medium'
-    ctx.state.duration       = ''
-    ctx.state.inference_hint = ''
-    ctx.modelValue.value     = fromDate(new Date('2025-07-01T00:00:00Z'), getLocalTimeZone())
+    const ctx = useTaskForm();
+    ctx.state.title = '新任務';
+    ctx.state.description = '內容';
+    ctx.state.priority = 'Medium';
+    ctx.state.duration = '';
+    ctx.state.inference_hint = '';
+    ctx.modelValue.value = fromDate(new Date('2025-07-01T00:00:00Z'), getLocalTimeZone());
 
-    await submitAndFlushTimers(() => ctx.onSubmit(submitEvent(ctx.state)))
+    await submitAndFlushTimers(() => ctx.onSubmit(submitEvent(ctx.state)));
 
     expect(fetchSpy).toHaveBeenNthCalledWith(
       1,
       'http://localhost:8000/manual-tasks/',
       expect.objectContaining({ body: expect.objectContaining({ inference_hint: null }) }),
-    )
-  })
+    );
+  });
 
   it('onSubmit 有填 duration 時，送給後端的是數字', async () => {
-    const ctx = useTaskForm()
-    ctx.state.title       = '新任務'
-    ctx.state.description = '內容'
-    ctx.state.priority    = 'Medium'
-    ctx.state.duration    = '90'
-    ctx.modelValue.value  = fromDate(new Date('2025-07-01T00:00:00Z'), getLocalTimeZone())
+    const ctx = useTaskForm();
+    ctx.state.title = '新任務';
+    ctx.state.description = '內容';
+    ctx.state.priority = 'Medium';
+    ctx.state.duration = '90';
+    ctx.modelValue.value = fromDate(new Date('2025-07-01T00:00:00Z'), getLocalTimeZone());
 
-    await submitAndFlushTimers(() => ctx.onSubmit(submitEvent(ctx.state)))
+    await submitAndFlushTimers(() => ctx.onSubmit(submitEvent(ctx.state)));
 
     expect(fetchSpy).toHaveBeenNthCalledWith(
       1,
       'http://localhost:8000/manual-tasks/',
       expect.objectContaining({ body: expect.objectContaining({ duration: 90 }) }),
-    )
-  })
+    );
+  });
 
   it('後端回傳 inferred_fields 時，顯示 AI 補值提示而不是「儲存成功」', async () => {
-    const ctx = useTaskForm()
-    ctx.state.title       = '新任務'
-    ctx.state.description = '內容'
-    ctx.state.priority    = 'Medium'
-    ctx.state.duration    = ''
-    ctx.modelValue.value  = fromDate(new Date('2025-07-01T00:00:00Z'), getLocalTimeZone())
+    const ctx = useTaskForm();
+    ctx.state.title = '新任務';
+    ctx.state.description = '內容';
+    ctx.state.priority = 'Medium';
+    ctx.state.duration = '';
+    ctx.modelValue.value = fromDate(new Date('2025-07-01T00:00:00Z'), getLocalTimeZone());
 
     fetchSpy.mockResolvedValueOnce({
       id: 't1',
@@ -312,9 +312,9 @@ describe('useTaskForm', () => {
       duration: 180,
       inferred_fields: ['duration'],
       inference_reason: '報告類任務通常需要較長時間準備',
-    })
+    });
 
-    await submitAndFlushTimers(() => ctx.onSubmit(submitEvent(ctx.state)))
+    await submitAndFlushTimers(() => ctx.onSubmit(submitEvent(ctx.state)));
 
     expect(toastSpy.add).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -322,19 +322,17 @@ describe('useTaskForm', () => {
         description: '報告類任務通常需要較長時間準備',
         color: 'info',
       }),
-    )
-    expect(toastSpy.add).not.toHaveBeenCalledWith(
-      expect.objectContaining({ title: '儲存成功' }),
-    )
-  })
+    );
+    expect(toastSpy.add).not.toHaveBeenCalledWith(expect.objectContaining({ title: '儲存成功' }));
+  });
 
   it('後端沒有推斷任何欄位時，維持顯示「儲存成功」', async () => {
-    const ctx = useTaskForm()
-    ctx.state.title       = '新任務'
-    ctx.state.description = '內容'
-    ctx.state.priority    = 'Medium'
-    ctx.state.duration    = '60'
-    ctx.modelValue.value  = fromDate(new Date('2025-07-01T00:00:00Z'), getLocalTimeZone())
+    const ctx = useTaskForm();
+    ctx.state.title = '新任務';
+    ctx.state.description = '內容';
+    ctx.state.priority = 'Medium';
+    ctx.state.duration = '60';
+    ctx.modelValue.value = fromDate(new Date('2025-07-01T00:00:00Z'), getLocalTimeZone());
 
     fetchSpy.mockResolvedValueOnce({
       id: 't1',
@@ -342,736 +340,911 @@ describe('useTaskForm', () => {
       duration: 60,
       inferred_fields: [],
       inference_reason: null,
-    })
+    });
 
-    await submitAndFlushTimers(() => ctx.onSubmit(submitEvent(ctx.state)))
+    await submitAndFlushTimers(() => ctx.onSubmit(submitEvent(ctx.state)));
 
     expect(toastSpy.add).toHaveBeenCalledWith(
       expect.objectContaining({ title: '儲存成功', color: 'success' }),
-    )
-  })
+    );
+  });
 
   // ---------- 編輯任務 ----------
   it('onEdit 會 PUT 任務並刷新列表', async () => {
-    const ctx = useTaskForm()
-    const t = fakeTask('t2')
-    ctx.startEditTask(t)
-    ctx.state.title = '更新後標題'
+    const ctx = useTaskForm();
+    const t = fakeTask('t2');
+    ctx.startEditTask(t);
+    ctx.state.title = '更新後標題';
 
-    await submitAndFlushTimers(() => ctx.onEdit(submitEvent(ctx.state)))
+    await submitAndFlushTimers(() => ctx.onEdit(submitEvent(ctx.state)));
 
     expect(fetchSpy).toHaveBeenNthCalledWith(
       1,
       `http://localhost:8000/manual-tasks/${t.id}`,
       expect.objectContaining({ method: 'PUT' }),
-    )
+    );
     expect(fetchSpy).toHaveBeenNthCalledWith(
       2,
       'http://localhost:8000/manual-tasks/me',
       expect.objectContaining({ method: 'GET' }),
-    )
+    );
     expect(toastSpy.add).toHaveBeenCalledWith(
       expect.objectContaining({ title: '儲存成功', color: 'success' }),
-    )
-  })
+    );
+  });
 
   it('AC7：收到帶 Z 的截止日、不改截止日直接儲存，PUT 送出的是同一個時間點（台北時區不會早 8 小時）', async () => {
-    const ctx = useTaskForm()
-    ctx.startEditTask({ ...fakeTask('t3'), due_date: '2030-01-09T16:00:00Z' })
-    ctx.state.title = '只改標題'
+    const ctx = useTaskForm();
+    ctx.startEditTask({ ...fakeTask('t3'), due_date: '2030-01-09T16:00:00Z' });
+    ctx.state.title = '只改標題';
 
-    await submitAndFlushTimers(() => ctx.onEdit(submitEvent(ctx.state)))
+    await submitAndFlushTimers(() => ctx.onEdit(submitEvent(ctx.state)));
 
-    const [, options] = fetchSpy.mock.calls[0]
-    expect(options.method).toBe('PUT')
-    expect(options.body.due_date).toBe('2030-01-09T16:00:00.000Z')
-  })
+    const [, options] = fetchSpy.mock.calls[0];
+    expect(options.method).toBe('PUT');
+    expect(options.body.due_date).toBe('2030-01-09T16:00:00.000Z');
+  });
 
   // ---------- 刪除任務 ----------
   it('onDelete 會 DELETE 任務並刷新列表', async () => {
-    const ctx = useTaskForm()
-    const t = fakeTask('t3')
-    ctx.startEditTask(t)
+    const ctx = useTaskForm();
+    const t = fakeTask('t3');
+    ctx.startEditTask(t);
 
     // 讓 confirm 一定回 true
-    vi.stubGlobal('window', Object.assign({}, globalThis.window, {
-      confirm: () => true,
-    }))
+    vi.stubGlobal(
+      'window',
+      Object.assign({}, globalThis.window, {
+        confirm: () => true,
+      }),
+    );
 
-    vi.useFakeTimers()
-    await ctx.onDelete()
+    vi.useFakeTimers();
+    await ctx.onDelete();
 
     expect(fetchSpy).toHaveBeenNthCalledWith(
       1,
       `http://localhost:8000/manual-tasks/${t.id}`,
       expect.objectContaining({ method: 'DELETE' }),
-    )
-    await vi.runAllTimersAsync()
+    );
+    await vi.runAllTimersAsync();
     expect(fetchSpy).toHaveBeenNthCalledWith(
       2,
       'http://localhost:8000/manual-tasks/me',
       expect.objectContaining({ method: 'GET' }),
-    )
+    );
     expect(toastSpy.add).toHaveBeenCalledWith(
       expect.objectContaining({ title: '刪除成功', color: 'success' }),
-    )
-    vi.useRealTimers()
-  })
+    );
+    vi.useRealTimers();
+  });
   // ---------- 顯示、表單開關 ----------
   it('startEditTask(null) 切換成新增模式並清空表單，但一樣打開 Modal', () => {
-    const ctx = useTaskForm()
-    ctx.startEditTask(fakeTask())
-    ctx.state.title = '舊的標題'
+    const ctx = useTaskForm();
+    ctx.startEditTask(fakeTask());
+    ctx.state.title = '舊的標題';
 
-    ctx.startEditTask(null)
+    ctx.startEditTask(null);
 
-    expect(ctx.editing_task.value).toBe(null)
-    expect(ctx.isEditMode.value).toBe(false)
-    expect(ctx.state.title).toBe('')
-    expect(ctx.showEditModal.value).toBe(true)
-  })
+    expect(ctx.editing_task.value).toBe(null);
+    expect(ctx.isEditMode.value).toBe(false);
+    expect(ctx.state.title).toBe('');
+    expect(ctx.showEditModal.value).toBe(true);
+  });
 
   it('onCancel 清空表單、離開編輯模式並關閉 Modal', () => {
-    const ctx = useTaskForm()
-    ctx.startEditTask(fakeTask())
+    const ctx = useTaskForm();
+    ctx.startEditTask(fakeTask());
 
-    ctx.onCancel()
+    ctx.onCancel();
 
-    expect(ctx.showEditModal.value).toBe(false)
-    expect(ctx.editing_task.value).toBe(null)
-    expect(ctx.state.title).toBe('')
-  })
+    expect(ctx.showEditModal.value).toBe(false);
+    expect(ctx.editing_task.value).toBe(null);
+    expect(ctx.state.title).toBe('');
+  });
 
   // ---------- 載入任務失敗 ----------
   it('fetchTasks API 失敗時保留原本的清單，loading 一樣會結束', async () => {
-    const ctx = useTaskForm()
-    ctx.all_tasks.value = [fakeTask('keep')]
-    fetchSpy.mockRejectedValueOnce(new Error('boom'))
-    vi.spyOn(console, 'error').mockImplementationOnce(() => {})
+    const ctx = useTaskForm();
+    ctx.all_tasks.value = [fakeTask('keep')];
+    fetchSpy.mockRejectedValueOnce(new Error('boom'));
+    vi.spyOn(console, 'error').mockImplementationOnce(() => {});
 
-    await ctx.fetchTasks()
+    await ctx.fetchTasks();
 
-    expect(ctx.all_tasks.value.map((t) => t.id)).toEqual(['keep'])
-    expect(ctx.loading.value).toBe(false)
-  })
+    expect(ctx.all_tasks.value.map((t) => t.id)).toEqual(['keep']);
+    expect(ctx.loading.value).toBe(false);
+  });
 
   // ---------- 新增任務：邊界情況 ----------
   it('onSubmit：duration 不是數字時送 null，不能送 NaN 給後端', async () => {
-    const ctx = useTaskForm()
-    ctx.startEditTask(null)
-    ctx.state.title = '任務'
-    ctx.state.duration = 'abc'
-    fetchSpy.mockResolvedValueOnce({ id: 't1' })
+    const ctx = useTaskForm();
+    ctx.startEditTask(null);
+    ctx.state.title = '任務';
+    ctx.state.duration = 'abc';
+    fetchSpy.mockResolvedValueOnce({ id: 't1' });
 
-    await submitAndFlushTimers(() => ctx.onSubmit(submitEvent(ctx.state)))
+    await submitAndFlushTimers(() => ctx.onSubmit(submitEvent(ctx.state)));
 
-    expect(fetchSpy.mock.calls[0][1].body.duration).toBe(null)
-  })
+    expect(fetchSpy.mock.calls[0][1].body.duration).toBe(null);
+  });
 
   it('onSubmit 失敗時顯示錯誤、Modal 保持開著讓使用者重試，送出狀態要恢復', async () => {
-    const ctx = useTaskForm()
-    ctx.startEditTask(null)
-    ctx.state.title = '任務'
-    fetchSpy.mockRejectedValueOnce(new Error('boom'))
-    vi.spyOn(console, 'error').mockImplementationOnce(() => {})
+    const ctx = useTaskForm();
+    ctx.startEditTask(null);
+    ctx.state.title = '任務';
+    fetchSpy.mockRejectedValueOnce(new Error('boom'));
+    vi.spyOn(console, 'error').mockImplementationOnce(() => {});
 
-    await ctx.onSubmit(submitEvent(ctx.state))
+    await ctx.onSubmit(submitEvent(ctx.state));
 
-    expect(toastSpy.add).toHaveBeenCalledWith(expect.objectContaining({ title: '儲存失敗', color: 'error' }))
-    expect(ctx.showEditModal.value).toBe(true)
-    expect(ctx.state.title).toBe('任務') // 使用者填的內容不能被清掉
-    expect(ctx.submitting.value).toBe(false)
-  })
+    expect(toastSpy.add).toHaveBeenCalledWith(
+      expect.objectContaining({ title: '儲存失敗', color: 'error' }),
+    );
+    expect(ctx.showEditModal.value).toBe(true);
+    expect(ctx.state.title).toBe('任務'); // 使用者填的內容不能被清掉
+    expect(ctx.submitting.value).toBe(false);
+  });
 
   it('onSubmit 失敗後重試，兩次請求帶相同的 Idempotency-Key，後端才不會重複建立', async () => {
-    const ctx = useTaskForm()
-    ctx.startEditTask(null)
-    ctx.state.title = '任務'
-    fetchSpy.mockRejectedValueOnce(new Error('timeout'))
-    vi.spyOn(console, 'error').mockImplementationOnce(() => {})
+    const ctx = useTaskForm();
+    ctx.startEditTask(null);
+    ctx.state.title = '任務';
+    fetchSpy.mockRejectedValueOnce(new Error('timeout'));
+    vi.spyOn(console, 'error').mockImplementationOnce(() => {});
 
-    await ctx.onSubmit(submitEvent(ctx.state))
-    await submitAndFlushTimers(() => ctx.onSubmit(submitEvent(ctx.state)))
+    await ctx.onSubmit(submitEvent(ctx.state));
+    await submitAndFlushTimers(() => ctx.onSubmit(submitEvent(ctx.state)));
 
     const keys = fetchSpy.mock.calls
       .filter(([, options]) => options?.method === 'POST')
-      .map(([, options]) => options.headers['Idempotency-Key'])
-    expect(keys).toHaveLength(2)
-    expect(keys[0]).toBeTruthy()
-    expect(keys[1]).toBe(keys[0])
-  })
+      .map(([, options]) => options.headers['Idempotency-Key']);
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).toBeTruthy();
+    expect(keys[1]).toBe(keys[0]);
+  });
 
   it('建立成功後再新增下一個任務，會換一個新的 Idempotency-Key', async () => {
-    const ctx = useTaskForm()
-    ctx.startEditTask(null)
-    ctx.state.title = '第一個'
-    await submitAndFlushTimers(() => ctx.onSubmit(submitEvent(ctx.state)))
-    ctx.state.title = '第二個'
-    await submitAndFlushTimers(() => ctx.onSubmit(submitEvent(ctx.state)))
+    const ctx = useTaskForm();
+    ctx.startEditTask(null);
+    ctx.state.title = '第一個';
+    await submitAndFlushTimers(() => ctx.onSubmit(submitEvent(ctx.state)));
+    ctx.state.title = '第二個';
+    await submitAndFlushTimers(() => ctx.onSubmit(submitEvent(ctx.state)));
 
     const keys = fetchSpy.mock.calls
       .filter(([, options]) => options?.method === 'POST')
-      .map(([, options]) => options.headers['Idempotency-Key'])
-    expect(keys).toHaveLength(2)
-    expect(keys[1]).not.toBe(keys[0])
-  })
+      .map(([, options]) => options.headers['Idempotency-Key']);
+    expect(keys).toHaveLength(2);
+    expect(keys[1]).not.toBe(keys[0]);
+  });
 
   // ---------- 編輯任務：邊界情況 ----------
   it('送出期間重複呼叫 onEdit 會被擋下來，不會送出第二次請求', async () => {
-    const ctx = useTaskForm()
-    ctx.startEditTask(fakeTask('t2'))
+    const ctx = useTaskForm();
+    ctx.startEditTask(fakeTask('t2'));
 
     await submitAndFlushTimers(async () => {
-      const first = ctx.onEdit(submitEvent(ctx.state))
-      const second = ctx.onEdit(submitEvent(ctx.state))
-      await Promise.all([first, second])
-    })
+      const first = ctx.onEdit(submitEvent(ctx.state));
+      const second = ctx.onEdit(submitEvent(ctx.state));
+      await Promise.all([first, second]);
+    });
 
-    const putCalls = fetchSpy.mock.calls.filter(([, opts]) => opts?.method === 'PUT')
-    expect(putCalls).toHaveLength(1)
-  })
+    const putCalls = fetchSpy.mock.calls.filter(([, opts]) => opts?.method === 'PUT');
+    expect(putCalls).toHaveLength(1);
+  });
 
   it('onEdit 改成「無期限」時，送給後端的 due_date 是 null', async () => {
-    const ctx = useTaskForm()
-    ctx.startEditTask(fakeTask('t2'))
-    ctx.clearDueDate()
+    const ctx = useTaskForm();
+    ctx.startEditTask(fakeTask('t2'));
+    ctx.clearDueDate();
 
-    await submitAndFlushTimers(() => ctx.onEdit(submitEvent(ctx.state)))
+    await submitAndFlushTimers(() => ctx.onEdit(submitEvent(ctx.state)));
 
-    expect(fetchSpy.mock.calls[0][1].body.due_date).toBe(null)
-  })
+    expect(fetchSpy.mock.calls[0][1].body.due_date).toBe(null);
+  });
 
   it('onEdit 失敗時顯示錯誤，Modal 保持開著', async () => {
-    const ctx = useTaskForm()
-    ctx.startEditTask(fakeTask('t2'))
-    fetchSpy.mockRejectedValueOnce(new Error('boom'))
-    vi.spyOn(console, 'error').mockImplementationOnce(() => {})
+    const ctx = useTaskForm();
+    ctx.startEditTask(fakeTask('t2'));
+    fetchSpy.mockRejectedValueOnce(new Error('boom'));
+    vi.spyOn(console, 'error').mockImplementationOnce(() => {});
 
-    await ctx.onEdit(submitEvent(ctx.state))
+    await ctx.onEdit(submitEvent(ctx.state));
 
-    expect(toastSpy.add).toHaveBeenCalledWith(expect.objectContaining({ title: '儲存失敗', color: 'error' }))
-    expect(ctx.showEditModal.value).toBe(true)
-    expect(ctx.submitting.value).toBe(false)
-  })
+    expect(toastSpy.add).toHaveBeenCalledWith(
+      expect.objectContaining({ title: '儲存失敗', color: 'error' }),
+    );
+    expect(ctx.showEditModal.value).toBe(true);
+    expect(ctx.submitting.value).toBe(false);
+  });
 
   // ---------- 刪除任務：邊界情況 ----------
   it('onDelete 使用者在確認框按取消時不刪除', async () => {
-    const ctx = useTaskForm()
-    ctx.startEditTask(fakeTask('t3'))
-    vi.stubGlobal('window', Object.assign({}, globalThis.window, { confirm: () => false }))
+    const ctx = useTaskForm();
+    ctx.startEditTask(fakeTask('t3'));
+    vi.stubGlobal('window', Object.assign({}, globalThis.window, { confirm: () => false }));
 
-    await ctx.onDelete()
+    await ctx.onDelete();
 
-    expect(fetchSpy).not.toHaveBeenCalled()
-    expect(ctx.showEditModal.value).toBe(true)
-  })
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(ctx.showEditModal.value).toBe(true);
+  });
 
   it('onDelete 失敗時顯示錯誤，Modal 保持開著', async () => {
-    const ctx = useTaskForm()
-    ctx.startEditTask(fakeTask('t3'))
-    vi.stubGlobal('window', Object.assign({}, globalThis.window, { confirm: () => true }))
-    fetchSpy.mockRejectedValueOnce(new Error('boom'))
-    vi.spyOn(console, 'error').mockImplementationOnce(() => {})
+    const ctx = useTaskForm();
+    ctx.startEditTask(fakeTask('t3'));
+    vi.stubGlobal('window', Object.assign({}, globalThis.window, { confirm: () => true }));
+    fetchSpy.mockRejectedValueOnce(new Error('boom'));
+    vi.spyOn(console, 'error').mockImplementationOnce(() => {});
 
-    await ctx.onDelete()
+    await ctx.onDelete();
 
-    expect(toastSpy.add).toHaveBeenCalledWith(expect.objectContaining({ title: '刪除失敗', color: 'error' }))
-    expect(ctx.showEditModal.value).toBe(true)
-  })
+    expect(toastSpy.add).toHaveBeenCalledWith(
+      expect.objectContaining({ title: '刪除失敗', color: 'error' }),
+    );
+    expect(ctx.showEditModal.value).toBe(true);
+  });
 
   // ---------- 階段任務 ----------
 
   // FetchError 的形狀：狀態碼和後端的 detail
 
   function fillStagedForm(ctx: ReturnType<typeof useTaskForm>) {
-    ctx.resetForm()
-    ctx.state.title = '期末報告'
-    ctx.state.description = '資料結構'
-    ctx.addSubtaskRow()
-    ctx.addSubtaskRow()
-    ctx.state.subtasks[0]!.title = '蒐集資料'
-    ctx.state.subtasks[0]!.priority = 'High'
-    ctx.state.subtasks[0]!.duration = '30'
-    ctx.state.subtasks[0]!.due_date = '2030-01-05'
-    ctx.state.subtasks[1]!.title = '寫初稿'
+    ctx.resetForm();
+    ctx.state.title = '期末報告';
+    ctx.state.description = '資料結構';
+    ctx.addSubtaskRow();
+    ctx.addSubtaskRow();
+    ctx.state.subtasks[0]!.title = '蒐集資料';
+    ctx.state.subtasks[0]!.priority = 'High';
+    ctx.state.subtasks[0]!.duration = '30';
+    ctx.state.subtasks[0]!.due_date = '2030-01-05';
+    ctx.state.subtasks[1]!.title = '寫初稿';
   }
 
   const parentTask = (subtaskCount = 2): Task => ({
-    ...fakeTask('p1'), priority: null, duration: null, is_parent: true,
+    ...fakeTask('p1'),
+    priority: null,
+    duration: null,
+    is_parent: true,
     progress: { done: 0, total: subtaskCount },
-  })
+  });
   const subtaskOf = (parentId: string, stage: number): Task => ({
-    ...fakeTask(`${parentId}-s${stage}`), parent_id: parentId, stage, title: `階段${stage}`,
-  })
+    ...fakeTask(`${parentId}-s${stage}`),
+    parent_id: parentId,
+    stage,
+    title: `階段${stage}`,
+  });
 
   it('AC2：不加子任務時，送出的內容和現在一樣（帶 status，沒有 subtasks）', async () => {
-    const ctx = useTaskForm()
-    ctx.resetForm()
-    ctx.state.title = '一般任務'
-    ctx.state.priority = 'Low'
+    const ctx = useTaskForm();
+    ctx.resetForm();
+    ctx.state.title = '一般任務';
+    ctx.state.priority = 'Low';
 
-    await submitAndFlushTimers(() => ctx.onSubmit(submitEvent(ctx.state)))
+    await submitAndFlushTimers(() => ctx.onSubmit(submitEvent(ctx.state)));
 
-    const body = fetchSpy.mock.calls[0]![1].body
-    expect(body).toMatchObject({ title: '一般任務', status: 'To Do', priority: 'Low' })
-    expect(body).not.toHaveProperty('subtasks')
-  })
+    const body = fetchSpy.mock.calls[0]![1].body;
+    expect(body).toMatchObject({ title: '一般任務', status: 'To Do', priority: 'Low' });
+    expect(body).not.toHaveProperty('subtasks');
+  });
 
   it('AC1：加了子任務時，送出主任務的標題、描述、截止日和依順序排列的子任務；主任務不帶優先序、時長、提醒、狀態', async () => {
-    const ctx = useTaskForm()
-    fillStagedForm(ctx)
-    fetchSpy.mockResolvedValueOnce({ id: 'p1', is_parent: true, subtasks: [], priority_adjustments: [] })
+    const ctx = useTaskForm();
+    fillStagedForm(ctx);
+    fetchSpy.mockResolvedValueOnce({
+      id: 'p1',
+      is_parent: true,
+      subtasks: [],
+      priority_adjustments: [],
+    });
 
-    await submitAndFlushTimers(() => ctx.onSubmit(submitEvent(ctx.state)))
+    await submitAndFlushTimers(() => ctx.onSubmit(submitEvent(ctx.state)));
 
-    const body = fetchSpy.mock.calls[0]![1].body
-    expect(Object.keys(body).sort()).toEqual(['description', 'due_date', 'subtasks', 'title'])
+    const body = fetchSpy.mock.calls[0]![1].body;
+    expect(Object.keys(body).sort()).toEqual(['description', 'due_date', 'subtasks', 'title']);
     expect(body.subtasks).toEqual([
-      { title: '蒐集資料', priority: 'High', duration: 30, due_date: new Date(2030, 0, 5).toISOString() },
+      {
+        title: '蒐集資料',
+        priority: 'High',
+        duration: 30,
+        due_date: new Date(2030, 0, 5).toISOString(),
+      },
       { title: '寫初稿', priority: null, duration: null, due_date: null },
-    ])
-  })
+    ]);
+  });
 
   it('最多只能加 10 個子任務列', () => {
-    const ctx = useTaskForm()
-    ctx.resetForm()
-    for (let i = 0; i < 12; i++) ctx.addSubtaskRow()
+    const ctx = useTaskForm();
+    ctx.resetForm();
+    for (let i = 0; i < 12; i++) ctx.addSubtaskRow();
 
-    expect(ctx.state.subtasks).toHaveLength(10)
-  })
+    expect(ctx.state.subtasks).toHaveLength(10);
+  });
 
-  const stage = (id: string, title: string, priority: Task['priority']) => ({ ...fakeTask(id), title, priority })
-  const ADJUSTED_HEADER = '因後面階段比前面優先序高，已自動調整優先序：'
+  const stage = (id: string, title: string, priority: Task['priority']) => ({
+    ...fakeTask(id),
+    title,
+    priority,
+  });
+  const ADJUSTED_HEADER = '因後面階段比前面優先序高，已自動調整優先序：';
 
   it('issue-32 AC10：被調低、被調高的階段各寫一行，用階段標題與中文優先序，說明文字分行顯示', async () => {
-    const ctx = useTaskForm()
-    fillStagedForm(ctx)
+    const ctx = useTaskForm();
+    fillStagedForm(ctx);
     fetchSpy.mockResolvedValueOnce({
-      id: 'p1', is_parent: true,
-      subtasks: [stage('s1', '蒐集資料', 'High'), stage('s2', '寫初稿', 'Medium'), stage('s3', '排版', 'Medium')],
-      priority_adjustments: [
-        { subtask_id: 's1', from_priority: 'Low', to_priority: 'Medium', compared_subtask_id: 's2' },
-        { subtask_id: 's3', from_priority: 'High', to_priority: 'Medium', compared_subtask_id: 's2' },
+      id: 'p1',
+      is_parent: true,
+      subtasks: [
+        stage('s1', '蒐集資料', 'High'),
+        stage('s2', '寫初稿', 'Medium'),
+        stage('s3', '排版', 'Medium'),
       ],
-    })
+      priority_adjustments: [
+        {
+          subtask_id: 's1',
+          from_priority: 'Low',
+          to_priority: 'Medium',
+          compared_subtask_id: 's2',
+        },
+        {
+          subtask_id: 's3',
+          from_priority: 'High',
+          to_priority: 'Medium',
+          compared_subtask_id: 's2',
+        },
+      ],
+    });
 
-    await submitAndFlushTimers(() => ctx.onSubmit(submitEvent(ctx.state)))
+    await submitAndFlushTimers(() => ctx.onSubmit(submitEvent(ctx.state)));
 
-    const toast = toastSpy.add.mock.calls[0]![0]
-    expect(toast.title).toBe('已建立主任務和 3 個階段')
+    const toast = toastSpy.add.mock.calls[0]![0];
+    expect(toast.title).toBe('已建立主任務和 3 個階段');
     // 「比較的階段的值」用清單裡調整後的值，不讀比較的階段目前的值（s2 目前是中，調整後的值也是中）
     expect(toast.description.split('\n')).toEqual([
       ADJUSTED_HEADER,
       '「蒐集資料」：AI 判斷為「低」，但後面的階段「寫初稿」是「中」，已改成「中」',
       '「排版」：AI 判斷為「高」，但前一個階段「寫初稿」是「中」，已改成「中」',
-    ])
-    expect(toast.ui?.description).toContain('whitespace-pre-line')
-  })
+    ]);
+    expect(toast.ui?.description).toContain('whitespace-pre-line');
+  });
 
   it('issue-32 AC10：比較的階段的值用清單裡調整後的值，不用它目前的值', async () => {
-    const ctx = useTaskForm()
-    fillStagedForm(ctx)
+    const ctx = useTaskForm();
+    fillStagedForm(ctx);
     // 重送前在別的分頁把比較的階段改成高；提示仍說它當時是中
     fetchSpy.mockResolvedValueOnce({
-      id: 'p1', is_parent: true,
+      id: 'p1',
+      is_parent: true,
       subtasks: [stage('s1', '蒐集資料', 'High'), stage('s2', '寫初稿', 'Medium')],
-      priority_adjustments: [{ subtask_id: 's2', from_priority: 'High', to_priority: 'Medium', compared_subtask_id: 's1' }],
-    })
+      priority_adjustments: [
+        {
+          subtask_id: 's2',
+          from_priority: 'High',
+          to_priority: 'Medium',
+          compared_subtask_id: 's1',
+        },
+      ],
+    });
 
-    await submitAndFlushTimers(() => ctx.onSubmit(submitEvent(ctx.state)))
+    await submitAndFlushTimers(() => ctx.onSubmit(submitEvent(ctx.state)));
 
-    expect(toastSpy.add.mock.calls[0]![0].description).toContain('前一個階段「蒐集資料」是「中」，已改成「中」')
-  })
+    expect(toastSpy.add.mock.calls[0]![0].description).toContain(
+      '前一個階段「蒐集資料」是「中」，已改成「中」',
+    );
+  });
 
   it('issue-32 AC12：沒有階段被調整時，提示不出現調整說明', async () => {
-    const ctx = useTaskForm()
-    fillStagedForm(ctx)
+    const ctx = useTaskForm();
+    fillStagedForm(ctx);
     fetchSpy.mockResolvedValueOnce({
-      id: 'p1', is_parent: true, subtasks: [stage('s1', '蒐集資料', 'High'), stage('s2', '寫初稿', 'Low')],
+      id: 'p1',
+      is_parent: true,
+      subtasks: [stage('s1', '蒐集資料', 'High'), stage('s2', '寫初稿', 'Low')],
       priority_adjustments: [],
-    })
+    });
 
-    await submitAndFlushTimers(() => ctx.onSubmit(submitEvent(ctx.state)))
+    await submitAndFlushTimers(() => ctx.onSubmit(submitEvent(ctx.state)));
 
-    const toast = toastSpy.add.mock.calls[0]![0]
-    expect(toast.title).toBe('已建立主任務和 2 個階段')
-    expect(toast.description).toBeUndefined()
-  })
+    const toast = toastSpy.add.mock.calls[0]![0];
+    expect(toast.title).toBe('已建立主任務和 2 個階段');
+    expect(toast.description).toBeUndefined();
+  });
 
   it('issue-32 AC15：被調整或被比較的階段不在回應的 subtasks 裡時那一行不顯示；全部不顯示時沒有調整說明', async () => {
-    const ctx = useTaskForm()
-    fillStagedForm(ctx)
-    const subtasks = [stage('s1', '蒐集資料', 'High'), stage('s2', '寫初稿', 'High')]
+    const ctx = useTaskForm();
+    fillStagedForm(ctx);
+    const subtasks = [stage('s1', '蒐集資料', 'High'), stage('s2', '寫初稿', 'High')];
     fetchSpy.mockResolvedValueOnce({
-      id: 'p1', is_parent: true, subtasks,
+      id: 'p1',
+      is_parent: true,
+      subtasks,
       priority_adjustments: [
-        { subtask_id: 'gone', from_priority: 'High', to_priority: 'Medium', compared_subtask_id: 's1' },
-        { subtask_id: 's2', from_priority: 'Low', to_priority: 'High', compared_subtask_id: 'gone' },
+        {
+          subtask_id: 'gone',
+          from_priority: 'High',
+          to_priority: 'Medium',
+          compared_subtask_id: 's1',
+        },
+        {
+          subtask_id: 's2',
+          from_priority: 'Low',
+          to_priority: 'High',
+          compared_subtask_id: 'gone',
+        },
         { subtask_id: 's1', from_priority: 'Low', to_priority: 'High', compared_subtask_id: 's2' },
       ],
-    })
-    fetchSpy.mockResolvedValueOnce([])
+    });
+    fetchSpy.mockResolvedValueOnce([]);
     fetchSpy.mockResolvedValueOnce({
-      id: 'p1', is_parent: true, subtasks,
-      priority_adjustments: [{ subtask_id: 'gone', from_priority: 'High', to_priority: 'Medium', compared_subtask_id: 's1' }],
-    })
+      id: 'p1',
+      is_parent: true,
+      subtasks,
+      priority_adjustments: [
+        {
+          subtask_id: 'gone',
+          from_priority: 'High',
+          to_priority: 'Medium',
+          compared_subtask_id: 's1',
+        },
+      ],
+    });
 
-    await submitAndFlushTimers(() => ctx.onSubmit(submitEvent(ctx.state)))
-    fillStagedForm(ctx)
-    await submitAndFlushTimers(() => ctx.onSubmit(submitEvent(ctx.state)))
+    await submitAndFlushTimers(() => ctx.onSubmit(submitEvent(ctx.state)));
+    fillStagedForm(ctx);
+    await submitAndFlushTimers(() => ctx.onSubmit(submitEvent(ctx.state)));
 
     expect(toastSpy.add.mock.calls[0]![0].description.split('\n')).toEqual([
       ADJUSTED_HEADER,
       '「蒐集資料」：AI 判斷為「低」，但後面的階段「寫初稿」是「高」，已改成「高」',
-    ])
-    expect(toastSpy.add.mock.calls[1]![0].description).toBeUndefined()
-  })
+    ]);
+    expect(toastSpy.add.mock.calls[1]![0].description).toBeUndefined();
+  });
 
   it('issue-32 AC11：新增單一階段被調整時，提示照同樣的格式說明', async () => {
-    const ctx = useTaskForm()
-    ctx.all_tasks.value = [parentTask(), subtaskOf('p1', 1), subtaskOf('p1', 2)]
-    ctx.startEditTask(ctx.all_tasks.value[0]!)
-    ctx.startAddSubtask(2)
-    ctx.subtaskDraft.title = '插入的階段'
+    const ctx = useTaskForm();
+    ctx.all_tasks.value = [parentTask(), subtaskOf('p1', 1), subtaskOf('p1', 2)];
+    ctx.startEditTask(ctx.all_tasks.value[0]!);
+    ctx.startAddSubtask(2);
+    ctx.subtaskDraft.title = '插入的階段';
     fetchSpy.mockResolvedValueOnce({
-      id: 'p1', is_parent: true,
-      subtasks: [stage('a', '階段一', 'Medium'), stage('new', '插入的階段', 'Medium'), stage('b', '階段二', 'Low')],
-      priority_adjustments: [{ subtask_id: 'new', from_priority: 'High', to_priority: 'Medium', compared_subtask_id: 'a' }],
-    })
-    fetchSpy.mockResolvedValueOnce([parentTask(3)])
+      id: 'p1',
+      is_parent: true,
+      subtasks: [
+        stage('a', '階段一', 'Medium'),
+        stage('new', '插入的階段', 'Medium'),
+        stage('b', '階段二', 'Low'),
+      ],
+      priority_adjustments: [
+        {
+          subtask_id: 'new',
+          from_priority: 'High',
+          to_priority: 'Medium',
+          compared_subtask_id: 'a',
+        },
+      ],
+    });
+    fetchSpy.mockResolvedValueOnce([parentTask(3)]);
 
-    await ctx.onAddSubtask()
+    await ctx.onAddSubtask();
 
-    const toast = toastSpy.add.mock.calls[0]![0]
-    expect(toast.title).toBe('已新增階段')
+    const toast = toastSpy.add.mock.calls[0]![0];
+    expect(toast.title).toBe('已新增階段');
     expect(toast.description.split('\n')).toEqual([
       ADJUSTED_HEADER,
       '「插入的階段」：AI 判斷為「高」，但前一個階段「階段一」是「中」，已改成「中」',
-    ])
-    expect(toast.ui?.description).toContain('whitespace-pre-line')
-  })
+    ]);
+    expect(toast.ui?.description).toContain('whitespace-pre-line');
+  });
 
   it('AC4：一次建立失敗時保留整份表單（含子任務），並顯示後端說明的原因', async () => {
-    const ctx = useTaskForm()
-    fillStagedForm(ctx)
-    fetchSpy.mockRejectedValueOnce(apiError('INVALID_REQUEST', '階段 2 的截止日不能晚於主任務的截止日'))
-    vi.spyOn(console, 'error').mockImplementationOnce(() => {})
+    const ctx = useTaskForm();
+    fillStagedForm(ctx);
+    fetchSpy.mockRejectedValueOnce(
+      apiError('INVALID_REQUEST', '階段 2 的截止日不能晚於主任務的截止日'),
+    );
+    vi.spyOn(console, 'error').mockImplementationOnce(() => {});
 
-    await ctx.onSubmit(submitEvent(ctx.state))
+    await ctx.onSubmit(submitEvent(ctx.state));
 
-    expect(ctx.state.title).toBe('期末報告')
-    expect(ctx.state.subtasks.map((s) => s.title)).toEqual(['蒐集資料', '寫初稿'])
-    expect(toastSpy.add).toHaveBeenCalledWith(expect.objectContaining({
-      color: 'error', description: '階段 2 的截止日不能晚於主任務的截止日',
-    }))
-  })
+    expect(ctx.state.title).toBe('期末報告');
+    expect(ctx.state.subtasks.map((s) => s.title)).toEqual(['蒐集資料', '寫初稿']);
+    expect(toastSpy.add).toHaveBeenCalledWith(
+      expect.objectContaining({
+        color: 'error',
+        description: '階段 2 的截止日不能晚於主任務的截止日',
+      }),
+    );
+  });
 
   it('AC12：對一般任務新增第 1 個子任務時，表單預先填入原本的優先序和時長', () => {
-    const ctx = useTaskForm()
-    ctx.startEditTask({ ...fakeTask('plain'), priority: 'High', duration: 90 })
+    const ctx = useTaskForm();
+    ctx.startEditTask({ ...fakeTask('plain'), priority: 'High', duration: 90 });
 
-    ctx.startAddSubtask()
+    ctx.startAddSubtask();
 
-    expect(ctx.subtaskDraft.priority).toBe('High')
-    expect(ctx.subtaskDraft.duration).toBe(90)
-    expect(ctx.subtaskDraft.position).toBe(1)
-  })
+    expect(ctx.subtaskDraft.priority).toBe('High');
+    expect(ctx.subtaskDraft.duration).toBe(90);
+    expect(ctx.subtaskDraft.position).toBe(1);
+  });
 
   it('AC13：已完成或已寫入行事曆的一般任務不能拆成階段，並說明原因', () => {
-    const ctx = useTaskForm()
-    ctx.startEditTask({ ...fakeTask('done'), status: 'Done' })
-    expect(ctx.splitBlockedReason.value).toContain('已完成')
+    const ctx = useTaskForm();
+    ctx.startEditTask({ ...fakeTask('done'), status: 'Done' });
+    expect(ctx.splitBlockedReason.value).toContain('已完成');
 
-    ctx.startEditTask({ ...fakeTask('scheduled'), calendar_event_id: 'ev-1' })
-    expect(ctx.splitBlockedReason.value).toContain('行事曆')
-  })
+    ctx.startEditTask({ ...fakeTask('scheduled'), calendar_event_id: 'ev-1' });
+    expect(ctx.splitBlockedReason.value).toContain('行事曆');
+  });
 
   it('AC10：在主任務指定的位置插入子任務，送到 POST /manual-tasks/{id}/subtasks', async () => {
-    const ctx = useTaskForm()
-    ctx.all_tasks.value = [parentTask(), subtaskOf('p1', 1), subtaskOf('p1', 2)]
-    ctx.startEditTask(ctx.all_tasks.value[0]!)
-    ctx.startAddSubtask(2)
-    ctx.subtaskDraft.title = '插入的階段'
-    ctx.subtaskDraft.priority = 'Medium'
-    fetchSpy.mockResolvedValueOnce({ id: 'p1', is_parent: true, subtasks: [], priority_adjustments: [] })
-    fetchSpy.mockResolvedValueOnce([parentTask(3)])
+    const ctx = useTaskForm();
+    ctx.all_tasks.value = [parentTask(), subtaskOf('p1', 1), subtaskOf('p1', 2)];
+    ctx.startEditTask(ctx.all_tasks.value[0]!);
+    ctx.startAddSubtask(2);
+    ctx.subtaskDraft.title = '插入的階段';
+    ctx.subtaskDraft.priority = 'Medium';
+    fetchSpy.mockResolvedValueOnce({
+      id: 'p1',
+      is_parent: true,
+      subtasks: [],
+      priority_adjustments: [],
+    });
+    fetchSpy.mockResolvedValueOnce([parentTask(3)]);
 
-    await ctx.onAddSubtask()
+    await ctx.onAddSubtask();
 
-    expect(fetchSpy).toHaveBeenNthCalledWith(1, 'http://localhost:8000/manual-tasks/p1/subtasks', expect.objectContaining({
-      method: 'POST',
-      body: { title: '插入的階段', priority: 'Medium', duration: null, due_date: null, position: 2 },
-    }))
-  })
+    expect(fetchSpy).toHaveBeenNthCalledWith(
+      1,
+      'http://localhost:8000/manual-tasks/p1/subtasks',
+      expect.objectContaining({
+        method: 'POST',
+        body: {
+          title: '插入的階段',
+          priority: 'Medium',
+          duration: null,
+          due_date: null,
+          position: 2,
+        },
+      }),
+    );
+  });
 
   it('AC19：編輯主任務只送出標題、描述、截止日', async () => {
-    const ctx = useTaskForm()
-    ctx.startEditTask(parentTask())
-    ctx.state.title = '新標題'
+    const ctx = useTaskForm();
+    ctx.startEditTask(parentTask());
+    ctx.state.title = '新標題';
 
-    await submitAndFlushTimers(() => ctx.onEdit(submitEvent(ctx.state)))
+    await submitAndFlushTimers(() => ctx.onEdit(submitEvent(ctx.state)));
 
-    const body = fetchSpy.mock.calls[0]![1].body
-    expect(Object.keys(body).sort()).toEqual(['description', 'due_date', 'title'])
-  })
+    const body = fetchSpy.mock.calls[0]![1].body;
+    expect(Object.keys(body).sort()).toEqual(['description', 'due_date', 'title']);
+  });
 
   // ---------- 從今日卡片編輯已排程的任務 ----------
-  const scheduledTask = (id = 'sched1') => ({ ...fakeTask(id), calendar_event_id: 'ev-1' })
-  const reauthToastSpy = () => toastSpy.add.mock.calls.map((c) => c[0] as { title: string; actions?: unknown[] })
+  const scheduledTask = (id = 'sched1') => ({ ...fakeTask(id), calendar_event_id: 'ev-1' });
+  const reauthToastSpy = () =>
+    toastSpy.add.mock.calls.map((c) => c[0] as { title: string; actions?: unknown[] });
 
   it('AC28：從今日卡片儲存已排程的任務，PUT 的網址是原始 id，成功後以組合 id 呼叫重新排程，只跳「儲存成功」', async () => {
-    const ctx = useTaskForm()
-    rescheduleTasksSpy.mockReset().mockResolvedValue({ kind: 'success', failed: [] })
-    ctx.startEditTask(scheduledTask(), { fromToday: true })
+    const ctx = useTaskForm();
+    rescheduleTasksSpy.mockReset().mockResolvedValue({ kind: 'success', failed: [] });
+    ctx.startEditTask(scheduledTask(), { fromToday: true });
 
-    await submitAndFlushTimers(() => ctx.onEdit(submitEvent(ctx.state)))
+    await submitAndFlushTimers(() => ctx.onEdit(submitEvent(ctx.state)));
 
-    expect(fetchSpy.mock.calls[0]![0]).toBe('http://localhost:8000/manual-tasks/sched1')
-    expect(rescheduleTasksSpy).toHaveBeenCalledWith(['manual:sched1'])
-    expect(reauthToastSpy().map((t) => t.title)).toEqual(['儲存成功'])
-    expect(ctx.willReschedule.value).toBe(false)
-  })
+    expect(fetchSpy.mock.calls[0]![0]).toBe('http://localhost:8000/manual-tasks/sched1');
+    expect(rescheduleTasksSpy).toHaveBeenCalledWith(['manual:sched1']);
+    expect(reauthToastSpy().map((t) => t.title)).toEqual(['儲存成功']);
+    expect(ctx.willReschedule.value).toBe(false);
+  });
 
   it('AC27：willReschedule 只在從今日卡片打開、而且任務有 calendar_event_id 時是 true；關閉表單後清掉', () => {
-    const ctx = useTaskForm()
+    const ctx = useTaskForm();
 
-    ctx.startEditTask(scheduledTask(), { fromToday: true })
-    expect(ctx.willReschedule.value).toBe(true)
-    ctx.startEditTask(fakeTask('plain'), { fromToday: true })
-    expect(ctx.willReschedule.value).toBe(false)
-    ctx.startEditTask(scheduledTask())
-    expect(ctx.willReschedule.value).toBe(false)
-    ctx.startEditTask(scheduledTask(), { fromToday: true })
-    ctx.onCancel()
-    ctx.startEditTask(scheduledTask())
-    expect(ctx.willReschedule.value).toBe(false)
-  })
+    ctx.startEditTask(scheduledTask(), { fromToday: true });
+    expect(ctx.willReschedule.value).toBe(true);
+    ctx.startEditTask(fakeTask('plain'), { fromToday: true });
+    expect(ctx.willReschedule.value).toBe(false);
+    ctx.startEditTask(scheduledTask());
+    expect(ctx.willReschedule.value).toBe(false);
+    ctx.startEditTask(scheduledTask(), { fromToday: true });
+    ctx.onCancel();
+    ctx.startEditTask(scheduledTask());
+    expect(ctx.willReschedule.value).toBe(false);
+  });
 
   it('AC30：儲存成功、重新排程因授權失效失敗 → 只有一個通知，寫「已儲存，但需要重新連接…」並附重新連接按鈕', async () => {
-    const ctx = useTaskForm()
-    rescheduleTasksSpy.mockReset().mockResolvedValue({ kind: 'reauth', failed: [] })
-    ctx.startEditTask(scheduledTask(), { fromToday: true })
+    const ctx = useTaskForm();
+    rescheduleTasksSpy.mockReset().mockResolvedValue({ kind: 'reauth', failed: [] });
+    ctx.startEditTask(scheduledTask(), { fromToday: true });
 
-    await submitAndFlushTimers(() => ctx.onEdit(submitEvent(ctx.state)))
+    await submitAndFlushTimers(() => ctx.onEdit(submitEvent(ctx.state)));
 
-    const toasts = reauthToastSpy()
-    expect(toasts).toHaveLength(1)
-    expect(toasts[0]!.title).toBe('已儲存，但需要重新連接 Google Calendar 才能重新排程')
-    expect(toasts[0]!.actions).toHaveLength(1)
-  })
+    const toasts = reauthToastSpy();
+    expect(toasts).toHaveLength(1);
+    expect(toasts[0]!.title).toBe('已儲存，但需要重新連接 Google Calendar 才能重新排程');
+    expect(toasts[0]!.actions).toHaveLength(1);
+  });
 
   it('AC31：儲存（PUT）失敗 → 不呼叫重新排程', async () => {
-    const ctx = useTaskForm()
-    rescheduleTasksSpy.mockReset()
-    vi.spyOn(console, 'error').mockImplementation(() => {})
-    fetchSpy.mockRejectedValueOnce(new Error('boom'))
-    ctx.startEditTask(scheduledTask(), { fromToday: true })
+    const ctx = useTaskForm();
+    rescheduleTasksSpy.mockReset();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    fetchSpy.mockRejectedValueOnce(new Error('boom'));
+    ctx.startEditTask(scheduledTask(), { fromToday: true });
 
-    await submitAndFlushTimers(() => ctx.onEdit(submitEvent(ctx.state)))
+    await submitAndFlushTimers(() => ctx.onEdit(submitEvent(ctx.state)));
 
-    expect(rescheduleTasksSpy).not.toHaveBeenCalled()
-    vi.mocked(console.error).mockRestore()
-  })
+    expect(rescheduleTasksSpy).not.toHaveBeenCalled();
+    vi.mocked(console.error).mockRestore();
+  });
 
   it.each([
-    ['API 回錯誤', { kind: 'error', message: 'Google 暫時無法處理請求', failed: [] }, 'Google 暫時無法處理請求'],
-    ['這個任務在失敗清單', { kind: 'success', failed: [{ task_id: 'manual:sched1', reason: '編號已變更', error_code: null }] }, '編號已變更'],
-  ])('AC32：儲存成功、重新排程失敗（%s）→ 只有一個通知，寫「已儲存，但重新排程失敗」與原因', async (_name, outcome, reason) => {
-    const ctx = useTaskForm()
-    rescheduleTasksSpy.mockReset().mockResolvedValue(outcome)
-    ctx.startEditTask(scheduledTask(), { fromToday: true })
+    [
+      'API 回錯誤',
+      { kind: 'error', message: 'Google 暫時無法處理請求', failed: [] },
+      'Google 暫時無法處理請求',
+    ],
+    [
+      '這個任務在失敗清單',
+      {
+        kind: 'success',
+        failed: [{ task_id: 'manual:sched1', reason: '編號已變更', error_code: null }],
+      },
+      '編號已變更',
+    ],
+  ])(
+    'AC32：儲存成功、重新排程失敗（%s）→ 只有一個通知，寫「已儲存，但重新排程失敗」與原因',
+    async (_name, outcome, reason) => {
+      const ctx = useTaskForm();
+      rescheduleTasksSpy.mockReset().mockResolvedValue(outcome);
+      ctx.startEditTask(scheduledTask(), { fromToday: true });
 
-    await submitAndFlushTimers(() => ctx.onEdit(submitEvent(ctx.state)))
+      await submitAndFlushTimers(() => ctx.onEdit(submitEvent(ctx.state)));
 
-    const toasts = toastSpy.add.mock.calls.map((c) => c[0] as { title: string; description?: string })
-    expect(toasts).toHaveLength(1)
-    expect(toasts[0]!.title).toBe('已儲存，但重新排程失敗')
-    expect(toasts[0]!.description).toBe(reason)
-  })
+      const toasts = toastSpy.add.mock.calls.map(
+        (c) => c[0] as { title: string; description?: string },
+      );
+      expect(toasts).toHaveLength(1);
+      expect(toasts[0]!.title).toBe('已儲存，但重新排程失敗');
+      expect(toasts[0]!.description).toBe(reason);
+    },
+  );
 
   it('AC33：從任務頁或首頁任務列表（沒有今日卡片標記）儲存已排程的任務，不重新排程', async () => {
-    const ctx = useTaskForm()
-    rescheduleTasksSpy.mockReset()
-    ctx.startEditTask(scheduledTask())
+    const ctx = useTaskForm();
+    rescheduleTasksSpy.mockReset();
+    ctx.startEditTask(scheduledTask());
 
-    await submitAndFlushTimers(() => ctx.onEdit(submitEvent(ctx.state)))
+    await submitAndFlushTimers(() => ctx.onEdit(submitEvent(ctx.state)));
 
-    expect(rescheduleTasksSpy).not.toHaveBeenCalled()
-    expect(reauthToastSpy().map((t) => t.title)).toEqual(['儲存成功'])
-  })
+    expect(rescheduleTasksSpy).not.toHaveBeenCalled();
+    expect(reauthToastSpy().map((t) => t.title)).toEqual(['儲存成功']);
+  });
 
   it('AC34：從列表刪除任務時先確認；取消不送出 DELETE，確認後送出', async () => {
-    const ctx = useTaskForm()
-    const confirmSpy = confirmWith(false)
-    const task = fakeTask('del1')
+    const ctx = useTaskForm();
+    const confirmSpy = confirmWith(false);
+    const task = fakeTask('del1');
 
-    await ctx.onDeleteTask(task)
-    expect(confirmSpy).toHaveBeenCalledWith('你確定要刪除這個任務嗎？')
-    expect(fetchSpy).not.toHaveBeenCalled()
+    await ctx.onDeleteTask(task);
+    expect(confirmSpy).toHaveBeenCalledWith('你確定要刪除這個任務嗎？');
+    expect(fetchSpy).not.toHaveBeenCalled();
 
-    confirmWith(true)
-    await ctx.onDeleteTask(task)
-    expect(fetchSpy.mock.calls[0]![0]).toBe('http://localhost:8000/manual-tasks/del1')
-    expect(fetchSpy.mock.calls[0]![1]).toMatchObject({ method: 'DELETE' })
-  })
+    confirmWith(true);
+    await ctx.onDeleteTask(task);
+    expect(fetchSpy.mock.calls[0]![0]).toBe('http://localhost:8000/manual-tasks/del1');
+    expect(fetchSpy.mock.calls[0]![1]).toMatchObject({ method: 'DELETE' });
+  });
 
   // ---------- 刪除任務（#30）----------
   const confirmWith = (answer: boolean) => {
-    const confirmSpy = vi.fn((_message: string) => answer)
-    vi.stubGlobal('window', Object.assign({}, globalThis.window, { confirm: confirmSpy }))
-    return confirmSpy
-  }
-  const reauthError = () => apiError('REAUTH_REQUIRED', 'Google 授權已失效，請重新連接 Google Calendar')
-  const subtaskOnlyOf = (parentId: string) => [{ ...parentTask(1), id: parentId, title: '期末報告' }, subtaskOf(parentId, 1)]
-  const twoSubtasksOf = (parentId: string) => [{ ...parentTask(2), id: parentId, title: '期末報告' }, subtaskOf(parentId, 1), subtaskOf(parentId, 2)]
-  const lastStageMessage = '你確定要刪除「階段1」這個階段嗎？\n這是最後一個階段，刪除後「期末報告」整個任務都會刪除。'
+    const confirmSpy = vi.fn((_message: string) => answer);
+    vi.stubGlobal('window', Object.assign({}, globalThis.window, { confirm: confirmSpy }));
+    return confirmSpy;
+  };
+  const reauthError = () =>
+    apiError('REAUTH_REQUIRED', 'Google 授權已失效，請重新連接 Google Calendar');
+  const subtaskOnlyOf = (parentId: string) => [
+    { ...parentTask(1), id: parentId, title: '期末報告' },
+    subtaskOf(parentId, 1),
+  ];
+  const twoSubtasksOf = (parentId: string) => [
+    { ...parentTask(2), id: parentId, title: '期末報告' },
+    subtaskOf(parentId, 1),
+    subtaskOf(parentId, 2),
+  ];
+  const lastStageMessage =
+    '你確定要刪除「階段1」這個階段嗎？\n這是最後一個階段，刪除後「期末報告」整個任務都會刪除。';
 
   it('#30 AC19：刪除主任務的確認文字依階段順序列出子任務名稱', async () => {
-    const ctx = useTaskForm()
-    const confirmSpy = confirmWith(false)
+    const ctx = useTaskForm();
+    const confirmSpy = confirmWith(false);
     // 故意打亂順序，確認文字要照階段排
-    ctx.all_tasks.value = [parentTask(3), subtaskOf('p1', 3), subtaskOf('p1', 1), subtaskOf('p1', 2)]
-    ctx.startEditTask(ctx.all_tasks.value[0]!)
+    ctx.all_tasks.value = [
+      parentTask(3),
+      subtaskOf('p1', 3),
+      subtaskOf('p1', 1),
+      subtaskOf('p1', 2),
+    ];
+    ctx.startEditTask(ctx.all_tasks.value[0]!);
 
-    await ctx.onDelete()
+    await ctx.onDelete();
 
     expect(confirmSpy.mock.calls[0]![0]).toBe(
       '這個主任務和底下 3 個子任務會一起刪除：\n1. 階段1\n2. 階段2\n3. 階段3\n確定嗎？',
-    )
-  })
+    );
+  });
 
   it('#30 AC20：從主任務的階段列表刪唯一的子任務，確認文字說明整個任務都會刪除，成功後關閉編輯視窗', async () => {
-    const ctx = useTaskForm()
-    const confirmSpy = confirmWith(true)
-    ctx.all_tasks.value = subtaskOnlyOf('p1')
-    ctx.startEditTask(ctx.all_tasks.value[0]!)
-    fetchSpy.mockResolvedValueOnce({ deleted: true })
+    const ctx = useTaskForm();
+    const confirmSpy = confirmWith(true);
+    ctx.all_tasks.value = subtaskOnlyOf('p1');
+    ctx.startEditTask(ctx.all_tasks.value[0]!);
+    fetchSpy.mockResolvedValueOnce({ deleted: true });
 
-    await ctx.onDeleteSubtask(ctx.all_tasks.value[1]!)
+    await ctx.onDeleteSubtask(ctx.all_tasks.value[1]!);
 
-    expect(confirmSpy.mock.calls[0]![0]).toBe(lastStageMessage)
-    expect(fetchSpy).toHaveBeenCalledWith('http://localhost:8000/manual-tasks/p1-s1', expect.objectContaining({ method: 'DELETE' }))
-    expect(ctx.showEditModal.value).toBe(false)
-  })
+    expect(confirmSpy.mock.calls[0]![0]).toBe(lastStageMessage);
+    expect(fetchSpy).toHaveBeenCalledWith(
+      'http://localhost:8000/manual-tasks/p1-s1',
+      expect.objectContaining({ method: 'DELETE' }),
+    );
+    expect(ctx.showEditModal.value).toBe(false);
+  });
 
   it('#30 AC20：從子任務自己的編輯視窗刪唯一的子任務，確認文字和從階段列表刪一樣，成功後關閉編輯視窗', async () => {
-    const ctx = useTaskForm()
-    const confirmSpy = confirmWith(true)
-    ctx.all_tasks.value = subtaskOnlyOf('p1')
-    ctx.startEditTask(ctx.all_tasks.value[1]!)
-    fetchSpy.mockResolvedValueOnce({ deleted: true })
+    const ctx = useTaskForm();
+    const confirmSpy = confirmWith(true);
+    ctx.all_tasks.value = subtaskOnlyOf('p1');
+    ctx.startEditTask(ctx.all_tasks.value[1]!);
+    fetchSpy.mockResolvedValueOnce({ deleted: true });
 
-    await ctx.onDelete()
+    await ctx.onDelete();
 
-    expect(confirmSpy.mock.calls[0]![0]).toBe(lastStageMessage)
-    expect(ctx.showEditModal.value).toBe(false)
-  })
+    expect(confirmSpy.mock.calls[0]![0]).toBe(lastStageMessage);
+    expect(ctx.showEditModal.value).toBe(false);
+  });
 
   it('#30 AC26：畫面上顯示兩個階段，從階段列表刪除成功後重新載入，主任務已經不在清單裡 → 關閉編輯視窗', async () => {
-    const ctx = useTaskForm()
-    confirmWith(true)
-    ctx.all_tasks.value = twoSubtasksOf('p1')
-    ctx.startEditTask(ctx.all_tasks.value[0]!)
-    fetchSpy.mockResolvedValueOnce({ deleted: true }).mockResolvedValueOnce([fakeTask('other')])
+    const ctx = useTaskForm();
+    confirmWith(true);
+    ctx.all_tasks.value = twoSubtasksOf('p1');
+    ctx.startEditTask(ctx.all_tasks.value[0]!);
+    fetchSpy.mockResolvedValueOnce({ deleted: true }).mockResolvedValueOnce([fakeTask('other')]);
 
-    await ctx.onDeleteSubtask(ctx.all_tasks.value[1]!)
+    await ctx.onDeleteSubtask(ctx.all_tasks.value[1]!);
 
-    expect(ctx.all_tasks.value.map((t) => t.id)).toEqual(['other'])
-    expect(ctx.showEditModal.value).toBe(false)
-  })
+    expect(ctx.all_tasks.value.map((t) => t.id)).toEqual(['other']);
+    expect(ctx.showEditModal.value).toBe(false);
+  });
 
   it('#30 AC26：從階段列表刪除成功後重新載入，主任務還在清單裡 → 編輯視窗保持開著', async () => {
-    const ctx = useTaskForm()
-    confirmWith(true)
-    ctx.all_tasks.value = twoSubtasksOf('p1')
-    ctx.startEditTask(ctx.all_tasks.value[0]!)
-    fetchSpy.mockResolvedValueOnce({ deleted: true }).mockResolvedValueOnce(subtaskOnlyOf('p1'))
+    const ctx = useTaskForm();
+    confirmWith(true);
+    ctx.all_tasks.value = twoSubtasksOf('p1');
+    ctx.startEditTask(ctx.all_tasks.value[0]!);
+    fetchSpy.mockResolvedValueOnce({ deleted: true }).mockResolvedValueOnce(subtaskOnlyOf('p1'));
 
-    await ctx.onDeleteSubtask(ctx.all_tasks.value[1]!)
+    await ctx.onDeleteSubtask(ctx.all_tasks.value[1]!);
 
-    expect(ctx.showEditModal.value).toBe(true)
-  })
+    expect(ctx.showEditModal.value).toBe(true);
+  });
 
   it('#30 AC21：刪除一般任務的確認文字維持原樣', async () => {
-    const ctx = useTaskForm()
-    const confirmSpy = confirmWith(false)
-    ctx.all_tasks.value = [fakeTask('plain')]
-    ctx.startEditTask(ctx.all_tasks.value[0]!)
+    const ctx = useTaskForm();
+    const confirmSpy = confirmWith(false);
+    ctx.all_tasks.value = [fakeTask('plain')];
+    ctx.startEditTask(ctx.all_tasks.value[0]!);
 
-    await ctx.onDelete()
+    await ctx.onDelete();
 
-    expect(confirmSpy.mock.calls[0]![0]).toBe('你確定要刪除這個任務嗎？')
-  })
+    expect(confirmSpy.mock.calls[0]![0]).toBe('你確定要刪除這個任務嗎？');
+  });
 
   it('#30 AC22：主任務有兩個以上子任務時，從階段列表或子任務自己的編輯視窗刪除，確認文字都是「你確定要刪除「名稱」這個階段嗎？」', async () => {
-    const ctx = useTaskForm()
-    const confirmSpy = confirmWith(false)
-    ctx.all_tasks.value = twoSubtasksOf('p1')
+    const ctx = useTaskForm();
+    const confirmSpy = confirmWith(false);
+    ctx.all_tasks.value = twoSubtasksOf('p1');
 
-    ctx.startEditTask(ctx.all_tasks.value[0]!)
-    await ctx.onDeleteSubtask(ctx.all_tasks.value[1]!)
-    ctx.startEditTask(ctx.all_tasks.value[1]!)
-    await ctx.onDelete()
+    ctx.startEditTask(ctx.all_tasks.value[0]!);
+    await ctx.onDeleteSubtask(ctx.all_tasks.value[1]!);
+    ctx.startEditTask(ctx.all_tasks.value[1]!);
+    await ctx.onDelete();
 
-    expect(confirmSpy.mock.calls.map((c) => c[0])).toEqual(['你確定要刪除「階段1」這個階段嗎？', '你確定要刪除「階段1」這個階段嗎？'])
-  })
+    expect(confirmSpy.mock.calls.map((c) => c[0])).toEqual([
+      '你確定要刪除「階段1」這個階段嗎？',
+      '你確定要刪除「階段1」這個階段嗎？',
+    ]);
+  });
 
-  it.each(['plain', 'parent'])('#30 AC12：刪除%s任務收到 REAUTH_REQUIRED → 沿用重新連接 Google Calendar 的提示', async (kind) => {
-    const ctx = useTaskForm()
-    confirmWith(true)
-    ctx.all_tasks.value = kind === 'plain' ? [fakeTask('plain')] : twoSubtasksOf('p1')
-    ctx.startEditTask(ctx.all_tasks.value[0]!)
-    fetchSpy.mockRejectedValueOnce(reauthError())
-    vi.spyOn(console, 'error').mockImplementationOnce(() => {})
+  it.each(['plain', 'parent'])(
+    '#30 AC12：刪除%s任務收到 REAUTH_REQUIRED → 沿用重新連接 Google Calendar 的提示',
+    async (kind) => {
+      const ctx = useTaskForm();
+      confirmWith(true);
+      ctx.all_tasks.value = kind === 'plain' ? [fakeTask('plain')] : twoSubtasksOf('p1');
+      ctx.startEditTask(ctx.all_tasks.value[0]!);
+      fetchSpy.mockRejectedValueOnce(reauthError());
+      vi.spyOn(console, 'error').mockImplementationOnce(() => {});
 
-    await ctx.onDelete()
+      await ctx.onDelete();
 
-    expect(toastSpy.add).toHaveBeenCalledWith(expect.objectContaining({
-      title: 'Google Calendar 授權已失效',
-      actions: [expect.objectContaining({ label: '重新連接 Google Calendar' })],
-    }))
-    expect(ctx.showEditModal.value).toBe(true)
-  })
+      expect(toastSpy.add).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: 'Google Calendar 授權已失效',
+          actions: [expect.objectContaining({ label: '重新連接 Google Calendar' })],
+        }),
+      );
+      expect(ctx.showEditModal.value).toBe(true);
+    },
+  );
 
   it('#30 AC13：刪除子任務時 Google 暫時失敗，顯示後端說明的原因（請重試）', async () => {
-    const ctx = useTaskForm()
-    confirmWith(true)
-    ctx.all_tasks.value = twoSubtasksOf('p1')
-    fetchSpy.mockRejectedValueOnce(apiError('UPSTREAM_ERROR', '刪除 Google Calendar 事件失敗，請稍後重試'))
-    vi.spyOn(console, 'error').mockImplementationOnce(() => {})
+    const ctx = useTaskForm();
+    confirmWith(true);
+    ctx.all_tasks.value = twoSubtasksOf('p1');
+    fetchSpy.mockRejectedValueOnce(
+      apiError('UPSTREAM_ERROR', '刪除 Google Calendar 事件失敗，請稍後重試'),
+    );
+    vi.spyOn(console, 'error').mockImplementationOnce(() => {});
 
-    await ctx.onDeleteSubtask(ctx.all_tasks.value[1]!)
+    await ctx.onDeleteSubtask(ctx.all_tasks.value[1]!);
 
-    expect(fetchSpy).toHaveBeenCalledWith('http://localhost:8000/manual-tasks/p1-s1', expect.objectContaining({ method: 'DELETE' }))
-    expect(toastSpy.add).toHaveBeenCalledWith(expect.objectContaining({
-      color: 'error', description: '刪除 Google Calendar 事件失敗，請稍後重試',
-    }))
-  })
+    expect(fetchSpy).toHaveBeenCalledWith(
+      'http://localhost:8000/manual-tasks/p1-s1',
+      expect.objectContaining({ method: 'DELETE' }),
+    );
+    expect(toastSpy.add).toHaveBeenCalledWith(
+      expect.objectContaining({
+        color: 'error',
+        description: '刪除 Google Calendar 事件失敗，請稍後重試',
+      }),
+    );
+  });
 
   it.each([
-    ['成功', (finish: { resolve: (v: unknown) => void; reject: (e: Error) => void }) => finish.resolve({ deleted: true })],
-    ['失敗', (finish: { resolve: (v: unknown) => void; reject: (e: Error) => void }) => finish.reject(new Error('刪除失敗'))],
-  ])('#30 AC23：一個刪除送出中時 deleting 為 true，任務本身與階段的刪除都不會再送出；刪除%s後恢復', async (_, settle) => {
-    const ctx = useTaskForm()
-    confirmWith(true)
-    vi.spyOn(console, 'error').mockImplementation(() => {})
-    ctx.all_tasks.value = twoSubtasksOf('p1')
-    ctx.startEditTask(ctx.all_tasks.value[0]!)
-    let finish!: { resolve: (v: unknown) => void; reject: (e: Error) => void }
-    fetchSpy.mockImplementationOnce(() => new Promise((resolve, reject) => { finish = { resolve, reject } }))
+    [
+      '成功',
+      (finish: { resolve: (v: unknown) => void; reject: (e: Error) => void }) =>
+        finish.resolve({ deleted: true }),
+    ],
+    [
+      '失敗',
+      (finish: { resolve: (v: unknown) => void; reject: (e: Error) => void }) =>
+        finish.reject(new Error('刪除失敗')),
+    ],
+  ])(
+    '#30 AC23：一個刪除送出中時 deleting 為 true，任務本身與階段的刪除都不會再送出；刪除%s後恢復',
+    async (_, settle) => {
+      const ctx = useTaskForm();
+      confirmWith(true);
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      ctx.all_tasks.value = twoSubtasksOf('p1');
+      ctx.startEditTask(ctx.all_tasks.value[0]!);
+      let finish!: { resolve: (v: unknown) => void; reject: (e: Error) => void };
+      fetchSpy.mockImplementationOnce(
+        () =>
+          new Promise((resolve, reject) => {
+            finish = { resolve, reject };
+          }),
+      );
 
-    const pending = ctx.onDeleteSubtask(ctx.all_tasks.value[1]!)
-    await vi.waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1))
-    expect(ctx.deleting.value).toBe(true)
+      const pending = ctx.onDeleteSubtask(ctx.all_tasks.value[1]!);
+      await vi.waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1));
+      expect(ctx.deleting.value).toBe(true);
 
-    await ctx.onDeleteSubtask(ctx.all_tasks.value[2]!)
-    await ctx.onDelete()
-    expect(fetchSpy).toHaveBeenCalledTimes(1)
+      await ctx.onDeleteSubtask(ctx.all_tasks.value[2]!);
+      await ctx.onDelete();
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
 
-    settle(finish)
-    await pending
+      settle(finish);
+      await pending;
 
-    expect(ctx.deleting.value).toBe(false)
-    vi.mocked(console.error).mockRestore()
-  })
-})
+      expect(ctx.deleting.value).toBe(false);
+      vi.mocked(console.error).mockRestore();
+    },
+  );
+});

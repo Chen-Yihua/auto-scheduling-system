@@ -88,93 +88,94 @@ describe('JiraIssuesList.vue', () => {
     expect(cards.length).toBe(2);
     await cards[1].trigger('click');
 
-    expect(openSpy).toHaveBeenCalledWith(
-      'https://my-team.atlassian.net/browse/ISSUE-1',
-      '_blank',
-    )
-  })
+    expect(openSpy).toHaveBeenCalledWith('https://my-team.atlassian.net/browse/ISSUE-1', '_blank');
+  });
 
   it('沒有 domain 時點擊不開任何網址，不能退回寫死的網域把使用者帶到別人的 Jira', async () => {
-    openSpy.mockClear()
+    openSpy.mockClear();
     const wrapper = mount(JiraIssuesList, {
       props: { issues: [baseIssue], loading: false, domain: '' },
       global: { stubs: uiStubs },
-    })
+    });
 
-    await wrapper.findAll('.u-card-stub')[1].trigger('click')
+    await wrapper.findAll('.u-card-stub')[1].trigger('click');
 
-    expect(openSpy).not.toHaveBeenCalled()
-  })
+    expect(openSpy).not.toHaveBeenCalled();
+  });
 
   it('沒帶 limit 時顯示全部 issues，不顯示「查看全部」連結', () => {
-    const issues = [baseIssue, { ...baseIssue, id: '2', key: 'ISSUE-2' }]
+    const issues = [baseIssue, { ...baseIssue, id: '2', key: 'ISSUE-2' }];
     const wrapper = mount(JiraIssuesList, {
       props: { issues, loading: false },
       global: { stubs: uiStubs },
-    })
+    });
 
-    expect(wrapper.text()).toContain('ISSUE-1')
-    expect(wrapper.text()).toContain('ISSUE-2')
-    expect(wrapper.text()).not.toContain('查看全部')
-  })
+    expect(wrapper.text()).toContain('ISSUE-1');
+    expect(wrapper.text()).toContain('ISSUE-2');
+    expect(wrapper.text()).not.toContain('查看全部');
+  });
 
   it('帶 limit 且 issues 超過限制時，只顯示前 limit 筆，並顯示「查看全部」連結', () => {
-    const issues = [baseIssue, { ...baseIssue, id: '2', key: 'ISSUE-2' }, { ...baseIssue, id: '3', key: 'ISSUE-3' }]
+    const issues = [
+      baseIssue,
+      { ...baseIssue, id: '2', key: 'ISSUE-2' },
+      { ...baseIssue, id: '3', key: 'ISSUE-3' },
+    ];
     const wrapper = mount(JiraIssuesList, {
       props: { issues, loading: false, limit: 2 },
       global: { stubs: uiStubs },
-    })
+    });
 
-    expect(wrapper.text()).toContain('ISSUE-1')
-    expect(wrapper.text()).toContain('ISSUE-2')
-    expect(wrapper.text()).not.toContain('ISSUE-3')
-    expect(wrapper.text()).toContain('查看全部（3）')
-  })
+    expect(wrapper.text()).toContain('ISSUE-1');
+    expect(wrapper.text()).toContain('ISSUE-2');
+    expect(wrapper.text()).not.toContain('ISSUE-3');
+    expect(wrapper.text()).toContain('查看全部（3）');
+  });
 
   it('AC19：updated_at 是 null（平台沒給更新時間）時不顯示「更新於」', () => {
-    const issues = [baseIssue, { ...baseIssue, id: '2', key: 'ISSUE-2', updated_at: null }]
+    const issues = [baseIssue, { ...baseIssue, id: '2', key: 'ISSUE-2', updated_at: null }];
     const wrapper = mount(JiraIssuesList, {
       props: { issues, loading: false },
       global: { stubs: uiStubs },
-    })
+    });
 
-    const cards = wrapper.findAll('.u-card-stub')
-    expect(cards[1].text()).toContain('更新於')
-    expect(cards[2].text()).not.toContain('更新於')
-    expect(cards[2].text()).not.toContain('1970')
-  })
+    const cards = wrapper.findAll('.u-card-stub');
+    expect(cards[1].text()).toContain('更新於');
+    expect(cards[2].text()).not.toContain('更新於');
+    expect(cards[2].text()).not.toContain('1970');
+  });
 
   it('AC20：帳號檢查失敗而且沒有已知的結果（unavailable）→ 顯示暫時無法載入，不顯示尚未綁定', () => {
     const wrapper = mount(JiraIssuesList, {
       props: { issues: [], loading: false, unavailable: true },
       global: { stubs: uiStubs },
-    })
+    });
 
-    expect(wrapper.text()).toContain('暫時無法載入，請稍後再試')
-    expect(wrapper.text()).not.toContain('尚未綁定')
-  })
+    expect(wrapper.text()).toContain('暫時無法載入，請稍後再試');
+    expect(wrapper.text()).not.toContain('尚未綁定');
+  });
 
   it('AC9：憑證無法讀取（needsReauth）→ 顯示要重新連結，不顯示尚未綁定', () => {
     const wrapper = mount(JiraIssuesList, {
       props: { issues: [], loading: false, needsReauth: true },
       global: { stubs: uiStubs },
-    })
+    });
 
-    expect(wrapper.text()).toContain('重新連結')
-    expect(wrapper.text()).not.toContain('尚未綁定')
-  })
+    expect(wrapper.text()).toContain('重新連結');
+    expect(wrapper.text()).not.toContain('尚未綁定');
+  });
 
   it('AC5：授權失效提示收到 Jira 清單是否有項目的資料狀態', () => {
     const withItem = mount(JiraIssuesList, {
       props: { issues: [baseIssue], loading: false, authError: true, syncedAt: null },
       global: { stubs: uiStubs },
-    })
+    });
     const empty = mount(JiraIssuesList, {
       props: { issues: [], loading: false, authError: true, syncedAt: null },
       global: { stubs: uiStubs },
-    })
+    });
 
-    expect(withItem.findComponent(StaleDataBanner).props('hasItems')).toBe(true)
-    expect(empty.findComponent(StaleDataBanner).props('hasItems')).toBe(false)
-  })
-})
+    expect(withItem.findComponent(StaleDataBanner).props('hasItems')).toBe(true);
+    expect(empty.findComponent(StaleDataBanner).props('hasItems')).toBe(false);
+  });
+});

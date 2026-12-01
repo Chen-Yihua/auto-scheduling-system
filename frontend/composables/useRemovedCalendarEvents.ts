@@ -35,19 +35,25 @@ export function useRemovedCalendarEvents() {
   }
 
   // 有任何一項失敗就算失敗：畫面只顯示「處理失敗，請重試」，不細分哪幾項
-  async function resolveRemovedEvents(reschedule: string[], remove: string[]): Promise<RemovedEventsResolution> {
+  async function resolveRemovedEvents(
+    reschedule: string[],
+    remove: string[],
+  ): Promise<RemovedEventsResolution> {
     try {
-      const res = await $fetch<ResolveRemovedEventsResult>(`${BASE_URL}/schedule/removed-events/resolve`, {
-        method: 'POST',
-        body: { reschedule, delete: remove },
-        headers: await authHeaders(),
-      })
-      return res.failed.length > 0 ? 'failed' : 'done'
+      const res = await $fetch<ResolveRemovedEventsResult>(
+        `${BASE_URL}/schedule/removed-events/resolve`,
+        {
+          method: 'POST',
+          body: { reschedule, delete: remove },
+          headers: await authHeaders(),
+        },
+      );
+      return res.failed.length > 0 ? 'failed' : 'done';
     } catch (error) {
-      logApiError('處理 Google 日曆上被刪除的事件失敗', error)
-      return isAuthError(error) ? 'reauth' : 'failed'
+      logApiError('處理 Google 日曆上被刪除的事件失敗', error);
+      return isAuthError(error) ? 'reauth' : 'failed';
     }
   }
 
-  return { items, fetchRemovedEvents, resolveRemovedEvents }
+  return { items, fetchRemovedEvents, resolveRemovedEvents };
 }

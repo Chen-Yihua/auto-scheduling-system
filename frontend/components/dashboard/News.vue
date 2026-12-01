@@ -2,34 +2,37 @@
 import CardTitle from '~/components/CardTitle.vue';
 import { computed, ref } from 'vue';
 
-const { data: stories, error, status } = await useLazyAsyncData('hackerNews', async () => {
-  const ids = await $fetch<number[]>('https://hacker-news.firebaseio.com/v0/topstories.json')
-  const top10 = ids.slice(0, 10)
+const {
+  data: stories,
+  error,
+  status,
+} = await useLazyAsyncData('hackerNews', async () => {
+  const ids = await $fetch<number[]>('https://hacker-news.firebaseio.com/v0/topstories.json');
+  const top10 = ids.slice(0, 10);
   const items = await Promise.all(
-    top10.map(id =>
+    top10.map((id) =>
       $fetch<{ title: string; url: string; time: number }>(
-        `https://hacker-news.firebaseio.com/v0/item/${id}.json`
-      )
-    )
-  )
-  return items.map(item => {
-    const d = new Date(item.time * 1000)
-    const YYYY = d.getFullYear()
-    const MM = String(d.getMonth() + 1).padStart(2, '0')
-    const DD = String(d.getDate()).padStart(2, '0')
-    const hh = String(d.getHours()).padStart(2, '0')
-    const mm = String(d.getMinutes()).padStart(2, '0')
+        `https://hacker-news.firebaseio.com/v0/item/${id}.json`,
+      ),
+    ),
+  );
+  return items.map((item) => {
+    const d = new Date(item.time * 1000);
+    const YYYY = d.getFullYear();
+    const MM = String(d.getMonth() + 1).padStart(2, '0');
+    const DD = String(d.getDate()).padStart(2, '0');
+    const hh = String(d.getHours()).padStart(2, '0');
+    const mm = String(d.getMinutes()).padStart(2, '0');
     return {
       title: item.title,
       url: item.url,
-      publishedAt: `${YYYY}-${MM}-${DD} ${hh}:${mm}`
-    }
-  })
-  }
-)
+      publishedAt: `${YYYY}-${MM}-${DD} ${hh}:${mm}`,
+    };
+  });
+});
 
-const isLoading = computed(() => status.value === 'pending')
-const isCollapsed = ref(true)
+const isLoading = computed(() => status.value === 'pending');
+const isCollapsed = ref(true);
 </script>
 
 <template>
@@ -79,7 +82,11 @@ const isCollapsed = ref(true)
           color="info"
           size="sm"
           :icon="isCollapsed ? 'i-lucide-chevron-down' : 'i-lucide-chevron-up'"
-          @click="() => { isCollapsed = !isCollapsed }"
+          @click="
+            () => {
+              isCollapsed = !isCollapsed;
+            }
+          "
         >
           {{ isCollapsed ? '顯示更多' : '收起' }}
         </UButton>

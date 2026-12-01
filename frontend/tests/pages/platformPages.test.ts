@@ -58,26 +58,29 @@ describe.each([
 ] as const)('pages/$platform 頁面', ({ platform, page, list }) => {
   beforeEach(() => {
     requested.length = 0;
-    Object.values(spies).forEach((s) => { s.fetchItems.mockReset(); s.syncNow.mockReset() })
-  })
+    Object.values(spies).forEach((s) => {
+      s.fetchItems.mockReset();
+      s.syncNow.mockReset();
+    });
+  });
 
   it('AC30：打開頁面只讀資料（fetchItems），不呼叫立即同步', async () => {
-    mount(page, { global: { stubs } })
-    await flushPromises()
+    mount(page, { global: { stubs } });
+    await flushPromises();
 
-    expect(spies[platform].fetchItems).toHaveBeenCalledTimes(1)
-    expect(spies[platform].syncNow).not.toHaveBeenCalled()
-  })
+    expect(spies[platform].fetchItems).toHaveBeenCalledTimes(1);
+    expect(spies[platform].syncNow).not.toHaveBeenCalled();
+  });
 
   it('AC31、AC32：清單收到上次同步時間與立即同步按鈕，按鈕只同步這一頁的平台', async () => {
-    const wrapper = mount(page, { global: { stubs } })
-    await flushPromises()
+    const wrapper = mount(page, { global: { stubs } });
+    await flushPromises();
 
-    const card = wrapper.findComponent({ name: list })
-    expect(card.props('syncedAt')).toBe('2026-11-14T04:00:00Z')
-    await (card.props('onSync') as () => Promise<void>)()
+    const card = wrapper.findComponent({ name: list });
+    expect(card.props('syncedAt')).toBe('2026-11-14T04:00:00Z');
+    await (card.props('onSync') as () => Promise<void>)();
 
-    expect(requested).toEqual([platform])
-    expect(spies[platform].syncNow).toHaveBeenCalledTimes(1)
-  })
-})
+    expect(requested).toEqual([platform]);
+    expect(spies[platform].syncNow).toHaveBeenCalledTimes(1);
+  });
+});

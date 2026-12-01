@@ -14,7 +14,8 @@ const navItems = [
 ];
 const route = useRoute();
 // /schedule/wizard 算在「排程」；首頁只比對 /，否則每一頁都會標示首頁
-const isCurrent = (to: string) => (to === '/' ? route.path === '/' : route.path === to || route.path.startsWith(`${to}/`));
+const isCurrent = (to: string) =>
+  to === '/' ? route.path === '/' : route.path === to || route.path.startsWith(`${to}/`);
 
 watch(user, (newUser) => {
   if (newUser) ensureUserRecord(newUser);
@@ -47,9 +48,7 @@ watch(user, (newUser) => {
 
     <p class="text-sm text-toned">
       歡迎！
-      {{
-        user?.fullName ? (user.lastName ?? '') + (user.firstName ?? '') : '訪客，請先登入'
-      }}
+      {{ user?.fullName ? (user.lastName ?? '') + (user.firstName ?? '') : '訪客，請先登入' }}
     </p>
 
     <SignedOut>
@@ -60,6 +59,5 @@ watch(user, (newUser) => {
     <SignedIn>
       <AccountSettings />
     </SignedIn>
-
   </header>
 </template>

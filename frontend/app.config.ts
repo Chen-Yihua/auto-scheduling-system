@@ -1,5 +1,9 @@
 // 色階定義在 assets/css/tailwind.css
-const lightSolid = (['secondary', 'info', 'success', 'warning'] as const).map((color) => ({ color, variant: 'solid' as const, class: 'text-black' }))
+const lightSolid = (['secondary', 'info', 'success', 'warning'] as const).map((color) => ({
+  color,
+  variant: 'solid' as const,
+  class: 'text-black',
+}));
 
 export default defineAppConfig({
   ui: {

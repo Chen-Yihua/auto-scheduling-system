@@ -9,7 +9,7 @@ import SyncStatus from './SyncStatus.vue';
 const props = defineProps<{
   issues: JiraIssue[];
   loading: boolean;
-  domain?: string // 可選，從 props 傳入 Jira 網域
+  domain?: string; // 可選，從 props 傳入 Jira 網域
   isStale?: boolean;
   syncedAt?: string | null;
   authError?: boolean;
@@ -26,7 +26,7 @@ const props = defineProps<{
 }>();
 
 const displayedIssues = computed(() =>
-  props.limit ? props.issues.slice(0, props.limit) : props.issues
+  props.limit ? props.issues.slice(0, props.limit) : props.issues,
 );
 const hasMoreIssues = computed(() => !!props.limit && props.issues.length > props.limit);
 
@@ -59,10 +59,7 @@ const openJiraIssue = (key: string) => {
       <USkeleton v-for="i in 3" :key="i" class="h-24 mb-4" />
     </div>
 
-    <div
-      v-else-if="unavailable"
-      class="text-center text-sm text-muted py-6"
-    >
+    <div v-else-if="unavailable" class="text-center text-sm text-muted py-6">
       暫時無法載入，請稍後再試
     </div>
 
@@ -93,7 +90,7 @@ const openJiraIssue = (key: string) => {
         </template>
 
         <div class="flex items-center gap-2 mb-1">
-          <img v-if="issue.iconUrl" :src="issue.iconUrl" alt="類型" class="w-5 h-5" >
+          <img v-if="issue.iconUrl" :src="issue.iconUrl" alt="類型" class="w-5 h-5" />
           <span class="text-sm text-toned">{{ issue.type }}</span>
         </div>
 
@@ -112,12 +109,7 @@ const openJiraIssue = (key: string) => {
       </UCard>
     </div>
 
-    <div
-      v-else
-      class="text-center text-sm text-muted py-6"
-    >
-      尚無資料
-    </div>
+    <div v-else class="text-center text-sm text-muted py-6">尚無資料</div>
 
     <template v-if="hasMoreIssues" #footer>
       <NuxtLink to="/jira" class="text-sm text-primary hover:underline">

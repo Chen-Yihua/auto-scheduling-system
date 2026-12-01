@@ -1,7 +1,10 @@
 <script setup lang="ts">
-defineProps<{ items: { key: string; label: string; done: number; total: number; color?: string }[] }>();
+defineProps<{
+  items: { key: string; label: string; done: number; total: number; color?: string }[];
+}>();
 
-const percent = (done: number, total: number) => (total === 0 ? 0 : Math.round((done / total) * 100));
+const percent = (done: number, total: number) =>
+  total === 0 ? 0 : Math.round((done / total) * 100);
 </script>
 
 <template>
@@ -9,7 +12,11 @@ const percent = (done: number, total: number) => (total === 0 ? 0 : Math.round((
     <li v-for="item in items" :key="item.key">
       <div class="flex items-baseline justify-between gap-2 text-sm mb-1.5">
         <span class="inline-flex items-center gap-2 font-medium text-highlighted">
-          <span class="size-3 rounded-sm shrink-0" :style="{ backgroundColor: item.color ?? 'var(--ui-primary)' }" aria-hidden="true" />
+          <span
+            class="size-3 rounded-sm shrink-0"
+            :style="{ backgroundColor: item.color ?? 'var(--ui-primary)' }"
+            aria-hidden="true"
+          />
           {{ item.label }}
         </span>
         <span class="tabular-nums text-highlighted">
@@ -26,7 +33,10 @@ const percent = (done: number, total: number) => (total === 0 ? 0 : Math.round((
       >
         <div
           class="h-full rounded-full"
-          :style="{ width: `${percent(item.done, item.total)}%`, backgroundColor: item.color ?? 'var(--ui-primary)' }"
+          :style="{
+            width: `${percent(item.done, item.total)}%`,
+            backgroundColor: item.color ?? 'var(--ui-primary)',
+          }"
         />
       </div>
     </li>

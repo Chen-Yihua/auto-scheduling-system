@@ -25,7 +25,7 @@ const props = defineProps<{
 }>();
 
 const displayedIssues = computed(() =>
-  props.limit ? props.issues.slice(0, props.limit) : props.issues
+  props.limit ? props.issues.slice(0, props.limit) : props.issues,
 );
 const hasMoreIssues = computed(() => !!props.limit && props.issues.length > props.limit);
 
@@ -54,10 +54,7 @@ const openIssue = (url: string) => {
       <USkeleton v-for="i in 3" :key="i" class="h-24 mb-4" />
     </div>
 
-    <div
-      v-else-if="unavailable"
-      class="text-center text-sm text-muted py-6"
-    >
+    <div v-else-if="unavailable" class="text-center text-sm text-muted py-6">
       暫時無法載入，請稍後再試
     </div>
 
@@ -116,18 +113,14 @@ const openIssue = (url: string) => {
 
         <template #footer>
           <div class="text-xs text-muted">
-            {{ githubStateLabel(issue.status) }} · 更新於 {{ new Date(issue.updated_at ?? issue.created_at).toLocaleDateString() }}
+            {{ githubStateLabel(issue.status) }} · 更新於
+            {{ new Date(issue.updated_at ?? issue.created_at).toLocaleDateString() }}
           </div>
         </template>
       </UCard>
     </div>
 
-    <div
-      v-else
-      class="text-center text-sm text-muted py-6"
-    >
-      尚無資料
-    </div>
+    <div v-else class="text-center text-sm text-muted py-6">尚無資料</div>
 
     <template v-if="hasMoreIssues" #footer>
       <NuxtLink to="/github" class="text-sm text-primary hover:underline">

@@ -11,13 +11,14 @@ export const useGoogleCalendarAuth = () => {
       redirect_uri: `${config.public.frontEndUrl}/oauth/callback`,
       response_type: 'code',
       // calendar.events 用來寫入排程事件；不需要完整的 calendar 權限
-      scope: 'https://www.googleapis.com/auth/calendar.readonly https://www.googleapis.com/auth/calendar.events',
+      scope:
+        'https://www.googleapis.com/auth/calendar.readonly https://www.googleapis.com/auth/calendar.events',
       access_type: 'offline',
       prompt: 'consent',
-    })
+    });
 
-    window.location.href = `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`
-  }
+    window.location.href = `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
+  };
 
   // 後端回 REAUTH_REQUIRED 代表要重新連接，等待或重試都沒用，所以直接給按鈕
   const reauthToast = () => ({
@@ -26,7 +27,7 @@ export const useGoogleCalendarAuth = () => {
     color: 'error' as const,
     icon: 'i-lucide-x',
     actions: [{ label: '重新連接 Google Calendar', onClick: goToGoogleAuth }],
-  })
+  });
 
-  return { connecting, connectedCount, goToGoogleAuth, reauthToast }
-}
+  return { connecting, connectedCount, goToGoogleAuth, reauthToast };
+};

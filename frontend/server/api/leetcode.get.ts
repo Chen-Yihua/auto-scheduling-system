@@ -21,9 +21,9 @@ export default defineEventHandler(async () => {
   const res = await $fetch<DailyChallengeResponse>('https://leetcode.com/graphql', {
     method: 'POST',
     headers: {
-      'Content-Type': 'application/json'
+      'Content-Type': 'application/json',
     },
-    body: { query }
+    body: { query },
   });
 
   return res.data.activeDailyCodingChallengeQuestion;

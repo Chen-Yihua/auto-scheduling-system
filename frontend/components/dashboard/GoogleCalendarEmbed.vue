@@ -22,7 +22,12 @@ const calendarUrl = computed(() => {
 </script>
 
 <template>
-  <UCard :ui="{ root: 'lg:flex-1 lg:flex lg:flex-col', body: 'lg:flex-1 lg:min-h-0 lg:flex lg:flex-col' }">
+  <UCard
+    :ui="{
+      root: 'lg:flex-1 lg:flex lg:flex-col',
+      body: 'lg:flex-1 lg:min-h-0 lg:flex lg:flex-col',
+    }"
+  >
     <template #header>
       <CardTitle icon="i-lucide-calendar" title="Google 行事曆" />
     </template>
@@ -36,10 +41,7 @@ const calendarUrl = computed(() => {
       <USkeleton class="h-[600px] w-full lg:h-auto lg:flex-1 lg:min-h-[400px]" />
     </div>
 
-    <div
-      v-else-if="unavailable"
-      class="text-center text-sm text-muted py-6"
-    >
+    <div v-else-if="unavailable" class="text-center text-sm text-muted py-6">
       Google 行事曆暫時無法載入，請稍後再試
     </div>
 

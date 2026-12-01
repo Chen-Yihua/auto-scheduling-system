@@ -2,7 +2,12 @@ import { ref, computed } from 'vue';
 import { useRuntimeConfig } from '#imports';
 import { useUser, useAuth } from '@clerk/vue';
 import { until } from '@vueuse/core';
-import { describeError, getFriendlyErrorTitle, isAlreadyLinkedError, logApiError } from '@/utils/errorMessages';
+import {
+  describeError,
+  getFriendlyErrorTitle,
+  isAlreadyLinkedError,
+  logApiError,
+} from '@/utils/errorMessages';
 import type { LinkedAccountRecord } from '@/types/linkedAccount';
 
 // 各平台共用的形狀，欄位依平台使用
@@ -123,7 +128,8 @@ export const useLinkedAccount = () => {
         item.password = ac.password ?? ''; // 取得 moodle 密碼
         if (ac.avatar_url) item.avatar = ac.avatar_url;
         if (ac.username) item.username = ac.username;
-        if (item.platform == 'moodle') {  // 取得遮罩過的 moodle 密碼
+        if (item.platform == 'moodle') {
+          // 取得遮罩過的 moodle 密碼
           item.value = ac.password ?? '';
         }
         item.needsReauth = ac.needs_reauth === true;
@@ -137,7 +143,8 @@ export const useLinkedAccount = () => {
     keyItem.inputValue = '';
     keyItem.domain = keyItem.domain ?? '';
     keyItem._originalDomain = keyItem.domain; // 存編輯前的 domain，存檔時判斷這次有沒有真的改到
-    if (keyItem.platform == 'moodle') {  // 把 moodle 帳號寫進來
+    if (keyItem.platform == 'moodle') {
+      // 把 moodle 帳號寫進來
       keyItem.inputValue = keyItem.username ?? '';
     }
     keyItem.password = ''; // moodle 的密碼
@@ -164,15 +171,15 @@ export const useLinkedAccount = () => {
 
     if (keyItem.platform === 'github') {
       payload.apiKey = keyItem.inputValue;
-    }
-    else if (keyItem.platform === 'jira') { // 若是 Jira 類型，加上 domain
+    } else if (keyItem.platform === 'jira') {
+      // 若是 Jira 類型，加上 domain
       payload.domain = keyItem.domain;
       // 編輯時留空代表不修改
       if (requiresFullCredentials || keyItem.inputValue) {
         payload.apiKey = keyItem.inputValue;
       }
-    }
-    else if (keyItem.platform === 'moodle') { // 若是 Moodle 類型，改成帳號和密碼
+    } else if (keyItem.platform === 'moodle') {
+      // 若是 Moodle 類型，改成帳號和密碼
       payload.username = keyItem.inputValue;
       // 編輯時留空代表不修改
       if (requiresFullCredentials || keyItem.password) {
@@ -181,23 +188,22 @@ export const useLinkedAccount = () => {
     }
 
     // 儲存後欄位會被覆蓋，要先記下改了什麼
-    const moodleUsernameChanged = keyItem.platform === 'moodle' && keyItem.inputValue !== keyItem.username;
+    const moodleUsernameChanged =
+      keyItem.platform === 'moodle' && keyItem.inputValue !== keyItem.username;
     const moodlePasswordChanged = keyItem.platform === 'moodle' && !!keyItem.password;
-    const jiraDomainChanged = keyItem.platform === 'jira' && keyItem.domain !== keyItem._originalDomain;
+    const jiraDomainChanged =
+      keyItem.platform === 'jira' && keyItem.domain !== keyItem._originalDomain;
     const jiraApiKeyChanged = keyItem.platform === 'jira' && !!keyItem.inputValue;
 
     try {
       let avatarUrl: string | undefined;
 
       if (isNew) {
-        const res = await $fetch<LinkedAccountRecord>(
-          `${BASE_URL}/users/me/linked-accounts/`,
-          {
-            method: 'POST',
-            headers: { Authorization: `Bearer ${token}` },
-            body: payload,
-          },
-        );
+        const res = await $fetch<LinkedAccountRecord>(`${BASE_URL}/users/me/linked-accounts/`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}` },
+          body: payload,
+        });
         // username/avatar 是後端向平台查回來的，前端送出時不知道
         avatarUrl = res.avatar_url;
         if (res.avatar_url) keyItem.avatar = res.avatar_url;

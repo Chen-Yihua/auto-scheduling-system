@@ -25,23 +25,28 @@ vi.stubGlobal('useLinkedAccount', useLinkedAccount);
 
 const fetchSpy = vi.fn();
 const fetchRawSpy = vi.fn();
-vi.stubGlobal('$fetch', Object.assign((...args: unknown[]) => fetchSpy(...args), { raw: (...args: unknown[]) => fetchRawSpy(...args) }))
+vi.stubGlobal(
+  '$fetch',
+  Object.assign((...args: unknown[]) => fetchSpy(...args), {
+    raw: (...args: unknown[]) => fetchRawSpy(...args),
+  }),
+);
 
 describe('usePlatformItems 換使用者', () => {
   it('AC20：A 的 GitHub 憑證無法讀取，換成沒有連結 GitHub 的 B 後 → 不沿用「憑證無法讀取」，顯示尚未綁定', async () => {
-    fetchSpy.mockResolvedValueOnce([{ platform: 'github', username: 'a', needs_reauth: true }])
-    const { fetchItems, needsReauth, notLinked } = usePlatformItems('github')
-    await fetchItems()
-    expect(needsReauth.value).toBe(true)
+    fetchSpy.mockResolvedValueOnce([{ platform: 'github', username: 'a', needs_reauth: true }]);
+    const { fetchItems, needsReauth, notLinked } = usePlatformItems('github');
+    await fetchItems();
+    expect(needsReauth.value).toBe(true);
 
-    clerk.userId.value = null
-    await nextTick()
-    clerk.userId.value = 'user_b'
-    fetchSpy.mockResolvedValueOnce([])
-    await fetchItems()
+    clerk.userId.value = null;
+    await nextTick();
+    clerk.userId.value = 'user_b';
+    fetchSpy.mockResolvedValueOnce([]);
+    await fetchItems();
 
-    expect(needsReauth.value).toBe(false)
-    expect(notLinked.value).toBe(true)
-    expect(fetchRawSpy).not.toHaveBeenCalled()
-  })
-})
+    expect(needsReauth.value).toBe(false);
+    expect(notLinked.value).toBe(true);
+    expect(fetchRawSpy).not.toHaveBeenCalled();
+  });
+});

@@ -3,9 +3,9 @@ import { computed } from 'vue';
 import { sourceLabel } from '~/utils/labels';
 import { platformBrands } from '~/utils/platformBrand';
 
-const props = defineProps<{ source: string }>()
+const props = defineProps<{ source: string }>();
 
-const brand = computed(() => platformBrands[props.source])
+const brand = computed(() => platformBrands[props.source]);
 </script>
 
 <template>

@@ -24,7 +24,7 @@ const props = defineProps<{
 }>();
 
 const displayedAssignments = computed(() =>
-  props.limit ? props.assignments.slice(0, props.limit) : props.assignments
+  props.limit ? props.assignments.slice(0, props.limit) : props.assignments,
 );
 const hasMoreAssignments = computed(() => !!props.limit && props.assignments.length > props.limit);
 
@@ -32,7 +32,6 @@ const openAssignment = (url: string) => {
   window.open(url, '_blank');
 };
 </script>
-
 
 <template>
   <UCard>
@@ -50,10 +49,7 @@ const openAssignment = (url: string) => {
       platform-label="Moodle"
     />
 
-    <div
-      v-if="unavailable"
-      class="text-center text-sm text-muted py-6"
-    >
+    <div v-if="unavailable" class="text-center text-sm text-muted py-6">
       暫時無法載入，請稍後再試
     </div>
 
@@ -85,7 +81,7 @@ const openAssignment = (url: string) => {
           <div class="text-sm font-semibold">課程名稱 : {{ item.course_name }}</div>
         </template>
 
-          <div class="font-medium mb-2">作業標題 : {{ item.title }}</div>
+        <div class="font-medium mb-2">作業標題 : {{ item.title }}</div>
 
         <template #footer>
           <div class="text-sm text-muted">截止日期 : {{ item.due_date }}</div>

@@ -50,7 +50,13 @@ const StubButton = defineComponent({
 const uiStubs: Record<string, boolean | Component> = {
   UButton: StubButton,
   UModal: StubModal,
-  UForm: defineComponent({ name: 'UForm', setup: (_, { slots }) => () => h('form', slots.default?.()) }),
+  UForm: defineComponent({
+    name: 'UForm',
+    setup:
+      (_, { slots }) =>
+      () =>
+        h('form', slots.default?.()),
+  }),
   UInput: true,
   UTextarea: true,
   UFormField: true,
@@ -63,8 +69,14 @@ const uiStubs: Record<string, boolean | Component> = {
 };
 
 const fullTask = (eventId: string | null = null) => ({
-  id: 't0', user_id: 'u1', title: '任務0', description: '', priority: 'Low' as const, status: 'To Do',
-  due_date: null, calendar_event_id: eventId,
+  id: 't0',
+  user_id: 'u1',
+  title: '任務0',
+  description: '',
+  priority: 'Low' as const,
+  status: 'To Do',
+  due_date: null,
+  calendar_event_id: eventId,
 });
 
 function mockFetchByUrl(responses: Record<string, unknown>) {
@@ -119,7 +131,9 @@ describe('TaskEditModal.vue', () => {
 
     startEditTask(fullTask('ev-1'), { fromToday: true });
     await flushPromises();
-    expect(wrapper.find('[data-testid="reschedule-note"]').text()).toContain('儲存後會從 Google 日曆移除這個任務的時段');
+    expect(wrapper.find('[data-testid="reschedule-note"]').text()).toContain(
+      '儲存後會從 Google 日曆移除這個任務的時段',
+    );
     expect(wrapper.find('[data-testid="reschedule-note"]').text()).toContain('任務回到排程清單');
 
     startEditTask(fullTask(null), { fromToday: true });
@@ -135,16 +149,30 @@ describe('TaskEditModal.vue', () => {
     // 固定「現在」，今日卡片才一定列出今天 14:00 的任務；只假造 Date，不影響 promise
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2026-11-21T10:00:00+08:00'));
-    const slot = { scheduled_start: '2026-11-21T14:00:00+08:00', scheduled_end: '2026-11-21T15:00:00+08:00' };
+    const slot = {
+      scheduled_start: '2026-11-21T14:00:00+08:00',
+      scheduled_end: '2026-11-21T15:00:00+08:00',
+    };
     mockFetchByUrl({
       '/manual-tasks/me': [{ ...fullTask('ev-1'), title: '今天要做的任務' }],
-      '/schedule/tasks': [{
-        id: 'manual:t0', source: 'manual', title: '今天要做的任務', status: 'To Do', priority: 'Low',
-        calendar_event_id: 'ev-1', due_date: null, url: null, ...slot,
-      }],
+      '/schedule/tasks': [
+        {
+          id: 'manual:t0',
+          source: 'manual',
+          title: '今天要做的任務',
+          status: 'To Do',
+          priority: 'Low',
+          calendar_event_id: 'ev-1',
+          due_date: null,
+          url: null,
+          ...slot,
+        },
+      ],
     });
     // 只掛載視窗與今日卡片，不掛載任務列表：視窗負責讀 all_tasks
-    const Page = defineComponent({ setup: () => () => h('div', [h(TaskEditModal), h(TodayTasks)]) });
+    const Page = defineComponent({
+      setup: () => () => h('div', [h(TaskEditModal), h(TodayTasks)]),
+    });
     const wrapper = mount(Page, { global: { stubs: uiStubs } });
     await flushPromises();
 

@@ -16,149 +16,160 @@ import { isOverdue } from '~/utils/todayTasks';
 const { user, all_tasks, startEditTask, showEditModal } = useTaskForm();
 
 // 列表顯示所有來源的項目，但只有手動任務能編輯；all_tasks 用來取得編輯表單需要的完整欄位
-const { tasks: schedulableTasks, loading, fetchSchedulableTasks, toggleDone } = useSchedulableTasks()
+const {
+  tasks: schedulableTasks,
+  loading,
+  fetchSchedulableTasks,
+  toggleDone,
+} = useSchedulableTasks();
 
-const topLevelTasks = computed(() => schedulableTasks.value.filter((t) => !t.parent_id))
+const topLevelTasks = computed(() => schedulableTasks.value.filter((t) => !t.parent_id));
 const subtasksByParent = computed(() => {
-  const groups: Record<string, SchedulableTask[]> = {}
+  const groups: Record<string, SchedulableTask[]> = {};
   for (const task of schedulableTasks.value) {
-    if (!task.parent_id) continue
-    ;(groups[task.parent_id] ??= []).push(task)
+    if (!task.parent_id) continue;
+    (groups[task.parent_id] ??= []).push(task);
   }
-  for (const group of Object.values(groups)) group.sort((a, b) => (a.stage ?? 0) - (b.stage ?? 0))
-  return groups
-})
+  for (const group of Object.values(groups)) group.sort((a, b) => (a.stage ?? 0) - (b.stage ?? 0));
+  return groups;
+});
 
-const expandedParents = ref(new Set<string>())
+const expandedParents = ref(new Set<string>());
 function toggleExpanded(parentId: string) {
-  const next = new Set(expandedParents.value)
-  if (next.has(parentId)) next.delete(parentId)
-  else next.add(parentId)
-  expandedParents.value = next
+  const next = new Set(expandedParents.value);
+  if (next.has(parentId)) next.delete(parentId);
+  else next.add(parentId);
+  expandedParents.value = next;
 }
 
-const PAGE_SIZE = 30
-const page = ref(1)
-const pageCount = computed(() => Math.max(1, Math.ceil(topLevelTasks.value.length / PAGE_SIZE)))
+const PAGE_SIZE = 30;
+const page = ref(1);
+const pageCount = computed(() => Math.max(1, Math.ceil(topLevelTasks.value.length / PAGE_SIZE)));
 // 筆數變少、目前這頁不存在時改到最後一頁；寫回 page，之後筆數變多才不會跳回舊頁碼
 watch(pageCount, (count) => {
-  if (page.value > count) page.value = count
-})
+  if (page.value > count) page.value = count;
+});
 
-const cardRef = ref<{ $el: HTMLElement } | null>(null)
+const cardRef = ref<{ $el: HTMLElement } | null>(null);
 // 只有使用者按分頁按鈕才捲動，上面自動修正頁碼時不捲，避免刪除任務後畫面跳動
 async function onPageChange(next: number) {
-  page.value = next
-  await nextTick()
-  cardRef.value?.$el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  page.value = next;
+  await nextTick();
+  cardRef.value?.$el.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
 // 展開的主任務和它的階段放在同一組，畫面上框在一起；階段不算進每頁的筆數
 const visibleGroups = computed(() =>
   topLevelTasks.value.slice((page.value - 1) * PAGE_SIZE, page.value * PAGE_SIZE).map((task) => {
-    const stages = task.is_parent && expandedParents.value.has(task.id) ? (subtasksByParent.value[task.id] ?? []) : []
+    const stages =
+      task.is_parent && expandedParents.value.has(task.id)
+        ? (subtasksByParent.value[task.id] ?? [])
+        : [];
     return {
       task,
       expanded: stages.length > 0,
       rows: [{ task, isStage: false }, ...stages.map((stage) => ({ task: stage, isStage: true }))],
-    }
-  })
-)
+    };
+  }),
+);
 
 // 左邊色條：逾期紅、完成綠、其他藍灰；完成的整列淡綠底，和表頭分得開
 function rowTone(task: SchedulableTask): string {
-  if (overdue(task)) return 'border-l-error'
-  if (task.status === 'Done') return 'border-l-fern-400 bg-fern-100/70'
-  return 'border-l-palette-1'
+  if (overdue(task)) return 'border-l-error';
+  if (task.status === 'Done') return 'border-l-fern-400 bg-fern-100/70';
+  return 'border-l-palette-1';
 }
 
 function progressText(parentId: string): string {
-  const subtasks = subtasksByParent.value[parentId] ?? []
-  return `${subtasks.filter((t) => t.status === 'Done').length}/${subtasks.length}`
+  const subtasks = subtasksByParent.value[parentId] ?? [];
+  return `${subtasks.filter((t) => t.status === 'Done').length}/${subtasks.length}`;
 }
 
 function startEditSchedulableTask(item: SchedulableTask) {
   // 去掉 "manual:" 前綴才是原始 id
-  const rawId = item.id.replace(/^manual:/, '')
-  const task = all_tasks.value.find((t) => t.id === rawId)
-  if (task) startEditTask(task)
-};
-
-function openSchedulableTask(item: SchedulableTask) {
-  if (item.url) window.open(item.url, '_blank')
+  const rawId = item.id.replace(/^manual:/, '');
+  const task = all_tasks.value.find((t) => t.id === rawId);
+  if (task) startEditTask(task);
 }
 
+function openSchedulableTask(item: SchedulableTask) {
+  if (item.url) window.open(item.url, '_blank');
+}
 
-const pad = (n: number) => String(n).padStart(2, '0')
-const monthDay = (d: Date) => `${d.getMonth() + 1}/${d.getDate()}`
-const clock = (d: Date) => `${pad(d.getHours())}:${pad(d.getMinutes())}`
+const pad = (n: number) => String(n).padStart(2, '0');
+const monthDay = (d: Date) => `${d.getMonth() + 1}/${d.getDate()}`;
+const clock = (d: Date) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
 
 function compactDueDate(dueDate: string): string {
-  const d = new Date(dueDate)
-  return `${monthDay(d)} ${clock(d)}`
+  const d = new Date(dueDate);
+  return `${monthDay(d)} ${clock(d)}`;
 }
 
 // 跨日時結束時間也帶日期
 function scheduleTime(task: SchedulableTask): string {
-  if (task.is_parent || !task.scheduled_start || !task.scheduled_end) return '—'
-  const start = new Date(task.scheduled_start)
-  const end = new Date(task.scheduled_end)
-  const sameDay = monthDay(start) === monthDay(end)
-  return `${monthDay(start)} ${clock(start)}–${sameDay ? '' : monthDay(end) + ' '}${clock(end)}`
+  if (task.is_parent || !task.scheduled_start || !task.scheduled_end) return '—';
+  const start = new Date(task.scheduled_start);
+  const end = new Date(task.scheduled_end);
+  const sameDay = monthDay(start) === monthDay(end);
+  return `${monthDay(start)} ${clock(start)}–${sameDay ? '' : monthDay(end) + ' '}${clock(end)}`;
 }
 
-const overdue = (task: SchedulableTask) => isOverdue(task, new Date())
+const overdue = (task: SchedulableTask) => isOverdue(task, new Date());
 
 // ---------- 立即同步外部平台 ----------
-const github = usePlatformItems('github')
-const jira = usePlatformItems('jira')
-const moodle = usePlatformItems('moodle')
+const github = usePlatformItems('github');
+const jira = usePlatformItems('jira');
+const moodle = usePlatformItems('moodle');
 
-const syncingAll = ref(false)
+const syncingAll = ref(false);
 // 三個平台同時同步；各自處理自己的錯誤訊息，一個失敗不影響其他
 async function syncAllPlatforms() {
-  syncingAll.value = true
+  syncingAll.value = true;
   try {
-    await Promise.allSettled([github.syncNow(), jira.syncNow(), moodle.syncNow()])
-    await fetchSchedulableTasks()
+    await Promise.allSettled([github.syncNow(), jira.syncNow(), moodle.syncNow()]);
+    await fetchSchedulableTasks();
   } finally {
-    syncingAll.value = false
+    syncingAll.value = false;
   }
 }
 
 // 帳號資料讀取失敗時不知道有沒有連結，仍讓使用者同步
-const { keys, fetchKeys } = useLinkedAccount()
-const accountStatus = ref<'loading' | 'ready' | 'failed'>('loading')
+const { keys, fetchKeys } = useLinkedAccount();
+const accountStatus = ref<'loading' | 'ready' | 'failed'>('loading');
 async function loadAccounts() {
   try {
-    await fetchKeys()
-    accountStatus.value = 'ready'
+    await fetchKeys();
+    accountStatus.value = 'ready';
   } catch {
-    accountStatus.value = 'failed'
+    accountStatus.value = 'failed';
   }
 }
 // 「要重新連結」的平台已經連結過，算有金鑰
-const hasLinkedPlatform = computed(() => keys.value.some((k) => k.value || k.needsReauth))
-const showSyncButton = computed(() => accountStatus.value === 'failed' || (accountStatus.value === 'ready' && hasLinkedPlatform.value))
-const showNotLinked = computed(() => accountStatus.value === 'ready' && !hasLinkedPlatform.value)
+const hasLinkedPlatform = computed(() => keys.value.some((k) => k.value || k.needsReauth));
+const showSyncButton = computed(
+  () =>
+    accountStatus.value === 'failed' ||
+    (accountStatus.value === 'ready' && hasLinkedPlatform.value),
+);
+const showNotLinked = computed(() => accountStatus.value === 'ready' && !hasLinkedPlatform.value);
 
 function waitForUser<T>(userRef: Ref<T>): Promise<NonNullable<T>> {
-  return new Promise(resolve => {
-    if (userRef.value) return resolve(userRef.value as NonNullable<T>)
+  return new Promise((resolve) => {
+    if (userRef.value) return resolve(userRef.value as NonNullable<T>);
     const stop = watch(userRef, (val) => {
       if (val) {
-        stop()
-        resolve(val as NonNullable<T>)
+        stop();
+        resolve(val as NonNullable<T>);
       }
-    })
-  })
+    });
+  });
 }
 
 onMounted(async () => {
-  await waitForUser(user)
-  void loadAccounts()
-  await fetchSchedulableTasks()
-})
+  await waitForUser(user);
+  void loadAccounts();
+  await fetchSchedulableTasks();
+});
 </script>
 
 <template>
@@ -179,24 +190,36 @@ onMounted(async () => {
           >
             立即同步外部平台
           </UButton>
-          <UButton data-testid="tasks-add" icon="mdi-file-edit" size="sm" @click="() => { showEditModal = true }">
+          <UButton
+            data-testid="tasks-add"
+            icon="mdi-file-edit"
+            size="sm"
+            @click="
+              () => {
+                showEditModal = true;
+              }
+            "
+          >
             新增任務
           </UButton>
         </div>
       </div>
     </template>
 
-    <NoticeBox v-if="showNotLinked" data-testid="tasks-not-linked" icon="i-lucide-link" class="mb-4">
-      尚未綁定外部平台。點右上角的頭像，在 <strong>金鑰</strong> 頁加入 GitHub、Jira 或 Moodle，那些平台的任務也會列在這裡。
+    <NoticeBox
+      v-if="showNotLinked"
+      data-testid="tasks-not-linked"
+      icon="i-lucide-link"
+      class="mb-4"
+    >
+      尚未綁定外部平台。點右上角的頭像，在 <strong>金鑰</strong> 頁加入 GitHub、Jira 或
+      Moodle，那些平台的任務也會列在這裡。
     </NoticeBox>
 
     <div v-if="loading">
       <USkeleton v-for="i in 3" :key="i" class="h-12 mb-4" />
     </div>
-    <div
-      v-else-if="schedulableTasks.length === 0"
-      class="text-center text-sm text-muted py-6"
-    >
+    <div v-else-if="schedulableTasks.length === 0" class="text-center text-sm text-muted py-6">
       目前沒有任務，點擊右上角的「新增任務」新增一個吧
     </div>
     <div v-else class="overflow-x-auto">
@@ -231,11 +254,18 @@ onMounted(async () => {
           >
             <!-- 名稱可以換到第二行，不截斷；來源、逾期這些標籤放在名稱下面，不跟名稱搶寬度 -->
             <div class="min-w-0 space-y-1 relative" :class="isStage ? 'pl-7' : ''">
-              <UIcon v-if="isStage" name="i-lucide-corner-down-right" class="absolute left-1 top-0.5 size-4 text-steel-700" />
+              <UIcon
+                v-if="isStage"
+                name="i-lucide-corner-down-right"
+                class="absolute left-1 top-0.5 size-4 text-steel-700"
+              />
               <p
                 data-testid="task-title"
                 class="line-clamp-2 break-words text-balance"
-                :class="[isStage ? 'text-sm' : 'text-base', isStage || task.status === 'Done' ? 'font-normal' : 'font-semibold']"
+                :class="[
+                  isStage ? 'text-sm' : 'text-base',
+                  isStage || task.status === 'Done' ? 'font-normal' : 'font-semibold',
+                ]"
               >
                 {{ task.title }}
               </p>
@@ -243,14 +273,33 @@ onMounted(async () => {
                 v-if="isStage || task.source !== 'manual' || overdue(task) || task.is_parent"
                 class="flex flex-wrap items-center gap-1.5"
               >
-                <span v-if="isStage" class="text-xs">階段 {{ task.stage }}/{{ task.stage_count }}</span>
-                <SourceBadge v-if="task.source !== 'manual'" data-testid="task-source" :source="task.source" />
-                <UBadge v-if="overdue(task)" data-testid="task-overdue" color="error" variant="soft" size="sm">已逾期</UBadge>
+                <span v-if="isStage" class="text-xs"
+                  >階段 {{ task.stage }}/{{ task.stage_count }}</span
+                >
+                <SourceBadge
+                  v-if="task.source !== 'manual'"
+                  data-testid="task-source"
+                  :source="task.source"
+                />
+                <UBadge
+                  v-if="overdue(task)"
+                  data-testid="task-overdue"
+                  color="error"
+                  variant="soft"
+                  size="sm"
+                  >已逾期</UBadge
+                >
                 <span v-if="task.is_parent" class="text-xs">進度 {{ progressText(task.id) }}</span>
               </div>
             </div>
 
-            <span data-testid="task-due" class="text-sm" :class="!task.due_date ? 'text-dimmed' : overdue(task) ? 'text-error font-semibold' : ''">
+            <span
+              data-testid="task-due"
+              class="text-sm"
+              :class="
+                !task.due_date ? 'text-dimmed' : overdue(task) ? 'text-error font-semibold' : ''
+              "
+            >
               {{ task.due_date ? compactDueDate(task.due_date) : '無期限' }}
             </span>
 
@@ -272,7 +321,9 @@ onMounted(async () => {
             <div class="flex flex-wrap items-center gap-1 justify-end">
               <UButton
                 v-if="task.is_parent"
-                :icon="expandedParents.has(task.id) ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'"
+                :icon="
+                  expandedParents.has(task.id) ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'
+                "
                 size="xs"
                 color="neutral"
                 variant="ghost"

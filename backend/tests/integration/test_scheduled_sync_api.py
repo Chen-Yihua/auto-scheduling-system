@@ -268,7 +268,7 @@ async def test_ac5_ac6_ac7_sixth_call_in_an_hour_is_429_and_syncs_nothing(monkey
     assert [r.status_code for r in responses[:5]] == [200] * 5
     assert responses[5].status_code == 429
     assert responses[5].json()["error_code"] == "RATE_LIMITED"
-    assert 60 < int(responses[5].headers["Retry-After"]) <= 3600  # 每小時的上限，不是每分鐘
+    assert 60 < int(responses[5].headers["Retry-After"]) <= 3600  # 每小時的上限，不是每分鐘或每天
     assert calls == ["sched-u1"] * 5
 
 

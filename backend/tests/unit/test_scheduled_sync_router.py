@@ -92,10 +92,3 @@ async def test_unexpected_exception_is_failed_and_logs_class_name_only(monkeypat
     assert any(USERS[0] in r.getMessage() and "github" in r.getMessage() and "RuntimeError" in r.getMessage()
                for r in caplog.records)
     assert "message-that-may-contain-secrets" not in caplog.text
-
-
-def test_scheduled_sync_endpoint_is_rate_limited():
-    """密鑰外洩時降低濫用：endpoint 限流 5/hour。"""
-    from core.rate_limit import limiter
-
-    assert [str(l.limit) for l in limiter._route_limits["routers.scheduled_sync.scheduled_sync"]] == ["5 per 1 hour"]

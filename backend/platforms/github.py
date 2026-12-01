@@ -113,7 +113,7 @@ class GithubPlatform(PlatformAdapter):
     sync_route_path = "/github/sync"
     response_model = GitHubIssue
     # GitHub search API 每分鐘只能 30 次，而每次請求至少會查 2 次（issue 和 PR）
-    rate_limit = "10/minute"
+    rate_limit = "10/hour"
 
     not_linked_detail = "No GitHub token linked"
     auth_failed_detail = "GitHub 授權已失效，請重新連結帳號"

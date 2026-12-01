@@ -330,14 +330,14 @@ async def test_get_not_linked():
 
 
 def test_each_platform_sync_endpoint_has_its_own_rate_limit_entry():
-    """AC26：只有 POST 限流；各平台函式名稱不同，各自登記自己的限流規則，計數不會共用。"""
+    """issue-100 需求 6：只有 POST 限流；各平台函式名稱不同，各自登記自己的限流規則，計數不會共用。"""
     from core.rate_limit import limiter
 
     registered = {name: [str(l.limit) for l in limits]
                   for name, limits in limiter._route_limits.items() if name.startswith("platforms.router.")}
 
     assert registered == {
-        "platforms.router.sync_github_items": ["10 per 1 minute"],
-        "platforms.router.sync_jira_items": ["30 per 1 minute"],
-        "platforms.router.sync_moodle_items": ["5 per 1 minute"],
+        "platforms.router.sync_github_items": ["10 per 1 hour"],
+        "platforms.router.sync_jira_items": ["10 per 1 hour"],
+        "platforms.router.sync_moodle_items": ["10 per 1 hour"],
     }

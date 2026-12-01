@@ -428,3 +428,35 @@ async def test_link_account_rate_limited_forwards_retry_after_seconds(monkeypatc
     assert res.status_code == 429
     assert res.json()["error_code"] == "RATE_LIMITED"
     assert res.headers.get("Retry-After") == retry_after
+
+
+@pytest.mark.asyncio
+async def test_ac11_create_linked_account_is_limited_to_10_per_hour(monkeypatch, logged_in_user, enabled_rate_limit):
+    """issue-100 AC11：同一個使用者一小時內第 11 次 POST /users/me/linked-accounts/ 回 429 RATE_LIMITED。"""
+    async def mock_create(clerk_id, account):
+        return {"id": f"{clerk_id}_github", "platform": "github", "status": "connected", "username": "mock_user"}
+
+    monkeypatch.setattr(linked_mod, "create_linked_account", mock_create)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        responses = [await ac.post("/users/me/linked-accounts/", json=test_account.model_dump()) for _ in range(11)]
+
+    assert [r.status_code for r in responses[:10]] == [201] * 10
+    assert responses[10].status_code == 429
+    assert responses[10].json()["error_code"] == "RATE_LIMITED"
+
+
+@pytest.mark.asyncio
+async def test_ac12_update_linked_account_is_limited_to_10_per_hour(monkeypatch, logged_in_user, enabled_rate_limit):
+    """issue-100 AC12：同一個使用者一小時內第 11 次 PATCH /users/me/linked-accounts/{platform} 回 429 RATE_LIMITED。"""
+    async def mock_update(clerk_id, platform, data):
+        return True
+
+    monkeypatch.setattr(linked_mod, "update_linked_account_by_clerk_id", mock_update)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        responses = [await ac.patch("/users/me/linked-accounts/github", json={"status": "connected"}) for _ in range(11)]
+
+    assert [r.status_code for r in responses[:10]] == [200] * 10
+    assert responses[10].status_code == 429
+    assert responses[10].json()["error_code"] == "RATE_LIMITED"

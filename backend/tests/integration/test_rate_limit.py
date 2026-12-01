@@ -9,9 +9,12 @@ from core.rate_limit import rate_limit_key, rate_limit_exceeded_handler
 
 # ========== rate_limit_key：純函式，不需要真的發請求 ==========
 
-def _fake_request(headers: dict, client_host: str = "1.2.3.4"):
+def _fake_request(headers: dict, client_host: str = "1.2.3.4", user_id: str | None = None):
     class FakeClient:
         host = client_host
+
+    class FakeState:
+        pass
 
     class FakeRequest:
         pass
@@ -19,11 +22,24 @@ def _fake_request(headers: dict, client_host: str = "1.2.3.4"):
     req = FakeRequest()
     req.headers = headers
     req.client = FakeClient()
+    req.state = FakeState()
+    if user_id:
+        req.state.clerk_user_id = user_id
     return req
 
 
-def test_rate_limit_key_uses_hashed_authorization_header_when_present():
-    """有 Authorization header 時，限流 key 是 token 的雜湊，不含明文 token。"""
+def test_rate_limit_key_uses_clerk_user_id_whatever_the_token_is():
+    """issue-100 需求 1：Clerk 登入驗證過（request.state 有使用者 id）時，換了 token 或來源 IP，key 仍是同一個使用者。"""
+    req1 = _fake_request({"Authorization": "Bearer abc123"}, user_id="user_1")
+    req2 = _fake_request({"Authorization": "Bearer xyz789"}, client_host="9.9.9.9", user_id="user_1")
+    other = _fake_request({"Authorization": "Bearer abc123"}, user_id="user_2")
+
+    assert rate_limit_key(req1) == rate_limit_key(req2) == "user:user_1"
+    assert rate_limit_key(other) != rate_limit_key(req1)
+
+
+def test_rate_limit_key_uses_hashed_authorization_header_when_no_user_id():
+    """issue-100 需求 2：沒有 Clerk 登入（例如定時同步）時，有 Authorization header 就用它的雜湊，限流 key 是 token 的雜湊，不含明文 token。"""
     req = _fake_request({"Authorization": "Bearer abc123"})
     key = rate_limit_key(req)
 
@@ -41,7 +57,7 @@ def test_rate_limit_key_same_token_produces_same_key():
 
 
 def test_rate_limit_key_different_tokens_produce_different_keys():
-    """不同 token 是不同使用者，key 要不同。"""
+    """沒有 Clerk 登入時，不同 token 的 key 要不同。"""
     req1 = _fake_request({"Authorization": "Bearer abc123"})
     req2 = _fake_request({"Authorization": "Bearer xyz789"})
 
@@ -89,6 +105,16 @@ def test_exceeding_limit_returns_429_with_friendly_body(limited_app):
     body = response.json()
     assert body["error_code"] == "RATE_LIMITED"
     assert "太頻繁" in body["detail"]
+
+
+def test_exceeding_limit_returns_retry_after_in_seconds(limited_app):
+    """issue-100 需求 18：429 帶 Retry-After，是距離可以再呼叫的秒數（1 到 60，因為上限是每分鐘）。"""
+    limited_app.get("/ping")
+    limited_app.get("/ping")
+    response = limited_app.get("/ping")
+
+    retry_after = response.headers["Retry-After"]
+    assert retry_after.isdigit() and 1 <= int(retry_after) <= 60
 
 
 def test_disabled_limiter_never_blocks():

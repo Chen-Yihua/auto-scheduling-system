@@ -80,6 +80,24 @@ def no_sync_after_link(monkeypatch):
     return calls
 
 
+def _fake_login(app, sub: str) -> dict:
+    """
+    用 dependency_overrides 假裝 sub 已登入。
+    和真的 get_current_clerk_user 一樣把使用者 id 存進 request.state，限流才會依使用者計算。
+    """
+    from fastapi import Request
+    from core.security import get_current_clerk_user
+
+    user = {"sub": sub}
+
+    async def fake_get_current_clerk_user(request: Request):
+        request.state.clerk_user_id = sub
+        return user
+
+    app.dependency_overrides[get_current_clerk_user] = fake_get_current_clerk_user
+    return user
+
+
 @pytest.fixture
 def logged_in_user():
     """
@@ -87,13 +105,27 @@ def logged_in_user():
     寫成 fixture 才能保證測試失敗時也會清掉，否則會影響後面驗證「未登入被擋」的測試。
     """
     from main import app
-    from core.security import get_current_clerk_user
 
-    user = {"sub": "test_user_123"}
-
-    async def fake_get_current_clerk_user():
-        return user
-
-    app.dependency_overrides[get_current_clerk_user] = fake_get_current_clerk_user
+    user = _fake_login(app, "test_user_123")
     yield user
     app.dependency_overrides.clear()
+
+
+@pytest.fixture
+def login_as(logged_in_user):
+    """換成另一個使用者登入，回傳 login_as(sub)；結束時由 logged_in_user 清掉。"""
+    from main import app
+
+    return lambda sub: _fake_login(app, sub)
+
+
+@pytest.fixture
+def enabled_rate_limit():
+    """開啟全域限流（conftest 預設關閉）；測試前後都清空次數。"""
+    from core.rate_limit import limiter
+
+    limiter.reset()
+    limiter.enabled = True
+    yield
+    limiter.enabled = False
+    limiter.reset()

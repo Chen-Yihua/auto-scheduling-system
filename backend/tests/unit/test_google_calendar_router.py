@@ -10,6 +10,7 @@ from core.error_codes import status_for_error_code
 from core.errors import AppError
 from services.google_oauth import UPSTREAM_DETAIL
 from tests.http_mock import mock_http
+from unittest.mock import MagicMock
 
 mock_user = {"sub": "uid123"}
 
@@ -26,7 +27,7 @@ async def test_get_calendars_returns_items(monkeypatch):
 
     monkeypatch.setattr(google_calendar_router, "list_calendars_for_user", mock_list_calendars)
 
-    result = await google_calendar_router.get_google_calendars(clerk_user=mock_user)
+    result = await google_calendar_router.get_google_calendars(request=MagicMock(), clerk_user=mock_user)
 
     assert result == {"items": [{"id": "cal1", "primary": True}]}
 
@@ -45,7 +46,7 @@ async def test_oauth_callback_happy_path_saves_token(monkeypatch):
     monkeypatch.setattr(google_calendar_router, "save_google_calendar_token", mock_save)
 
     payload = google_calendar_router.OAuthCallbackPayload(code="auth-code")
-    result = await google_calendar_router.oauth_callback(payload=payload, clerk_user=mock_user)
+    result = await google_calendar_router.oauth_callback(request=MagicMock(), payload=payload, clerk_user=mock_user)
 
     assert saved == {
         "clerk_id": "uid123",
@@ -67,7 +68,7 @@ async def test_oauth_callback_logs_error_when_google_unreachable(monkeypatch, ca
 
     with caplog.at_level(logging.ERROR, logger="routers.google_calendar"):
         with pytest.raises(AppError):
-            await google_calendar_router.oauth_callback(payload=payload, clerk_user=mock_user)
+            await google_calendar_router.oauth_callback(request=MagicMock(), payload=payload, clerk_user=mock_user)
 
     assert any("連線 Google Token Endpoint 失敗" in record.message for record in caplog.records)
 
@@ -96,6 +97,7 @@ async def test_oauth_callback_error_codes(monkeypatch, status_code, body, http_s
 
     with pytest.raises(AppError) as exc_info:
         await google_calendar_router.oauth_callback(
+            request=MagicMock(),
             payload=google_calendar_router.OAuthCallbackPayload(code="c"), clerk_user=mock_user)
 
     assert exc_info.value.error_code == error_code
@@ -115,6 +117,7 @@ async def test_oauth_callback_connection_errors(monkeypatch, error, error_code):
 
     with pytest.raises(AppError) as exc_info:
         await google_calendar_router.oauth_callback(
+            request=MagicMock(),
             payload=google_calendar_router.OAuthCallbackPayload(code="c"), clerk_user=mock_user)
 
     assert exc_info.value.error_code == error_code
@@ -127,6 +130,7 @@ async def test_oauth_callback_without_access_token_is_upstream_error(monkeypatch
 
     with pytest.raises(AppError) as exc_info:
         await google_calendar_router.oauth_callback(
+            request=MagicMock(),
             payload=google_calendar_router.OAuthCallbackPayload(code="c"), clerk_user=mock_user)
 
     assert exc_info.value.error_code == "UPSTREAM_ERROR"
@@ -155,6 +159,7 @@ async def test_oauth_callback_invalid_200_token_payload_is_fixed_upstream_error(
 
     with pytest.raises(AppError) as exc_info:
         await google_calendar_router.oauth_callback(
+            request=MagicMock(),
             payload=google_calendar_router.OAuthCallbackPayload(code="c"), clerk_user=mock_user
         )
 

@@ -511,3 +511,204 @@ async def test_issue32_ac9_query_apis_do_not_include_adjustments(logged_in_user,
     assert len(ours) == 4
     for task in [*ours, one_parent, one_subtask]:
         assert "priority_adjustments" not in task
+
+
+# ---------- Gemini 的限流（issue-100 需求 8～12）----------
+
+GEMINI_LIMIT_USER = "test_user_123"
+
+
+@pytest.fixture
+def fake_gemini(monkeypatch):
+    """換掉兩個呼叫 Gemini 的函式，記下被呼叫的次數；回傳 {"calls": [...]}。"""
+    calls = []
+
+    async def fake_task(title, description, hint=None):
+        calls.append("task")
+        return {"priority": "Low", "duration": 30, "reason": "測試"}
+
+    async def fake_subtasks(parent_title, parent_description, subtasks):
+        calls.append("subtasks")
+        return [{"priority": "Low", "duration": 30, "reason": "測試"} for _ in subtasks]
+
+    import routers.manual_task as manual_task_router
+    monkeypatch.setattr(manual_task_router, "infer_missing_task_fields", fake_task)
+    monkeypatch.setattr(manual_task_router, "infer_missing_subtask_fields", fake_subtasks)
+    return {"calls": calls}
+
+
+def _plain(**fields):
+    base = {"title": "限流 任務", "description": ""}
+    return {**base, **fields} if "subtasks" in fields else {**base, "status": "To Do", **fields}
+
+
+def _filled(**fields):
+    return _plain(priority="Low", duration=30, **fields)
+
+
+def _unfilled_stage(title="一"):
+    return {"title": f"限流 階段 {title}", "duration": 30}
+
+
+async def _post_task(ac, payload, headers=None):
+    return await ac.post("/manual-tasks/", json=payload, headers=headers or {})
+
+
+async def _use_up_gemini(ac, times=10):
+    for _ in range(times):
+        assert (await _post_task(ac, _plain())).status_code == 201
+
+
+@pytest.mark.asyncio
+async def test_ac13_ac14_ac15_eleventh_gemini_request_in_an_hour_is_429_without_gemini_or_task(
+    logged_in_user, enabled_rate_limit, fake_gemini,
+):
+    """AC13、AC14、AC15：一小時內第 11 次沒填優先度的建立請求回 429 RATE_LIMITED，不呼叫 Gemini，資料庫不新增任務。"""
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        statuses = [(await _post_task(ac, _plain())).status_code for _ in range(10)]
+        eleventh = await _post_task(ac, _plain())
+
+    assert statuses == [201] * 10
+    assert eleventh.status_code == 429
+    assert eleventh.json()["error_code"] == "RATE_LIMITED"
+    assert len(fake_gemini["calls"]) == 10
+    assert await db.manual_tasks.count_documents({"user_id": GEMINI_LIMIT_USER}) == 10
+
+
+@pytest.mark.asyncio
+async def test_ac38_gemini_limit_429_has_retry_after_within_an_hour(logged_in_user, enabled_rate_limit, fake_gemini):
+    """AC38：建立任務超過 Gemini 的次數回 429 時，Retry-After 是 1 到 3600 之間的整數。"""
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        await _use_up_gemini(ac)
+        eleventh = await _post_task(ac, _plain())
+
+    retry_after = eleventh.headers["Retry-After"]
+    assert eleventh.status_code == 429
+    assert retry_after.isdigit() and 1 <= int(retry_after) <= 3600
+
+
+@pytest.mark.asyncio
+async def test_ac16_filled_request_after_limit_is_201(logged_in_user, enabled_rate_limit, fake_gemini):
+    """AC16：已用完 10 次後，優先度與所需時間都填了的建立請求回 201，不呼叫 Gemini。"""
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        await _use_up_gemini(ac)
+        calls_before = len(fake_gemini["calls"])
+        res = await _post_task(ac, _filled())
+
+    assert res.status_code == 201
+    assert len(fake_gemini["calls"]) == calls_before
+
+
+@pytest.mark.asyncio
+async def test_ac17_filled_requests_are_not_counted(logged_in_user, enabled_rate_limit, fake_gemini):
+    """AC17：先送 10 次兩個欄位都填的請求，再送沒填優先度的請求回 201，並呼叫 Gemini 1 次。"""
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        filled = [(await _post_task(ac, _filled())).status_code for _ in range(10)]
+        calls_after_filled = len(fake_gemini["calls"])
+        unfilled = await _post_task(ac, _plain())
+
+    assert filled == [201] * 10 and calls_after_filled == 0
+    assert unfilled.status_code == 201
+    assert fake_gemini["calls"] == ["task"]
+
+
+@pytest.mark.asyncio
+async def test_ac18_ac19_ac20_batch_with_unfilled_stages_counts_once(logged_in_user, enabled_rate_limit, fake_gemini):
+    """AC18、AC19、AC20：帶 3 個沒填優先度子任務的建立請求整批算一次：10 次都 201，第 11 次 429；子任務都填了的仍 201。"""
+    unfilled = _plain(subtasks=[_unfilled_stage("一"), _unfilled_stage("二"), _unfilled_stage("三")])
+    all_filled = _plain(subtasks=[{"title": "限流 階段 好", "priority": "Low", "duration": 30}])
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        statuses = [(await _post_task(ac, unfilled)).status_code for _ in range(10)]
+        eleventh = await _post_task(ac, unfilled)
+        filled = await _post_task(ac, all_filled)
+
+    assert statuses == [201] * 10
+    assert fake_gemini["calls"] == ["subtasks"] * 10
+    assert eleventh.status_code == 429
+    assert filled.status_code == 201
+
+
+@pytest.mark.asyncio
+async def test_ac49_adding_a_filled_stage_after_limit_is_201(logged_in_user, enabled_rate_limit, fake_gemini):
+    """AC49：已用完 10 次後，新增優先度與所需時間都填了的階段回 201，不呼叫 Gemini。"""
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        task_id = (await _post_task(ac, _filled())).json()["id"]
+        await _use_up_gemini(ac)
+        calls_before = len(fake_gemini["calls"])
+        res = await ac.post(f"/manual-tasks/{task_id}/subtasks", json={"title": "限流 階段", "priority": "Low", "duration": 30})
+
+    assert res.status_code == 201, res.text
+    assert len(fake_gemini["calls"]) == calls_before
+
+
+@pytest.mark.asyncio
+async def test_ac21_both_endpoints_share_the_ten_gemini_requests(logged_in_user, enabled_rate_limit, fake_gemini):
+    """AC21：POST /manual-tasks/ 與 POST /manual-tasks/{id}/subtasks 合計 10 次會呼叫 Gemini 的請求後，兩個 endpoint 的第 11 次都回 429。"""
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        task_id = (await _post_task(ac, _filled())).json()["id"]
+        for i in range(10):
+            if i % 2 == 0:
+                res = await _post_task(ac, _plain())
+            else:
+                res = await ac.post(f"/manual-tasks/{task_id}/subtasks", json={"title": f"限流 階段 {i}", "duration": 30})
+            assert res.status_code == 201, res.text
+        create = await _post_task(ac, _plain())
+        add_stage = await ac.post(f"/manual-tasks/{task_id}/subtasks", json={"title": "限流 階段 多", "duration": 30})
+
+    assert create.status_code == 429
+    assert add_stage.status_code == 429
+
+
+@pytest.mark.asyncio
+async def test_ac22_idempotent_resend_is_not_counted(logged_in_user, enabled_rate_limit, fake_gemini):
+    """AC22：用相同 Idempotency-Key 重送已成功的請求不算進次數：1 次加重送 5 次，再送 9 次不同 key 的，共 10 次 Gemini 額度全部成功。"""
+    headers = {"Idempotency-Key": "limit-key-1"}
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        first = await _post_task(ac, _plain(), headers)
+        resent = [await _post_task(ac, _plain(), headers) for _ in range(5)]
+        others = [(await _post_task(ac, _plain(), {"Idempotency-Key": f"limit-key-{i}"})).status_code for i in range(2, 11)]
+        eleventh = await _post_task(ac, _plain(), {"Idempotency-Key": "limit-key-11"})
+
+    assert first.status_code == 201
+    assert [r.json()["id"] for r in resent] == [first.json()["id"]] * 5
+    assert others == [201] * 9
+    assert eleventh.status_code == 429
+    assert len(fake_gemini["calls"]) == 10
+
+
+@pytest.mark.asyncio
+async def test_ac23_request_failing_after_gemini_still_counts(logged_in_user, enabled_rate_limit, fake_gemini):
+    """AC23：呼叫 Gemini 之後驗證失敗（400）的請求仍算進次數：1 次 400 加 9 次 201 之後，第 10 次回 429。"""
+    conflicting = _plain(subtasks=[
+        {"title": "限流 階段 一", "priority": "Low", "duration": 30},
+        {"title": "限流 階段 二", "priority": "High"},
+    ])
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        failed = await _post_task(ac, conflicting)
+        later = [(await _post_task(ac, _plain())).status_code for _ in range(9)]
+        tenth = await _post_task(ac, _plain())
+
+    assert failed.status_code == 400
+    assert fake_gemini["calls"][0] == "subtasks"
+    assert later == [201] * 9
+    assert tenth.status_code == 429
+
+
+@pytest.mark.asyncio
+async def test_ac24_create_is_limited_to_20_per_minute_even_when_filled(logged_in_user, enabled_rate_limit, fake_gemini):
+    """AC24：同一個使用者一分鐘內第 21 次 POST /manual-tasks/（兩個欄位都填）回 429。"""
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        statuses = [(await _post_task(ac, _filled())).status_code for _ in range(21)]
+
+    assert statuses == [201] * 20 + [429]
+
+
+@pytest.mark.asyncio
+async def test_ac25_gemini_limit_is_off_when_rate_limit_disabled(logged_in_user, fake_gemini):
+    """AC25：DISABLE_RATE_LIMIT=true（測試預設）時，送出 11 次沒填優先度的建立請求，每一次都回 201。"""
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        statuses = [(await _post_task(ac, _plain())).status_code for _ in range(11)]
+
+    assert statuses == [201] * 11

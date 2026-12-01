@@ -44,7 +44,7 @@ pytest                     # 全部（CI 用這個）
 | linked account | ✅ | ✅ | ✅ | `_scenario`、`_secrets`、`test_linked_account_sync_scenario.py`（連結後同步） |
 | manual task | ✅ | ✅ | ✅ | `_scenario`、`test_task_inference.py` |
 | user | ✅ | — | ✅ | `test_user_webhook.py` |
-| PR review webhook | — | ✅（`test_pr_review_webhook.py`） | — | |
+| PR review webhook | — | ✅（`test_pr_review_webhook.py`） | ✅（`test_pr_review_webhook_api.py`，只測限流） | |
 
 `—` 代表沒有獨立的測試檔（該層沒有額外分支，或已由其他測試涵蓋）。
 
@@ -54,7 +54,7 @@ pytest                     # 全部（CI 用這個）
 
 - `integration/`（走 HTTP）：`test_db_error_handling.py`（資料庫例外集中處理：連線類錯誤 503、其他 500）、
   `test_unhandled_error_handling.py`（兜底：沒預期的例外回帶 CORS 的 JSON 500）、
-  `test_cors.py`、`test_rate_limit.py`。
+  `test_cors.py`、`test_rate_limit.py`、`test_google_endpoints_rate_limit_api.py`（可能呼叫 Google 的 8 個 endpoint 的限流）。
 - `unit/`（不走 HTTP）：`test_security.py`（登入驗證）、`test_cache.py`、`test_crypto.py`、
   `test_db_indexes.py`、`test_app_lifespan.py`（app 啟動時建立連線、關閉時釋放）、`test_platform_sync.py`、`test_logging.py`、`test_ci_env_requirements.py`、
   `test_datetimes.py`（時間轉成帶時區的 UTC）等。
@@ -77,6 +77,7 @@ pytest                     # 全部（CI 用這個）
 ## 共用工具
 
 - `conftest.py` 的 `logged_in_user` fixture：假裝已登入的使用者（`{"sub": "test_user_123"}`），測試結束後一定會還原。需要「已登入」時把它加進測試函式的參數，或在檔案開頭寫 `pytestmark = pytest.mark.usefixtures("logged_in_user")`。不想登入（測「沒登入被擋」）就不要用它。
+- `conftest.py` 的 `login_as` fixture：換成另一個使用者登入，用在要測「依使用者計算」的測試。`enabled_rate_limit` fixture：開啟全域限流（預設關閉），測試前後都清空次數。
 - `conftest.py` 的 `no_sync_after_link` fixture：連結或更新帳號後的同步換成假的，回傳被同步的 `(平台, 使用者)` 清單。
 - `http_mock.py`：`mock_http(monkeypatch, 結果)` 換掉對外 HTTP。結果可以是固定的 `httpx.Response`、要丟的 httpx 例外，或依請求決定結果的函式；回傳收到的請求清單。
 - `integration/platform_http_fakes.py`：外部平台 API 測試共用的帳號資料、假回應內容（`response`）與不等重試的設定。

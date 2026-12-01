@@ -1,7 +1,7 @@
 import logging
 from typing import cast
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from crud.google_tokens import save_google_calendar_token, is_google_calendar_connected
@@ -11,6 +11,7 @@ from services.google_calendar import list_calendars_for_user
 from services.google_errors import google_detail, is_rate_limited, rate_limit_headers
 from services.google_oauth import google_oauth_error, google_token_payload
 from services.google_calendar_client import GOOGLE_HTTP_TIMEOUT
+from core.rate_limit import limiter
 from core.security import get_current_clerk_user
 import httpx
 import os
@@ -44,7 +45,9 @@ def _token_exchange_error(response: httpx.Response) -> AppError:
 
 
 @router.post("/callback")
+@limiter.limit("10/minute")
 async def oauth_callback(
+    request: Request,
     payload: OAuthCallbackPayload,
     clerk_user: dict = Depends(get_current_clerk_user)
 ):
@@ -86,6 +89,7 @@ async def get_google_calendar_status(clerk_user: dict = Depends(get_current_cler
     return {"connected": connected}
 
 @router.get("/calendars")
-async def get_google_calendars(clerk_user: dict = Depends(get_current_clerk_user)):
+@limiter.limit("10/minute")
+async def get_google_calendars(request: Request, clerk_user: dict = Depends(get_current_clerk_user)):
     calendars = await list_calendars_for_user(clerk_user["sub"])
     return {"items": calendars}

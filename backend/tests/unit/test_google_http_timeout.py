@@ -10,6 +10,7 @@ from core.database import db
 import routers.google_calendar as google_calendar_router
 import services.google_calendar_client as gcal
 from tests.http_mock import mock_http
+from unittest.mock import MagicMock
 
 # httpx 預設 5 秒；DNS 卡住的時間剛好也是 5 秒，要明顯大於它才夠
 MIN_CONNECT_TIMEOUT_SECONDS = 10
@@ -52,6 +53,7 @@ async def test_oauth_callback_uses_relaxed_timeout(monkeypatch):
     monkeypatch.setattr(google_calendar_router, "save_google_calendar_token", mock_save)
 
     result = await google_calendar_router.oauth_callback(
+        request=MagicMock(),
         payload=google_calendar_router.OAuthCallbackPayload(code="auth-code"),
         clerk_user={"sub": "uid123"},
     )

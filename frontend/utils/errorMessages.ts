@@ -3,7 +3,7 @@
 
 // 錯誤物件形狀不一（FetchError、Response 等），只描述會讀到的欄位
 type ErrorLike = {
-  response?: { status?: number };
+  response?: { status?: number; headers?: { get(name: string): string | null } };
   status?: number;
   statusCode?: number;
   data?: { error_code?: unknown; detail?: unknown };
@@ -25,8 +25,23 @@ export function isRateLimitedError(error: unknown): boolean {
   return getErrorStatus(error) === 429;
 }
 
+const RATE_LIMITED_TITLE = '請求太頻繁，請稍後再試';
+
+// 後端限流的 Retry-After 是秒數；0、沒帶或不是整數（例如日期格式）時回傳 undefined
+function getRetryAfterSeconds(error: unknown): number | undefined {
+  const value = (error as ErrorLike | null | undefined)?.response?.headers
+    ?.get('retry-after')
+    ?.trim();
+  if (!value || !/^\d+$/.test(value)) return undefined;
+  const seconds = Number(value);
+  return seconds > 0 ? seconds : undefined;
+}
+
 export function getFriendlyErrorTitle(error: unknown, fallbackTitle: string): string {
-  return isRateLimitedError(error) ? '請求太頻繁，請稍後再試' : fallbackTitle;
+  if (!isRateLimitedError(error)) return fallbackTitle;
+  // 沒有 error_code 的 429 不是本後端回的，Retry-After 的意思不確定，不換算
+  const seconds = getErrorCode(error) ? getRetryAfterSeconds(error) : undefined;
+  return seconds ? `請求太頻繁，請在約 ${Math.ceil(seconds / 60)} 分鐘後再試` : RATE_LIMITED_TITLE;
 }
 
 // 拿已存的第三方憑證抓資料時被拒、權限不足或憑證無法讀取，要請使用者重新連結

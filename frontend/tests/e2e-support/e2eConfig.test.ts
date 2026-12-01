@@ -194,6 +194,7 @@ describe('buildConfig：E2E 的環境', () => {
       MONGO_URI: 'mongodb://127.0.0.1:27018',
       MONGO_DB: 'auto_scheduling_e2e',
       REDIS_URL: '',
+      DISABLE_RATE_LIMIT: 'true',
       CLERK_ISSUER: 'https://example.clerk.accounts.dev',
       CLERK_JWKS_URL: 'https://example.clerk.accounts.dev/.well-known/jwks.json',
       CORS_ALLOWED_ORIGINS: 'http://127.0.0.1:3100',

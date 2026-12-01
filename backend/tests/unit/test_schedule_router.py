@@ -3,6 +3,7 @@ import logging
 import pytest
 from core.errors import AppError
 import pytest_asyncio
+from unittest.mock import MagicMock
 from datetime import datetime, timezone
 from pydantic import ValidationError
 
@@ -34,7 +35,7 @@ async def test_suggest_schedule_combines_tasks_and_free_slots(monkeypatch):
     monkeypatch.setattr(schedule_router, "get_all_schedulable_items", mock_get_tasks)
     monkeypatch.setattr(schedule_router, "get_free_slots_for_user", mock_get_free_slots)
 
-    result = await schedule_router.suggest_schedule(clerk_user=mock_user)
+    result = await schedule_router.suggest_schedule(request=MagicMock(), clerk_user=mock_user)
 
     assert len(result["scheduled"]) == 1
     assert result["scheduled"][0]["task_id"] == "t1"  # 高優先權先排
@@ -54,7 +55,7 @@ async def test_suggest_schedule_handles_no_tasks(monkeypatch):
     monkeypatch.setattr(schedule_router, "get_all_schedulable_items", mock_get_tasks)
     monkeypatch.setattr(schedule_router, "get_free_slots_for_user", mock_get_free_slots)
 
-    result = await schedule_router.suggest_schedule(clerk_user=mock_user)
+    result = await schedule_router.suggest_schedule(request=MagicMock(), clerk_user=mock_user)
 
     assert result["scheduled"] == []
     assert result["unscheduled"] == []
@@ -79,7 +80,7 @@ async def test_suggest_schedule_returns_clean_500_when_build_suggestion_fails(mo
 
     with caplog.at_level(logging.ERROR, logger="routers.schedule"):
         with pytest.raises(AppError) as exc_info:
-            await schedule_router.suggest_schedule(clerk_user=mock_user)
+            await schedule_router.suggest_schedule(request=MagicMock(), clerk_user=mock_user)
 
     assert exc_info.value.error_code == "INTERNAL_ERROR"
     assert exc_info.value.detail == "產生排程建議失敗，請稍後再試"
@@ -104,7 +105,7 @@ async def test_suggest_schedule_returns_clean_500_when_apply_blocked_periods_fai
     monkeypatch.setattr(schedule_router, "apply_blocked_periods", mock_apply_blocked_periods)
 
     with pytest.raises(AppError) as exc_info:
-        await schedule_router.suggest_schedule(clerk_user=mock_user)
+        await schedule_router.suggest_schedule(request=MagicMock(), clerk_user=mock_user)
 
     assert exc_info.value.error_code == "INTERNAL_ERROR"
     assert exc_info.value.detail == "產生排程建議失敗，請稍後再試"
@@ -144,7 +145,7 @@ async def test_suggest_schedule_passes_preferences_through_to_blocking_and_build
         daily_max_minutes=240,
         timezone="Asia/Taipei",
     )
-    await schedule_router.suggest_schedule(preferences=preferences, clerk_user=mock_user)
+    await schedule_router.suggest_schedule(request=MagicMock(), preferences=preferences, clerk_user=mock_user)
 
     assert captured["blocked_recurring"] == [{"days_of_week": [5, 6], "all_day": True, "start_time": None, "end_time": None}]
     assert captured["blocked_exceptions"] == []
@@ -187,7 +188,7 @@ async def test_suggest_schedule_saves_what_the_user_sees_as_a_snapshot(monkeypat
     monkeypatch.setattr(schedule_router, "get_all_schedulable_items", mock_get_tasks)
     monkeypatch.setattr(schedule_router, "get_free_slots_for_user", mock_get_free_slots)
 
-    await schedule_router.suggest_schedule(preferences=SchedulePreferences(), clerk_user=mock_user)
+    await schedule_router.suggest_schedule(request=MagicMock(), preferences=SchedulePreferences(), clerk_user=mock_user)
 
     snapshot = await cache_get(schedule_router._suggestion_snapshot_key(mock_user["sub"]))
     assert [item["task_id"] for item in snapshot] == ["t1"]
@@ -232,7 +233,7 @@ async def test_confirm_schedule_writes_the_snapshot_without_recomputing(monkeypa
     monkeypatch.setattr(schedule_router, "build_schedule_suggestion", fail_if_recomputed)
     monkeypatch.setattr(schedule_router, "create_calendar_events_for_scheduled_tasks", mock_create_events)
 
-    result = await schedule_router.confirm_schedule(clerk_user=mock_user)
+    result = await schedule_router.confirm_schedule(request=MagicMock(), clerk_user=mock_user)
 
     assert [item["task_id"] for item in captured["scheduled"]] == ["manual:t1"]
     assert captured["scheduled"][0]["start"] == datetime(2030, 1, 1, 9, 0, tzinfo=timezone.utc)
@@ -272,7 +273,7 @@ async def test_confirm_schedule_reports_items_that_can_no_longer_be_written(monk
     monkeypatch.setattr(schedule_router, "get_free_slots_for_user", mock_get_free_slots)
     monkeypatch.setattr(schedule_router, "create_calendar_events_for_scheduled_tasks", mock_create_events)
 
-    result = await schedule_router.confirm_schedule(clerk_user=mock_user)
+    result = await schedule_router.confirm_schedule(request=MagicMock(), clerk_user=mock_user)
 
     assert [item["task_id"] for item in captured["scheduled"]] == ["manual:ok"]
     assert {f["task_id"]: f["reason"] for f in result["failed"]} == {
@@ -290,7 +291,7 @@ async def test_confirm_schedule_returns_409_when_suggestion_expired(monkeypatch,
     monkeypatch.setattr(schedule_router, "create_calendar_events_for_scheduled_tasks", fail)
 
     with pytest.raises(AppError) as exc_info:
-        await schedule_router.confirm_schedule(clerk_user=mock_user)
+        await schedule_router.confirm_schedule(request=MagicMock(), clerk_user=mock_user)
 
     assert exc_info.value.error_code == "SUGGESTION_EXPIRED"
     assert exc_info.value.detail == "排程建議已過期，請重新產生"
@@ -527,7 +528,7 @@ async def test_ac24_suggest_asks_google_for_latest_time_of_previous_stage_event(
     monkeypatch.setattr(schedule_router, "get_free_slots_for_user", mock_get_free_slots)
     monkeypatch.setattr(schedule_router, "get_calendar_event_ends", mock_event_ends)
 
-    result = await schedule_router.suggest_schedule(preferences=SchedulePreferences(), clerk_user=mock_user)
+    result = await schedule_router.suggest_schedule(request=MagicMock(), preferences=SchedulePreferences(), clerk_user=mock_user)
 
     assert asked == [["ev-1"]]
     assert result["scheduled"][0]["task_id"] == "manual:s2"
@@ -550,7 +551,7 @@ async def test_suggest_does_not_call_google_events_when_no_stage_waits_on_a_cale
     monkeypatch.setattr(schedule_router, "get_free_slots_for_user", mock_get_free_slots)
     monkeypatch.setattr(schedule_router, "get_calendar_event_ends", fail_if_called)
 
-    result = await schedule_router.suggest_schedule(preferences=SchedulePreferences(), clerk_user=mock_user)
+    result = await schedule_router.suggest_schedule(request=MagicMock(), preferences=SchedulePreferences(), clerk_user=mock_user)
 
     assert [i["task_id"] for i in result["scheduled"]] == ["t1"]
 
@@ -601,7 +602,7 @@ async def test_ac26_confirm_skips_later_stage_when_previous_stage_write_fails(mo
     monkeypatch.setattr(calendar_service, "create_calendar_event", mock_create_event)
     monkeypatch.setattr(calendar_service, "set_calendar_event_id_for_composite", mock_set_event_id)
 
-    result = await schedule_router.confirm_schedule(clerk_user=mock_user)
+    result = await schedule_router.confirm_schedule(request=MagicMock(), clerk_user=mock_user)
 
     assert written == ["其他"]
     reasons = {f["task_id"]: f["reason"] for f in result["failed"]}
@@ -674,6 +675,7 @@ async def _event_id(task_id):
 
 async def _resolve(reschedule=(), delete=()):
     return await schedule_router.resolve_removed_events(
+        MagicMock(),
         ResolveRemovedEventsInput(reschedule=list(reschedule), delete=list(delete)), clerk_user=REMOVED_USER,
     )
 
@@ -692,7 +694,7 @@ async def test_issue42_ac1_ac2_removed_events_lists_items_whose_event_was_delete
     })
     removed_google["gone"] = {"ev-gone", "ev-gh"}
 
-    result = await schedule_router.list_removed_events(clerk_user=REMOVED_USER)
+    result = await schedule_router.list_removed_events(request=MagicMock(), clerk_user=REMOVED_USER)
 
     assert sorted(item["id"] for item in result) == ["github:4201", "manual:gone"]
 
@@ -706,7 +708,7 @@ async def test_issue42_ac3_done_parent_and_unscheduled_items_are_not_asked_to_go
     await _manual("parent-with-id", "ev-parent", is_parent=True, subtask_ids=[])
     removed_google["gone"] = {"ev-done", "ev-parent", "ev-scheduled"}
 
-    result = await schedule_router.list_removed_events(clerk_user=REMOVED_USER)
+    result = await schedule_router.list_removed_events(request=MagicMock(), clerk_user=REMOVED_USER)
 
     assert removed_google["queried"] == ["ev-scheduled"]
     assert [item["id"] for item in result] == ["manual:scheduled"]
@@ -720,7 +722,7 @@ async def test_issue42_ac7_removed_stage_lists_later_scheduled_stages_not_alread
     ])
     removed_google["gone"] = {"ev-1", "ev-3"}
 
-    result = {item["id"]: item for item in await schedule_router.list_removed_events(clerk_user=REMOVED_USER)}
+    result = {item["id"]: item for item in await schedule_router.list_removed_events(request=MagicMock(), clerk_user=REMOVED_USER)}
 
     assert [s["stage"] for s in result["manual:p-1"]["later_stages"]] == [2, 6]
     assert [s["task_id"] for s in result["manual:p-1"]["later_stages"]] == ["manual:p-2", "manual:p-6"]
@@ -950,7 +952,7 @@ async def _scheduled(task_id, event_id, **extra):
 
 
 async def _reschedule(*task_ids):
-    return await schedule_router.reschedule_tasks(RescheduleTasksInput(task_ids=list(task_ids)), clerk_user=REMOVED_USER)
+    return await schedule_router.reschedule_tasks(MagicMock(), RescheduleTasksInput(task_ids=list(task_ids)), clerk_user=REMOVED_USER)
 
 
 @pytest.mark.asyncio

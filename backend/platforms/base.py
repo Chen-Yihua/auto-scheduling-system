@@ -24,7 +24,7 @@ class PlatformAdapter:
     route_path: str                   # GET 讀資料庫裡的項目，例如 "/github/issues"，前端已經在用，不能隨便改
     sync_route_path: str              # POST 立即同步，例如 "/github/sync"
     response_model: type
-    rate_limit: Optional[str] = None  # 立即同步的限流，例如 "5/minute"；None 表示不限流
+    rate_limit: Optional[str] = None  # 立即同步的限流，例如 "10/hour"；None 表示不限流
 
     # ---------- 錯誤訊息（前端會直接顯示）----------
     not_linked_detail: str

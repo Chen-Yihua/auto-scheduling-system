@@ -4,7 +4,7 @@
 - 等級：高風險（改變多個 endpoint 防濫用的限流保護，包括計算次數的單位，屬於「其他安全性」；Gemini 的計次涉及同時送達的請求）
 - 規格審查：有
 - issue：[#100](https://github.com/Chen-Yihua/auto-scheduling-system/issues/100)、[#122](https://github.com/Chen-Yihua/auto-scheduling-system/issues/122)
-- PR：#NN
+- PR：[#197](https://github.com/Chen-Yihua/auto-scheduling-system/pull/197)
 
 ## 簡短說明
 

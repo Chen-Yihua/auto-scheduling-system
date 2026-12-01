@@ -42,7 +42,7 @@ npm install
 npm run dev
 ```
 
-其他常用指令：`npm run lint`（ESLint）、`npm run format`（Prettier）、`npm run build`（正式建置）。
+其他常用指令：`npm run lint`（ESLint）、`npm run format`（Prettier 格式化）、`npm run format:check`（檢查格式，CI 也會跑）、`npm run build`（正式建置）。
 
 > ⚠️ **開著 `npm run dev` 的時候，不要跑 `npm run build`**：它會改寫 `.nuxt` 資料夾，開發伺服器會因此壞掉（錯誤訊息像 `Package import specifier "#internal/nuxt/paths" is not defined`）。壞掉時停掉開發伺服器，刪掉 `.nuxt` 和 `.output`，重新 `npm run dev` 即可。`npm run test:e2e` 的 build 放在 `.nuxt-e2e`、`.output-e2e`，開著 `npm run dev` 也能跑。
 

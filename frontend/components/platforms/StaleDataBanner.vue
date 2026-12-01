@@ -7,7 +7,7 @@ const props = defineProps<{
   syncedAt: string | null;
   hasItems: boolean;
   authError?: boolean;
-  platformLabel?: string // 例如 'GitHub'、'Jira'、'Moodle'，用來組出授權失效的提示文字
+  platformLabel?: string; // 例如 'GitHub'、'Jira'、'Moodle'，用來組出授權失效的提示文字
 }>();
 
 const message = computed(() => {

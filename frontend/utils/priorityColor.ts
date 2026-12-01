@@ -4,4 +4,4 @@ export const priorityColors: Record<string, string> = {
   High: 'var(--color-palette-4)',
   Medium: 'var(--color-sand-300)',
   Low: 'var(--color-fern-300)',
-}
+};

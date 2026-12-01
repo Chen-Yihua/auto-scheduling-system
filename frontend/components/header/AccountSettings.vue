@@ -27,15 +27,17 @@ const copyKey = (platform: string, key: string, isMasked?: boolean) => {
     });
     return;
   }
-  navigator.clipboard.writeText(key).then(() => {
-    copiedKey.value = platform
-    setTimeout(() => (copiedKey.value = null), 2000)
-  }).catch((err) => {
-    console.error('Failed to copy key: ', err)
-  })
-}
+  navigator.clipboard
+    .writeText(key)
+    .then(() => {
+      copiedKey.value = platform;
+      setTimeout(() => (copiedKey.value = null), 2000);
+    })
+    .catch((err) => {
+      console.error('Failed to copy key: ', err);
+    });
+};
 </script>
-
 
 <template>
   <header>
@@ -70,11 +72,7 @@ const copyKey = (platform: string, key: string, isMasked?: boolean) => {
               >
                 刪除
               </UButton>
-              <UButton
-                size="sm"
-                color="primary"
-                @click="() => openEdit(keyItem)"
-              >
+              <UButton size="sm" color="primary" @click="() => openEdit(keyItem)">
                 重新連結
               </UButton>
             </div>
@@ -83,13 +81,13 @@ const copyKey = (platform: string, key: string, isMasked?: boolean) => {
           <template v-else-if="keyItem.value && !keyItem.editing">
             <div class="flex items-center gap-2 mb-2">
               <UAvatar v-if="keyItem.avatar" :src="keyItem.avatar" size="sm" />
-              <span v-if="keyItem.username" class="text-sm text-toned">{{
-                keyItem.username
-              }}</span>
+              <span v-if="keyItem.username" class="text-sm text-toned">{{ keyItem.username }}</span>
             </div>
 
             <div class="grid grid-cols-[1fr_auto_auto] gap-x-2 items-center">
-              <div class="text-sm text-dimmed truncate">****{{ keyItem.value.slice(-4) ?? '' }}</div>
+              <div class="text-sm text-dimmed truncate">
+                ****{{ keyItem.value.slice(-4) ?? '' }}
+              </div>
               <UButton
                 v-if="!keyItem.isMasked"
                 size="sm"
@@ -98,15 +96,14 @@ const copyKey = (platform: string, key: string, isMasked?: boolean) => {
                 title="複製金鑰（僅限剛建立/更新時）"
                 @click="() => copyKey(keyItem.platform, keyItem.value ?? '', keyItem.isMasked)"
               />
-              <span v-else class="text-xs text-dimmed whitespace-nowrap" title="金鑰已隱藏，如需複製請重新輸入">
+              <span
+                v-else
+                class="text-xs text-dimmed whitespace-nowrap"
+                title="金鑰已隱藏，如需複製請重新輸入"
+              >
                 已隱藏
               </span>
-              <UButton
-                size="sm"
-                color="primary"
-                @click="() => openEdit(keyItem)"
-                > 編輯
-              </UButton>
+              <UButton size="sm" color="primary" @click="() => openEdit(keyItem)"> 編輯 </UButton>
             </div>
           </template>
 
@@ -128,7 +125,11 @@ const copyKey = (platform: string, key: string, isMasked?: boolean) => {
                 :type="keyItem.showPassword ? 'text' : 'password'"
                 size="sm"
                 variant="outline"
-                :placeholder="keyItem.platform === 'jira' && keyItem.value && !keyItem.needsReauth ? '留空表示 API Key 不變' : '請輸入 API Token 或 Base64'"
+                :placeholder="
+                  keyItem.platform === 'jira' && keyItem.value && !keyItem.needsReauth
+                    ? '留空表示 API Key 不變'
+                    : '請輸入 API Token 或 Base64'
+                "
                 :ui="{ trailing: 'pe-1', base: 'w-full' }"
               >
                 <template #trailing>
@@ -136,7 +137,11 @@ const copyKey = (platform: string, key: string, isMasked?: boolean) => {
                     variant="link"
                     size="xs"
                     :icon="keyItem.showPassword ? 'i-lucide-eye-off' : 'i-lucide-eye'"
-                    @click="() => { keyItem.showPassword = !keyItem.showPassword }"
+                    @click="
+                      () => {
+                        keyItem.showPassword = !keyItem.showPassword;
+                      }
+                    "
                   />
                 </template>
               </UInput>
@@ -161,17 +166,23 @@ const copyKey = (platform: string, key: string, isMasked?: boolean) => {
                 :type="keyItem.showPassword ? 'text' : 'password'"
                 size="sm"
                 variant="outline"
-                :placeholder="keyItem.value && !keyItem.needsReauth ? '留空表示密碼不變' : '請輸入 Moodle 密碼'"
+                :placeholder="
+                  keyItem.value && !keyItem.needsReauth ? '留空表示密碼不變' : '請輸入 Moodle 密碼'
+                "
                 :ui="{ trailing: 'pe-1', base: 'w-full' }"
               >
                 <template #trailing>
-                    <UButton
-                      variant="link"
-                      size="xs"
-                      :icon="keyItem.showPassword ? 'i-lucide-eye-off' : 'i-lucide-eye'"
-                      @click="() => { keyItem.showPassword = !keyItem.showPassword }"
-                    />
-                  </template>
+                  <UButton
+                    variant="link"
+                    size="xs"
+                    :icon="keyItem.showPassword ? 'i-lucide-eye-off' : 'i-lucide-eye'"
+                    @click="
+                      () => {
+                        keyItem.showPassword = !keyItem.showPassword;
+                      }
+                    "
+                  />
+                </template>
               </UInput>
               <p
                 v-if="keyItem.platform === 'moodle' && keyItem.value && !keyItem.needsReauth"
@@ -205,8 +216,12 @@ const copyKey = (platform: string, key: string, isMasked?: boolean) => {
                   :loading="keyItem.loading"
                   :disabled="
                     (keyItem.platform === 'github' && !keyItem.inputValue) ||
-                    (keyItem.platform === 'jira' && (!keyItem.domain || ((!keyItem.value || keyItem.needsReauth) && !keyItem.inputValue))) ||
-                    (keyItem.platform === 'moodle' && (!keyItem.inputValue || ((!keyItem.value || keyItem.needsReauth) && !keyItem.password)))
+                    (keyItem.platform === 'jira' &&
+                      (!keyItem.domain ||
+                        ((!keyItem.value || keyItem.needsReauth) && !keyItem.inputValue))) ||
+                    (keyItem.platform === 'moodle' &&
+                      (!keyItem.inputValue ||
+                        ((!keyItem.value || keyItem.needsReauth) && !keyItem.password)))
                   "
                   @click="() => saveKey(keyItem)"
                 >
@@ -221,7 +236,12 @@ const copyKey = (platform: string, key: string, isMasked?: boolean) => {
           <UButton color="primary" icon="i-lucide-calendar" @click="goToGoogleAuth">
             {{ googleCalendarConnected ? '重新連接 Google Calendar' : '連接 Google Calendar' }}
           </UButton>
-          <UBadge v-if="googleCalendarConnected" color="success" variant="subtle" icon="i-lucide-check">
+          <UBadge
+            v-if="googleCalendarConnected"
+            color="success"
+            variant="subtle"
+            icon="i-lucide-check"
+          >
             已連接
           </UBadge>
         </div>

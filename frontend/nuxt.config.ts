@@ -38,9 +38,11 @@ export default defineNuxtConfig({
   // Clerk 的登入視窗、帳號設定視窗用主色
   clerk: { appearance: { variables: { colorPrimary: '#56717f' } } },
   icon: {
-    customCollections: [{
-      prefix: 'custom',
-      dir: './assets/icons'
-    }]
-  }
+    customCollections: [
+      {
+        prefix: 'custom',
+        dir: './assets/icons',
+      },
+    ],
+  },
 });

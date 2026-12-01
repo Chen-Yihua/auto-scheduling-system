@@ -12,7 +12,7 @@ const isCollapsed = ref(true);
 async function fetchData() {
   try {
     error.value = null;
-    
+
     data.value = await $fetch<DailyChallenge>('/api/leetcode');
   } catch (e: unknown) {
     const msg = e instanceof Error ? e.message : '發生未知錯誤';
@@ -32,42 +32,37 @@ onMounted(() => {
 });
 
 const fullLink = computed(() =>
-  data.value?.link
-    ? new URL(data.value.link, 'https://leetcode.com/').href
-    : '#'
-)
+  data.value?.link ? new URL(data.value.link, 'https://leetcode.com/').href : '#',
+);
 
 const difficultyColor = (difficulty: string | undefined) => {
   switch (difficulty) {
     case 'Easy':
-      return 'success'
+      return 'success';
     case 'Medium':
-      return 'warning'
+      return 'warning';
     case 'Hard':
-      return 'error'
+      return 'error';
     default:
-      return 'neutral'
+      return 'neutral';
   }
-}
+};
 
-const SPLITTER = '<p>&nbsp;</p>'
+const SPLITTER = '<p>&nbsp;</p>';
 
 const mainContent = computed(() => {
-  const content = data.value?.question.content ?? ''
-  const index = content.indexOf(SPLITTER)
-  if (index === -1) return content
-  return content.slice(0, index).trim()
-})
+  const content = data.value?.question.content ?? '';
+  const index = content.indexOf(SPLITTER);
+  if (index === -1) return content;
+  return content.slice(0, index).trim();
+});
 
 const exampleContent = computed(() => {
-  const content = data.value?.question.content ?? ''
-  const index = content.indexOf(SPLITTER)
-  if (index === -1) return ''
-  return content.slice(index).trim()
-})
-
-
-
+  const content = data.value?.question.content ?? '';
+  const index = content.indexOf(SPLITTER);
+  if (index === -1) return '';
+  return content.slice(index).trim();
+});
 </script>
 
 <template>
@@ -90,7 +85,12 @@ const exampleContent = computed(() => {
           <UBadge :color="difficultyColor(data?.question.difficulty)" variant="soft">
             {{ leetcodeDifficultyLabel(data?.question.difficulty) }}
           </UBadge>
-          <UBadge v-for="tag in data?.question.topicTags" :key="tag.slug" color="neutral" variant="soft">
+          <UBadge
+            v-for="tag in data?.question.topicTags"
+            :key="tag.slug"
+            color="neutral"
+            variant="soft"
+          >
             {{ tag.name }}
           </UBadge>
         </div>
@@ -102,9 +102,15 @@ const exampleContent = computed(() => {
 
       <UCollapsible v-model="isCollapsed" class="mt-4">
         <UButton
-          variant="ghost" color="neutral" size="xs"
+          variant="ghost"
+          color="neutral"
+          size="xs"
           :icon="isCollapsed ? 'i-lucide-chevron-down' : 'i-lucide-chevron-up'"
-          @click="() => { isCollapsed = !isCollapsed }"
+          @click="
+            () => {
+              isCollapsed = !isCollapsed;
+            }
+          "
         >
           {{ isCollapsed ? '顯示範例' : '收合' }}
         </UButton>

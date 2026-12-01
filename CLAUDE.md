@@ -11,7 +11,7 @@
 cd backend && pyright && pytest
 
 # 前端
-cd frontend && npm run lint && npm run typecheck && npm run test
+cd frontend && npm run format:check && npm run lint && npm run typecheck && npm run test
 ```
 
 - 前端型別檢查用 `npm run typecheck`（`vue-tsc --noEmit`，不寫檔，dev server 開著也能跑）；不要用 `nuxi typecheck`，它會重新產生 `.nuxt`。

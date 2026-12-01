@@ -86,85 +86,96 @@ describe('useUserSync：登入後確認並建立後端使用者', () => {
   });
 
   it('建立時根本連不上伺服器（網路錯誤）也要讓使用者知道', async () => {
-    fetchSpy.mockResolvedValueOnce(response(404)).mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    fetchSpy
+      .mockResolvedValueOnce(response(404))
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'));
 
-    await useUserSync().ensureUserRecord(clerkUser)
+    await useUserSync().ensureUserRecord(clerkUser);
 
-    expect(toastSpy.add).toHaveBeenCalledTimes(1)
-    expect(toastSpy.add.mock.calls[0][0].description).toContain('無法連線到伺服器')
-  })
+    expect(toastSpy.add).toHaveBeenCalledTimes(1);
+    expect(toastSpy.add.mock.calls[0][0].description).toContain('無法連線到伺服器');
+  });
 
   it('連「確認使用者是否存在」都失敗（伺服器錯誤）只是背景檢查，不打斷使用者、也不亂建立', async () => {
-    replies(500)
+    replies(500);
 
-    await useUserSync().ensureUserRecord(clerkUser)
+    await useUserSync().ensureUserRecord(clerkUser);
 
-    expect(fetchSpy).toHaveBeenCalledTimes(1) // 沒有進到建立那一步
-    expect(toastSpy.add).not.toHaveBeenCalled()
-  })
+    expect(fetchSpy).toHaveBeenCalledTimes(1); // 沒有進到建立那一步
+    expect(toastSpy.add).not.toHaveBeenCalled();
+  });
 
   it('確認使用者時連不上伺服器，一樣安靜，不跳提示', async () => {
-    fetchSpy.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    fetchSpy.mockRejectedValueOnce(new TypeError('Failed to fetch'));
 
-    await useUserSync().ensureUserRecord(clerkUser)
+    await useUserSync().ensureUserRecord(clerkUser);
 
-    expect(toastSpy.add).not.toHaveBeenCalled()
-  })
+    expect(toastSpy.add).not.toHaveBeenCalled();
+  });
 
   it('拿不到登入憑證時什麼都不做（不打後端、不跳提示）', async () => {
-    tokenSpy.mockRejectedValueOnce(new Error('no session'))
+    tokenSpy.mockRejectedValueOnce(new Error('no session'));
 
-    await useUserSync().ensureUserRecord(clerkUser)
+    await useUserSync().ensureUserRecord(clerkUser);
 
-    expect(fetchSpy).not.toHaveBeenCalled()
-    expect(toastSpy.add).not.toHaveBeenCalled()
-  })
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(toastSpy.add).not.toHaveBeenCalled();
+  });
 
   it('同時觸發兩次只會跑一輪，已確認過的使用者之後不會再打後端', async () => {
-    replies(404, 200)
-    const { ensureUserRecord } = useUserSync()
+    replies(404, 200);
+    const { ensureUserRecord } = useUserSync();
 
-    await Promise.all([ensureUserRecord(clerkUser), ensureUserRecord(clerkUser)])
-    expect(fetchSpy).toHaveBeenCalledTimes(2) // GET + POST 各一次，不是兩倍
+    await Promise.all([ensureUserRecord(clerkUser), ensureUserRecord(clerkUser)]);
+    expect(fetchSpy).toHaveBeenCalledTimes(2); // GET + POST 各一次，不是兩倍
 
-    await ensureUserRecord(clerkUser)
-    expect(fetchSpy).toHaveBeenCalledTimes(2) // 已確認過，不再打
-  })
+    await ensureUserRecord(clerkUser);
+    expect(fetchSpy).toHaveBeenCalledTimes(2); // 已確認過，不再打
+  });
 
   it('建立失敗的下次觸發會再試一次，這次成功就不再跳提示', async () => {
-    replies(404, 503, 404, 200)
-    const { ensureUserRecord } = useUserSync()
+    replies(404, 503, 404, 200);
+    const { ensureUserRecord } = useUserSync();
 
-    await ensureUserRecord(clerkUser)
-    expect(toastSpy.add).toHaveBeenCalledTimes(1)
+    await ensureUserRecord(clerkUser);
+    expect(toastSpy.add).toHaveBeenCalledTimes(1);
 
-    await ensureUserRecord(clerkUser)
-    expect(fetchSpy).toHaveBeenCalledTimes(4)
-    expect(toastSpy.add).toHaveBeenCalledTimes(1) // 沒有新增提示
-  })
+    await ensureUserRecord(clerkUser);
+    expect(fetchSpy).toHaveBeenCalledTimes(4);
+    expect(toastSpy.add).toHaveBeenCalledTimes(1); // 沒有新增提示
+  });
 
   describe('依 error_code 判斷（#77）', () => {
     const withCode = (status: number, errorCode: string) =>
-      ({ ok: false, status, json: async () => ({ detail: 'x', error_code: errorCode }) }) as unknown as Response
+      ({
+        ok: false,
+        status,
+        json: async () => ({ detail: 'x', error_code: errorCode }),
+      }) as unknown as Response;
 
     it.each([
       [403, 'UNAUTHENTICATED', '登入狀態驗證失敗'],
       [500, 'SERVICE_UNAVAILABLE', '資料庫暫時無法使用'],
       [503, 'INTERNAL_ERROR', '伺服器發生錯誤'],
-    ])('AC12：建立失敗時依 error_code 說明原因（狀態碼 %i、%s）', async (status, code, expectedText) => {
-      fetchSpy.mockResolvedValueOnce(response(404)).mockResolvedValueOnce(withCode(status, code))
+    ])(
+      'AC12：建立失敗時依 error_code 說明原因（狀態碼 %i、%s）',
+      async (status, code, expectedText) => {
+        fetchSpy.mockResolvedValueOnce(response(404)).mockResolvedValueOnce(withCode(status, code));
 
-      await useUserSync().ensureUserRecord(clerkUser)
+        await useUserSync().ensureUserRecord(clerkUser);
 
-      expect(toastSpy.add.mock.calls[0][0].description).toContain(expectedText)
-    })
+        expect(toastSpy.add.mock.calls[0][0].description).toContain(expectedText);
+      },
+    );
 
     it('AC12：建立時回 ALREADY_EXISTS → 當成已註冊，不跳提示', async () => {
-      fetchSpy.mockResolvedValueOnce(response(404)).mockResolvedValueOnce(withCode(409, 'ALREADY_EXISTS'))
+      fetchSpy
+        .mockResolvedValueOnce(response(404))
+        .mockResolvedValueOnce(withCode(409, 'ALREADY_EXISTS'));
 
-      await useUserSync().ensureUserRecord(clerkUser)
+      await useUserSync().ensureUserRecord(clerkUser);
 
-      expect(toastSpy.add).not.toHaveBeenCalled()
-    })
-  })
-})
+      expect(toastSpy.add).not.toHaveBeenCalled();
+    });
+  });
+});

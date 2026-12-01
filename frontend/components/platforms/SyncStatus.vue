@@ -11,7 +11,9 @@ defineProps<{
 
 <template>
   <div class="flex items-center justify-between gap-2 mb-2 text-xs text-muted">
-    <span data-testid="synced-at">{{ syncedAt ? `上次同步：${formatRelativeTime(syncedAt)}` : '尚未同步' }}</span>
+    <span data-testid="synced-at">{{
+      syncedAt ? `上次同步：${formatRelativeTime(syncedAt)}` : '尚未同步'
+    }}</span>
     <UButton
       v-if="onSync"
       data-testid="sync-now"

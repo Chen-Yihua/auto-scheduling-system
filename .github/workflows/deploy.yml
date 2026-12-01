@@ -66,6 +66,8 @@ jobs:
           # setup-node 不吃 working-directory，lock 檔不在 repo 根目錄要明確指定
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci
+      # 格式檢查不需要 .nuxt，放在 prepare:ci 之前，格式錯時最快失敗
+      - run: npm run format:check
       # lint 與 typecheck 都依賴 .nuxt 產生的設定，要放在這步之後
       - run: npm run prepare:ci
       - run: npm run lint

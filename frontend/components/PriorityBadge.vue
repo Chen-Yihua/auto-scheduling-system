@@ -3,9 +3,11 @@ import { computed } from 'vue';
 import { priorityLabel } from '~/utils/labels';
 import { priorityColors } from '~/utils/priorityColor';
 
-const props = defineProps<{ priority: string | null | undefined }>()
+const props = defineProps<{ priority: string | null | undefined }>();
 
-const background = computed(() => (props.priority ? priorityColors[props.priority] : undefined) ?? 'var(--ui-bg-elevated)')
+const background = computed(
+  () => (props.priority ? priorityColors[props.priority] : undefined) ?? 'var(--ui-bg-elevated)',
+);
 </script>
 
 <template>

@@ -22,22 +22,26 @@ const stubs = {
 describe('LoginRequiredCard.vue', () => {
   it('顯示跟真實卡片一樣的標題與圖示，內容區放提示文字', () => {
     const wrapper = mount(LoginRequiredCard, {
-      props: { title: 'GitHub 參與項目', icon: 'mdi:github', message: '登入後即可查看 GitHub 參與項目' },
+      props: {
+        title: 'GitHub 參與項目',
+        icon: 'mdi:github',
+        message: '登入後即可查看 GitHub 參與項目',
+      },
       global: { stubs },
-    })
+    });
 
-    expect(wrapper.text()).toContain('GitHub 參與項目')
-    expect(wrapper.find('i').attributes('data-icon')).toBe('mdi:github')
+    expect(wrapper.text()).toContain('GitHub 參與項目');
+    expect(wrapper.find('i').attributes('data-icon')).toBe('mdi:github');
     // 提示的樣式要跟「尚未綁定」的提示一樣（置中、灰色小字）
-    expect(wrapper.find('.text-center').text()).toBe('登入後即可查看 GitHub 參與項目')
-  })
+    expect(wrapper.find('.text-center').text()).toBe('登入後即可查看 GitHub 參與項目');
+  });
 
   it('有指定 iconClass 時套用在圖示上（例如 Jira 的藍色）', () => {
     const wrapper = mount(LoginRequiredCard, {
       props: { title: 'Jira 指派任務', icon: 'mdi:jira', iconClass: 'text-blue-500', message: 'x' },
       global: { stubs },
-    })
+    });
 
-    expect(wrapper.find('i').classes()).toContain('text-blue-500')
-  })
-})
+    expect(wrapper.find('i').classes()).toContain('text-blue-500');
+  });
+});

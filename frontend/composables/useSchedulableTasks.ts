@@ -3,7 +3,13 @@ import { useAuth } from '@clerk/vue';
 import { createSharedComposable } from '@vueuse/core';
 import type { SchedulableTask } from '@/types/schedulableTask';
 import type { RescheduleTasksResult } from '@/types/schedule';
-import { describeError, getFriendlyErrorTitle, getErrorDetail, isAuthError, logApiError } from '@/utils/errorMessages';
+import {
+  describeError,
+  getFriendlyErrorTitle,
+  getErrorDetail,
+  isAuthError,
+  logApiError,
+} from '@/utils/errorMessages';
 import type { RescheduleOutcome } from '@/utils/rescheduleToasts';
 import { useGoogleCalendar } from '@/composables/useGoogleCalendar';
 
@@ -95,7 +101,10 @@ function useSchedulableTasksImpl() {
   };
 
   // 外部平台任務的小表單用：儲存截止日期與時長。失敗時跳通知並回傳 false
-  const saveTaskFields = async (taskId: string, fields: { due_date: string | null; duration: number | null }) => {
+  const saveTaskFields = async (
+    taskId: string,
+    fields: { due_date: string | null; duration: number | null },
+  ) => {
     try {
       const token = await getToken.value();
       if (!token) throw new Error('找不到 JWT');

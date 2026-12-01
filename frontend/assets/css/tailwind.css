@@ -23,18 +23,18 @@
   --text-3xl: 2.125rem;
   --text-3xl--line-height: 1.25;
 
-  --color-palette-1: #7E9BAB;
-  --color-palette-2: #ABC3C8;
-  --color-palette-3: #D6E2DF;
-  --color-palette-4: #DCA8B0;
-  --color-palette-5: #75927D;
+  --color-palette-1: #7e9bab;
+  --color-palette-2: #abc3c8;
+  --color-palette-3: #d6e2df;
+  --color-palette-4: #dca8b0;
+  --color-palette-5: #75927d;
 
   /* 主色：400 是 palette-1；500 加深，實心按鈕配白字才讀得清楚 */
   --color-steel-50: #f5f7f8;
   --color-steel-100: #e8edf0;
   --color-steel-200: #d1dbe1;
   --color-steel-300: #b4c5ce;
-  --color-steel-400: #7E9BAB;
+  --color-steel-400: #7e9bab;
   --color-steel-500: #56717f;
   --color-steel-600: #4a626e;
   --color-steel-700: #3f535e;
@@ -48,7 +48,7 @@
   --color-blush-200: #f2e0e3;
   --color-blush-300: #ebcdd1;
   --color-blush-400: #e3b9c0;
-  --color-blush-500: #DCA8B0;
+  --color-blush-500: #dca8b0;
   --color-blush-600: #bb8f96;
   --color-blush-700: #9a767b;
   --color-blush-800: #795c61;
@@ -61,7 +61,7 @@
   --color-haze-200: #e1e9eb;
   --color-haze-300: #cedcdf;
   --color-haze-400: #bccfd3;
-  --color-haze-500: #ABC3C8;
+  --color-haze-500: #abc3c8;
   --color-haze-600: #91a6aa;
   --color-haze-700: #78888c;
   --color-haze-800: #5e6b6e;
@@ -74,7 +74,7 @@
   --color-fern-200: #cdd8d0;
   --color-fern-300: #afc0b4;
   --color-fern-400: #91a897;
-  --color-fern-500: #75927D;
+  --color-fern-500: #75927d;
   --color-fern-600: #637c6a;
   --color-fern-700: #526658;
   --color-fern-800: #405045;

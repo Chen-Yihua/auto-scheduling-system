@@ -1,4 +1,3 @@
-
 export interface ConferenceProperties {
   allowedConferenceSolutionTypes: string[];
 }

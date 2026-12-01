@@ -2,16 +2,16 @@
 import { computed } from 'vue';
 import { taskStatusLabel } from '~/utils/labels';
 
-const props = defineProps<{ status: string }>()
+const props = defineProps<{ status: string }>();
 
 // 完成狀態用圓點＋文字，和旁邊優先級的色塊分開，不會看成同一種東西
 const dots: Record<string, string> = {
   'To Do': 'ring-2 ring-inset ring-ash-400',
   'In Progress': 'bg-palette-1',
   Done: 'bg-palette-5',
-}
+};
 
-const dot = computed(() => dots[props.status] ?? 'bg-ash-300')
+const dot = computed(() => dots[props.status] ?? 'bg-ash-300');
 </script>
 
 <template>

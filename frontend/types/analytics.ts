@@ -15,13 +15,13 @@ export interface PriorityStat {
 }
 
 export interface WeeklyCompletion {
-  week_start: string // YYYY-MM-DD，使用者時區的週一
+  week_start: string; // YYYY-MM-DD，使用者時區的週一
   completed: number;
   completed_minutes: number;
 }
 
 export interface ProductivitySummary {
-  generated_at: string // ISO 8601，UTC
+  generated_at: string; // ISO 8601，UTC
   total: number;
   done: number;
   // 0 到 1；沒有任何項目時是 null

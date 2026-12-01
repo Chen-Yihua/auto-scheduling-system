@@ -22,13 +22,13 @@
 
 複製 `.env.example` 成 `frontend/.env`，把值填齊：
 
-| 變數 | 必填 | 說明 |
-|---|---|---|
-| `NUXT_PUBLIC_CLERK_PUBLISHABLE_KEY` | ✅ | Clerk 的 Publishable key |
-| `NUXT_CLERK_SECRET_KEY` | ✅ | Clerk 的 Secret key，要跟上面那把來自**同一個 Clerk 專案**，且跟後端用同一個專案 |
-| `NUXT_PUBLIC_API_BASE_URL` | | 後端 API 網址，預設 `http://localhost:8000` |
-| `NUXT_PUBLIC_FRONTEND_URL` | | 前端自己的網址（Google 授權完成後導回用），預設 `http://localhost:3000` |
-| `GOOGLE_CLIENT_ID` | | Google Calendar 授權用，跟後端同一個；沒設定就無法連接 Google Calendar |
+| 變數                                | 必填 | 說明                                                                             |
+| ----------------------------------- | ---- | -------------------------------------------------------------------------------- |
+| `NUXT_PUBLIC_CLERK_PUBLISHABLE_KEY` | ✅   | Clerk 的 Publishable key                                                         |
+| `NUXT_CLERK_SECRET_KEY`             | ✅   | Clerk 的 Secret key，要跟上面那把來自**同一個 Clerk 專案**，且跟後端用同一個專案 |
+| `NUXT_PUBLIC_API_BASE_URL`          |      | 後端 API 網址，預設 `http://localhost:8000`                                      |
+| `NUXT_PUBLIC_FRONTEND_URL`          |      | 前端自己的網址（Google 授權完成後導回用），預設 `http://localhost:3000`          |
+| `GOOGLE_CLIENT_ID`                  |      | Google Calendar 授權用，跟後端同一個；沒設定就無法連接 Google Calendar           |
 
 沒有設定 Clerk 的兩把金鑰，網站會無法登入。
 
@@ -42,7 +42,9 @@ npm install
 npm run dev
 ```
 
-其他常用指令：`npm run lint`（ESLint）、`npm run format`（Prettier）、`npm run build`（正式建置）。
+其他常用指令：`npm run lint`（ESLint）、`npm run format`（Prettier 格式化）、`npm run format:check`（檢查格式，CI 也會跑）、`npm run build`（正式建置）。
+
+本機 `git blame` 要跳過格式化的 commit，在 repo 根目錄執行一次 `git config blame.ignoreRevsFile .git-blame-ignore-revs`（git 不會自動讀這個檔案，只有 GitHub 的 blame 畫面會）。
 
 > ⚠️ **開著 `npm run dev` 的時候，不要跑 `npm run build`**：它會改寫 `.nuxt` 資料夾，開發伺服器會因此壞掉（錯誤訊息像 `Package import specifier "#internal/nuxt/paths" is not defined`）。壞掉時停掉開發伺服器，刪掉 `.nuxt` 和 `.output`，重新 `npm run dev` 即可。`npm run test:e2e` 的 build 放在 `.nuxt-e2e`、`.output-e2e`，開著 `npm run dev` 也能跑。
 
@@ -60,6 +62,7 @@ npm run coverage    # 單元測試 + 覆蓋率報表
   - 後端 API：用 `vi.stubGlobal('$fetch', ...)` 換掉。假的錯誤用 `tests/support/fetchError.ts` 的 `apiError('REAUTH_REQUIRED')` 產生：它用 ofetch 的 `createFetchError` 建立，狀態碼照後端的 error_code 對照表；要測狀態碼跟 error_code 不一致的情況才用 `httpError(status, data)`。
   - 登入：用 `vi.mock('@clerk/vue', ...)` 換掉。原始碼從 `@clerk/vue` 明確 import `useAuth`、`useUser`，這樣 mock 才攔得到。
 - **E2E 測試**（`tests/e2e/`）：用 `@playwright/test` 執行。Playwright 自己 build 並啟動前端（port 3100）、後端（port 8001）、MongoDB（port 27018）與假的 Google 日曆伺服器（port 8002，讓排程不連真的 Google），再開一個真的 headless 瀏覽器操作頁面；不連開發用的後端、資料庫、Redis，也不連 Cloud Run，所以開著 `npm run dev` 也能跑。
+
   - **本機執行步驟**：
     1. `npm install`，再 `npx playwright install chromium` 安裝瀏覽器。
     2. 後端依賴已安裝（repo 根目錄的 `.venv`，見 [backend/README.md](../backend/README.md)）；後端用 `.venv/bin/python`，沒有 `.venv` 時用 `python`，也可以用環境變數 `E2E_PYTHON` 指定。
@@ -93,6 +96,7 @@ npm run coverage    # 單元測試 + 覆蓋率報表
     ```
 
     這個使用者必須存在於上面那組 Clerk 金鑰所屬的專案裡。沒有設定時，登入與登入後的測試會自動跳過（不會讓整個測試失敗）。CI 上這個變數和 Clerk 金鑰都存在 GitHub repo 的 Actions secrets 裡。
+
   - 登入狀態存在 `.auth-e2e/storageState.json`（不進版控）。
   - 本機測試失敗時，`test-results/<測試名稱>/` 會留下截圖（`.png`）、錄影（`.webm`）與 `trace.zip`，通過的測試不留。
     1. UI 模式一律錄 trace。

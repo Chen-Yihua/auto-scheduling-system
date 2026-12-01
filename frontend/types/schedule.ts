@@ -68,12 +68,12 @@ export interface ResolveRemovedEventsResult {
 export interface BlockedRecurringRule {
   days_of_week: number[];
   all_day: boolean;
-  start_time: string | null // "HH:MM"
+  start_time: string | null; // "HH:MM"
   end_time: string | null;
 }
 
 export interface BlockedException {
-  start: string // ISO
+  start: string; // ISO
   end: string;
 }
 

@@ -4,7 +4,7 @@ import { shallowMount, flushPromises, enableAutoUnmount } from '@vue/test-utils'
 import { ref, h, defineComponent } from 'vue';
 
 import TaskForm from '~/components/tasks/TaskForm.vue';
-import { apiError } from '~/tests/support/fetchError'
+import { apiError } from '~/tests/support/fetchError';
 
 vi.stubGlobal('useRuntimeConfig', () => ({ public: { apiBaseUrl: 'http://api' } }));
 
@@ -22,15 +22,28 @@ const linkedKeys = ref([
   { platform: 'jira', value: 'KEY****', domain: 'team.atlassian.net' },
   { platform: 'moodle', value: 'PW****' },
 ]);
-vi.stubGlobal('useLinkedAccount', () => ({ keys: linkedKeys, fetchKeys: vi.fn().mockResolvedValue(undefined) }));
+vi.stubGlobal('useLinkedAccount', () => ({
+  keys: linkedKeys,
+  fetchKeys: vi.fn().mockResolvedValue(undefined),
+}));
 
 const fetchRaw = vi.fn();
 vi.stubGlobal('$fetch', Object.assign(vi.fn(), { raw: (...args: unknown[]) => fetchRaw(...args) }));
-const ok = (data: unknown[]) => ({ _data: data, headers: new Headers({ 'X-Synced-At': '2026-11-14T05:00:00Z' }) });
+const ok = (data: unknown[]) => ({
+  _data: data,
+  headers: new Headers({ 'X-Synced-At': '2026-11-14T05:00:00Z' }),
+});
 
 vi.mock('~/composables/useTaskForm', async () => {
   const { ref } = await import('vue');
-  return { useTaskForm: () => ({ user: ref({ id: 'u1' }), all_tasks: ref([]), startEditTask: vi.fn(), showEditModal: ref(false) }) };
+  return {
+    useTaskForm: () => ({
+      user: ref({ id: 'u1' }),
+      all_tasks: ref([]),
+      startEditTask: vi.fn(),
+      showEditModal: ref(false),
+    }),
+  };
 });
 
 const fetchSchedulableTasksSpy = vi.fn();
@@ -47,7 +60,12 @@ vi.mock('~/composables/useSchedulableTasks', async () => {
 });
 
 const uiStubs = {
-  UCard: defineComponent({ setup: (_p, { slots }) => () => h('div', [slots.header?.(), slots.default?.()]) }),
+  UCard: defineComponent({
+    setup:
+      (_p, { slots }) =>
+      () =>
+        h('div', [slots.header?.(), slots.default?.()]),
+  }),
   UIcon: true,
   UBadge: true,
   USkeleton: true,
@@ -87,11 +105,13 @@ describe('tasks/TaskForm.vue 立即同步', () => {
     await flushPromises();
 
     const posted = fetchRaw.mock.calls.map(([url, options]) => [url, options.method]);
-    expect(posted).toEqual(expect.arrayContaining([
-      ['http://api/github/sync', 'POST'],
-      ['http://api/jira/sync', 'POST'],
-      ['http://api/moodle/sync', 'POST'],
-    ]));
+    expect(posted).toEqual(
+      expect.arrayContaining([
+        ['http://api/github/sync', 'POST'],
+        ['http://api/jira/sync', 'POST'],
+        ['http://api/moodle/sync', 'POST'],
+      ]),
+    );
     expect(posted).toHaveLength(3);
     expect(toastSpy.add).toHaveBeenCalledTimes(1);
     expect(toastSpy.add.mock.calls[0]![0].title).toContain('Jira');

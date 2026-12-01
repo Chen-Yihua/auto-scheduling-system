@@ -84,10 +84,14 @@ function errorCodeOf(data: unknown): string | undefined {
 }
 
 // ofetch 的 hook 不能回傳新的回應，只能設定 retry、retryStatusCodes、retryDelay，由 ofetch 在 onError 讀
-function applyRetryDecision(context: FetchContext, apiBaseUrl: string, currentHref: () => string): void {
-  if (!isBackendRequest(requestUrl(context.request), apiBaseUrl, currentHref())) return
-  const options = context.options as RetryOptions
-  const attempt = options[ATTEMPT_FIELD] ?? 1
+function applyRetryDecision(
+  context: FetchContext,
+  apiBaseUrl: string,
+  currentHref: () => string,
+): void {
+  if (!isBackendRequest(requestUrl(context.request), apiBaseUrl, currentHref())) return;
+  const options = context.options as RetryOptions;
+  const attempt = options[ATTEMPT_FIELD] ?? 1;
   const decision = decideRetry({
     method: (options.method ?? 'GET').toUpperCase(),
     hasIdempotencyKey: new Headers(options.headers).has('Idempotency-Key'),
@@ -95,20 +99,23 @@ function applyRetryDecision(context: FetchContext, apiBaseUrl: string, currentHr
     errorCode: errorCodeOf(context.response?._data),
     retryAfter: context.response?.headers.get('Retry-After'),
     attempt,
-  })
+  });
   if (!decision.retry) {
-    options.retry = false
-    return
+    options.retry = false;
+    return;
   }
-  options.retry = 1
+  options.retry = 1;
   // 沒有收到回應時 ofetch 以 500 判斷要不要重送
-  options.retryStatusCodes = [context.response?.status ?? 500]
-  options.retryDelay = decision.delayMs
-  options[ATTEMPT_FIELD] = attempt + 1
+  options.retryStatusCodes = [context.response?.status ?? 500];
+  options.retryDelay = decision.delayMs;
+  options[ATTEMPT_FIELD] = attempt + 1;
 }
 
 // 傳給 $fetch.create；不設 retry、retryStatusCodes、retryDelay 的預設值，非本後端的請求才會維持 ofetch 的預設
-export function backendRetryFetchOptions(apiBaseUrl: string, currentHref: () => string): FetchOptions {
-  const hook = (context: FetchContext) => applyRetryDecision(context, apiBaseUrl, currentHref)
-  return { onRequestError: hook, onResponseError: hook }
+export function backendRetryFetchOptions(
+  apiBaseUrl: string,
+  currentHref: () => string,
+): FetchOptions {
+  const hook = (context: FetchContext) => applyRetryDecision(context, apiBaseUrl, currentHref);
+  return { onRequestError: hook, onResponseError: hook };
 }

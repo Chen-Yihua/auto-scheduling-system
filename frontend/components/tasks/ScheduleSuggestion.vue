@@ -5,24 +5,28 @@ import PriorityBadge from '~/components/PriorityBadge.vue';
 import { useSchedule } from '~/composables/useSchedule';
 
 // 排程精靈的第 3 步；「重新產生」交給精靈回到第 1 步
-const emit = defineEmits<{ regenerate: [] }>()
+const emit = defineEmits<{ regenerate: [] }>();
 
-const { loading, scheduled, unscheduled, notLinked, confirming, confirmSchedule } = useSchedule()
-
+const { loading, scheduled, unscheduled, notLinked, confirming, confirmSchedule } = useSchedule();
 
 // 跨日時才重複顯示日期
 const formatRange = (start: string, end: string) => {
-  const startDate = new Date(start)
-  const endDate = new Date(end)
-  const sameDay = startDate.toDateString() === endDate.toDateString()
-  const startText = startDate.toLocaleString()
-  const endText = sameDay ? endDate.toLocaleTimeString() : endDate.toLocaleString()
-  return `${startText} - ${endText}`
-}
+  const startDate = new Date(start);
+  const endDate = new Date(end);
+  const sameDay = startDate.toDateString() === endDate.toDateString();
+  const startText = startDate.toLocaleString();
+  const endText = sameDay ? endDate.toLocaleTimeString() : endDate.toLocaleString();
+  return `${startText} - ${endText}`;
+};
 </script>
 
 <template>
-  <UCard :ui="{ root: 'lg:min-h-0 lg:flex lg:flex-col', body: 'lg:flex-1 lg:min-h-0 lg:overflow-y-auto' }">
+  <UCard
+    :ui="{
+      root: 'lg:min-h-0 lg:flex lg:flex-col',
+      body: 'lg:flex-1 lg:min-h-0 lg:overflow-y-auto',
+    }"
+  >
     <template #header>
       <div class="flex flex-wrap items-center justify-between gap-2">
         <CardTitle icon="i-lucide-calendar-clock" title="排程建議" />
@@ -76,9 +80,13 @@ const formatRange = (start: string, end: string) => {
           >
             <div class="flex items-center gap-2 min-w-0">
               <PriorityBadge :priority="item.priority" />
-              <span class="text-sm line-clamp-2 break-words text-balance min-w-0">{{ item.title }}</span>
+              <span class="text-sm line-clamp-2 break-words text-balance min-w-0">{{
+                item.title
+              }}</span>
             </div>
-            <span class="text-xs text-muted whitespace-nowrap ml-2">{{ formatRange(item.start, item.end) }}</span>
+            <span class="text-xs text-muted whitespace-nowrap ml-2">{{
+              formatRange(item.start, item.end)
+            }}</span>
           </div>
         </div>
       </div>
@@ -93,7 +101,9 @@ const formatRange = (start: string, end: string) => {
           >
             <div class="flex items-center gap-2 min-w-0">
               <PriorityBadge :priority="item.priority" />
-              <span class="text-sm line-clamp-2 break-words text-balance min-w-0">{{ item.title }}</span>
+              <span class="text-sm line-clamp-2 break-words text-balance min-w-0">{{
+                item.title
+              }}</span>
             </div>
             <div class="text-xs text-muted mt-1">{{ item.reason }}</div>
           </div>

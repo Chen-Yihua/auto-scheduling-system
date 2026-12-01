@@ -288,6 +288,55 @@ describe('usePlatformItems：依 error_code 判斷與最近一次已知的結果
     expect(items.value).toEqual([]);
     expect(unavailable.value).toBe(true);
   });
+
+  it('issue #80 AC1：先由立即同步得到授權已失效（沒有舊資料），之後帳號檢查失敗 → 維持授權已失效', async () => {
+    fetchRawSpy.mockRejectedValueOnce(apiError('REAUTH_REQUIRED'));
+    const { fetchItems, syncNow, authError, unavailable } = usePlatformItems('github');
+    await syncNow();
+
+    fetchKeysSpy.mockRejectedValueOnce(new Error('網路爆炸'));
+    await fetchItems();
+
+    expect(authError.value).toBe(true);
+    expect(unavailable.value).toBe(false);
+  });
+
+  it('issue #80 AC2：暫時無法載入後，立即同步得到授權已失效 → 改顯示授權已失效', async () => {
+    const { fetchItems, syncNow, authError, unavailable } = usePlatformItems('github');
+    fetchKeysSpy.mockRejectedValueOnce(new Error('網路爆炸'));
+    await fetchItems();
+    expect(unavailable.value).toBe(true);
+
+    fetchRawSpy.mockRejectedValueOnce(apiError('REAUTH_REQUIRED'));
+    await syncNow();
+
+    expect(unavailable.value).toBe(false);
+    expect(authError.value).toBe(true);
+  });
+
+  it('issue #80 AC2：暫時無法載入後，立即同步得到尚未綁定 → 改顯示尚未綁定', async () => {
+    const { fetchItems, syncNow, notLinked, unavailable } = usePlatformItems('github');
+    fetchKeysSpy.mockRejectedValueOnce(new Error('網路爆炸'));
+    await fetchItems();
+    expect(unavailable.value).toBe(true);
+
+    fetchRawSpy.mockRejectedValueOnce(apiError('NOT_LINKED'));
+    await syncNow();
+
+    expect(unavailable.value).toBe(false);
+    expect(notLinked.value).toBe(true);
+  });
+
+  it('issue #80 AC3：先得到 500，之後帳號檢查失敗 → 500 不算已知的結果，仍是暫時無法載入', async () => {
+    fetchRawSpy.mockRejectedValueOnce(httpError(500));
+    const { fetchItems, unavailable } = usePlatformItems('github');
+    await fetchItems();
+
+    fetchKeysSpy.mockRejectedValueOnce(new Error('網路爆炸'));
+    await fetchItems();
+
+    expect(unavailable.value).toBe(true);
+  });
 });
 
 describe.each([

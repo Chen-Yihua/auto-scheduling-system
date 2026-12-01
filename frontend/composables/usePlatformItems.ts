@@ -114,10 +114,15 @@ export const usePlatformItems = <P extends PlatformName>(platform: P) => {
     logApiError(`${settings.label} ${action}`, err);
     if (isNotLinkedError(err)) {
       hasKnownResult = true;
+      unavailable.value = false;
       notLinked.value = true;
       return;
     }
     authError.value = isAuthError(err);
+    if (authError.value) {
+      hasKnownResult = true;
+      unavailable.value = false;
+    }
     toast.add({
       title: authError.value
         ? settings.authFailedTitle

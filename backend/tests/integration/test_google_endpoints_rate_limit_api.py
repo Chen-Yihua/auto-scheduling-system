@@ -104,6 +104,7 @@ async def test_ac26_ac27_eleventh_call_in_a_minute_is_429_and_does_not_call_goog
     assert 429 not in [r.status_code for r in responses]
     assert eleventh.status_code == 429
     assert eleventh.json()["error_code"] == "RATE_LIMITED"
+    assert 1 <= int(eleventh.headers["Retry-After"]) <= 60  # 每分鐘的上限，不是每小時
     assert len(google_calls) == calls_before_limit
     assert calls_before_limit >= 10  # 前 10 次真的走到 Google 那一步，上面的比較才有意義
 

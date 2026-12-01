@@ -19,23 +19,25 @@ PR #136（[issue-47-prettier-semi.md](issue-47-prettier-semi.md)）當時把前�
 - git 管理的前端 `.ts`、`.vue`、`.mjs`、`.js` 檔案中，90 個有分號，43 個完全沒有。例如 `frontend/utils/todayTasks.ts`、`frontend/utils/rescheduleToasts.ts`、`frontend/tests/composables/useSchedule.test.ts`。
 - 除了分號，縮排、引號、每行長度等規則也不一致。在 git 管理的 139 個前端檔案（`.ts`、`.vue`、`.mjs`、`.js`、`.json`、`.css`、`.md`）跑 `prettier --check`，有 113 個不符合，全部格式化約改 9,900 行。
 - `frontend/.prettierignore` 只排除 `node_modules`、`.output`、`.nuxt`、`dist`。e2e 的建置輸出（`.nuxt-e2e`、`.output-e2e`）和 Playwright 的登入狀態檔（`playwright/.auth/`）只寫在 repo 根目錄的 `.gitignore`。Prettier 3 只讀執行目錄（`frontend/`）的 `.gitignore`，所以在 `frontend` 執行 `prettier .` 會把這些檔案也算進去。
-- CI 的 `frontend-test`（`.github/workflows/deploy.yml`）只跑 `lint`、`typecheck`、`test`，沒有格式檢查。ESLint 設定（`frontend/eslint.config.mjs`）沒有格式規則。
+- CI 的 `frontend-test`（`.github/workflows/deploy.yml`）只跑 `lint`、`typecheck`、`test`，沒有格式檢查。
+- ESLint 設定（`frontend/eslint.config.mjs`）沒有自己加格式規則，但 `@nuxt/eslint` 帶進的 eslint-plugin-vue 預設開著排版規則 `vue/html-self-closing` 與 `vue/first-attribute-linebreak`。格式化後 Prettier 把 `<input ...>`、`<img ...>` 改成 `<input ... />`，`vue/html-self-closing` 會對它們發出 warning；照 warning 跑 `eslint --fix` 又會改回去，讓格式檢查失敗。`eslint-config-prettier` 已列在 `frontend/package.json` 的 devDependencies，但 ESLint 設定沒有使用它。
 
-Prettier 官方文件建議：Prettier 負責格式、ESLint 負責程式邏輯，CI 用 `prettier --check` 檢查格式。
+Prettier 官方文件建議：Prettier 負責格式、ESLint 負責程式邏輯，用 `eslint-config-prettier` 關掉 ESLint 裡會和 Prettier 衝突的規則，CI 用 `prettier --check` 檢查格式。
 
 ## 需求
 
 1. 前端所有受 Prettier 管理的檔案，照 `frontend/.prettierrc` 格式化一次，範圍和 `npm run format` 相同（包括 Markdown、JSON、CSS）。
 2. `frontend/.prettierrc` 的設定不變。
 3. CI 的 `frontend-test` 檢查格式，格式不符合 `frontend/.prettierrc` 時 job 失敗。
-4. 這次格式化的 commit 列進 repo 根目錄的 `.git-blame-ignore-revs`，`git blame` 和 GitHub 的 blame 畫面會跳過它。
+4. 這次格式化的 commit 列進 repo 根目錄的 `.git-blame-ignore-revs`：GitHub 的 blame 畫面自動跳過它；本機照 `frontend/README.md` 設定一次後，`git blame` 也跳過它。
 5. `CLAUDE.md`「完成的定義」的前端檢查加上格式檢查，開發者和 agent 在本機跑得到和 CI 一樣的檢查。
 6. 建置輸出、Playwright 的登入狀態檔與測試報告不列入格式化與檢查。
+7. ESLint 不檢查會和 Prettier 衝突的排版規則，兩個工具不會互相改。
 
 ## 不做
 
 - 不改 `frontend/.prettierrc` 的任何設定。
-- 不在 ESLint 加格式規則，也不啟用 `eslint-plugin-prettier`：格式只由 Prettier 檢查。
+- 不在 ESLint 加格式規則，也不啟用 `eslint-plugin-prettier`：格式只由 Prettier 檢查。需求 7 是關掉 ESLint 既有的排版規則，不是新增。
 - 不格式化 `backend/` 和 repo 根目錄的檔案。
 - 不加 pre-commit hook：格式由 CI 擋下，本機照 `CLAUDE.md`「完成的定義」檢查。
 
@@ -58,6 +60,8 @@ Prettier 官方文件建議：Prettier 負責格式、ESLint 負責程式邏輯�
 | AC7 | 5 | `CLAUDE.md`「完成的定義」的前端檢查指令包含 `npm run format:check` |
 | AC8 | 6 | 本機有 `.nuxt-e2e`、`.output-e2e`、`playwright/.auth/` 等建置輸出時，`npm run format:check` 不檢查這些檔案 |
 | AC9 | 1 | 格式化後，`npm run lint`、`npm run typecheck`、`npm run test` 與 CI 的 `frontend-e2e-test` 都通過 |
+| AC10 | 7 | 在 PR 分支的 `frontend` 執行 `npm run lint`，沒有 `vue/html-self-closing`、`vue/first-attribute-linebreak` 或其他和 Prettier 衝突的規則發出的 warning |
+| AC11 | 4 | 本機照 `frontend/README.md` 設定後，對格式化 commit 改過的行執行 `git blame`，顯示的是格式化之前最後改那一行的 commit |
 
 ## 實作計畫
 
@@ -72,6 +76,9 @@ Prettier 官方文件建議：Prettier 負責格式、ESLint 負責程式邏輯�
 7. `frontend/README.md`「其他常用指令」加上 `npm run format:check`（檢查格式，CI 也會跑）。
 8. 新增 repo 根目錄的 `.git-blame-ignore-revs`：第一行註解說明這個檔案的用途，下一行是步驟 4 的完整 commit hash。這一步在步驟 4 commit 之後另外 commit。
 9. 跑 `npm run lint`、`npm run typecheck`、`npm run test`，確認格式化沒有弄壞任何東西。
+10. `frontend/eslint.config.mjs` 接上已安裝的 `eslint-config-prettier`（flat config 用 `eslint-config-prettier/flat`），放在 Nuxt 設定之後，才蓋得掉 `@nuxt/eslint` 開的排版規則（需求 7）。不用新增套件。
+11. `frontend/README.md` 的常用指令附近加一句一次性設定：`git config blame.ignoreRevsFile .git-blame-ignore-revs`，說明設定後本機 `git blame` 會跳過格式化 commit（需求 4）。git 不會自動讀這個檔案，只有 GitHub 會。
+12. 步驟 10、11 在 `.git-blame-ignore-revs` 之後另外 commit，不改格式化 commit。
 
 ## 測試對應
 
@@ -86,11 +93,15 @@ Prettier 官方文件建議：Prettier 負責格式、ESLint 負責程式邏輯�
 | AC7 | 讀 `CLAUDE.md`「完成的定義」 | 前端指令包含 `npm run format:check` |
 | AC8 | 本機有 `.nuxt-e2e`、`.output-e2e`、`playwright/.auth/user.json` 時執行 `npx prettier --list-different .` | 輸出不含這些路徑 |
 | AC9 | 本機 `npm run lint && npm run typecheck && npm run test`；PR 的 CI | 都通過 |
+| AC10 | PR 分支的 `frontend` 執行 `npm run lint` | `0 problems`，或剩下的 warning 都不是排版規則；`npx eslint --print-config pages/schedule.vue` 裡 `vue/html-self-closing`、`vue/first-attribute-linebreak` 是 0 或 `off` |
+| AC11 | `git config blame.ignoreRevsFile .git-blame-ignore-revs` 後執行 `git blame -L1,3 frontend/utils/todayTasks.ts` | 不出現格式化 commit 的 hash（`6ca1499e`） |
 
 ## 修改紀錄
 
 | 日期 | 修改 | 原因 | 確認者 |
 |---|---|---|---|
+| 2026-12-01 | 新增需求 7、AC10；改寫「背景」ESLint 的說法、「不做」第 2 點；實作計畫加步驟 10、12 | 開發者決定：ESLint 用 `eslint-config-prettier` 關掉和 Prettier 衝突的排版規則 → 需求 7、AC10；檢查過 AC9 不用改（只看 lint 通過） | 開發者 |
+| 2026-12-01 | 改寫需求 4；新增 AC11；實作計畫加步驟 11 | 開發者決定：本機 blame 要在 `frontend/README.md` 加一次性設定，需求 4 改成 GitHub 自動、本機設定後跳過 → 需求 4、AC11；檢查過 AC6 不用改（只檢查 hash 與 commit 內容） | 開發者 |
 
 ## 請你決定
 

@@ -240,8 +240,10 @@ async def test_issue125_ac3_parent_rejection_writes_nothing_even_for_allowed_fie
     """issue-125 AC3：主任務帶 title 與 status → 400，title 也沒有寫入。"""
     await _insert_parent()
 
-    with pytest.raises(InvalidRequestError):
+    with pytest.raises(InvalidRequestError) as exc_info:
         await manual_task_crud.update_manual_task_by_id("parent1", {"title": "新標題", "status": "Done"})
+
+    assert exc_info.value.detail == manual_task_crud.PARENT_FIELDS_REJECTED
 
     doc = await manual_task_crud.database.db.manual_tasks.find_one({"_id": "parent1"})
     assert doc is not None
@@ -265,9 +267,12 @@ async def test_issue125_ac4_parent_accepts_title_description_due_date():
 
 
 @pytest.mark.asyncio
-async def test_issue125_ac5_regular_task_accepts_all_five_fields():
-    """issue-125 AC5：一般任務帶五個欄位 → 全部寫入。"""
-    await manual_task_crud.database.db.manual_tasks.insert_one({"_id": "task1", "title": "一般", "status": "To Do"})
+@pytest.mark.parametrize("is_parent_flag", [{"is_parent": False}, {}], ids=["is_parent_false", "no_is_parent_key"])
+async def test_issue125_ac5_regular_task_accepts_all_five_fields(is_parent_flag):
+    """issue-125 AC5：一般任務（單筆建立的有 is_parent: False，舊資料或子任務沒有這個 key）帶五個欄位 → 全部寫入。"""
+    await manual_task_crud.database.db.manual_tasks.insert_one(
+        {"_id": "task1", "title": "一般", "status": "To Do", **is_parent_flag},
+    )
 
     await manual_task_crud.update_manual_task_by_id("task1", dict(PARENT_FIELD_VALUES))
 

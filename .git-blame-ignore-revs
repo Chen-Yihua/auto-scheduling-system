@@ -1,2 +1,2 @@
-# 格式化的 commit，git blame 與 GitHub 的 blame 畫面會跳過
+# 格式化的 commit：GitHub 的 blame 畫面會跳過；本機設定見 frontend/README.md
 6ca1499ea103eca7cc8007933024f7dc3bf256ce

@@ -254,12 +254,12 @@
 | AC23 | 送 1 次帶子任務的請求：階段 1 填低、階段 2 填高（使用者填的優先序衝突），其中一個階段沒填所需時間，所以先呼叫 Gemini 再回 400；再送 9 次正常請求、第 10 次 | 第 1 次 400、Gemini 被呼叫；接著 9 次 201、第 10 次 429 |
 | AC24 | 開啟限流，一分鐘內送 21 次兩個欄位都填的請求 | 第 21 次 429 |
 | AC25 | 不開啟限流（conftest 預設），送 11 次沒填優先度的請求 | 全部 201 |
-| AC26、AC27 | integration `test_schedule_api.py`、`test_manual_task_api.py`、`test_google_calendar_api.py`：開啟限流，mock Google 並記下呼叫次數；每個 endpoint 呼叫 11 次 | 第 11 次 429 `RATE_LIMITED`；第 11 次沒有呼叫 Google |
+| AC26、AC27 | integration `test_google_endpoints_rate_limit_api.py`：開啟限流，mock Google 並記下呼叫次數；每個 endpoint 呼叫 11 次 | 第 11 次 429 `RATE_LIMITED`；第 11 次沒有呼叫 Google |
 | AC28 | 用完 `POST /schedule/suggest` 後呼叫 `GET /schedule/removed-events` | 不是 429 |
 | AC29 | 開啟限流，依序呼叫 `GET /oauth/calendars`、`GET /schedule/removed-events`、`POST /schedule/suggest`、`POST /schedule/confirm` 各一次 | 都不是 429 |
-| AC30～AC32 | unit `test_pr_review_webhook.py`：mock Gemini、Discord、GitHub 留言；送 11 個 `opened` 事件 | Gemini 被呼叫 10 次；Discord 收到 10 則；第 11 次的 PR 留言是失敗文字 |
+| AC30～AC32 | integration `test_pr_review_webhook_api.py`（走 HTTP：限流開著時 unit 測試的假請求會先被擋下）：mock Gemini、Discord、GitHub 留言；送 11 個不同 PR 編號的 `opened` 事件；另外把時間往後調 61 秒再送第 11 個，確認是每小時計算 | Gemini 被呼叫 10 次；Discord 收到 10 則；第 11 次的 PR 留言是失敗文字 |
 | AC33 | 接著送 1 個已合併到 `main` 的 `closed` 事件 | Discord 收到合併通知 |
-| AC34 | 11 個 `opened` 事件用不同的來源 IP | 第 11 個仍不呼叫 Gemini |
+| AC34 | integration `test_pr_review_webhook_api.py`：11 個 `opened` 事件用不同的來源 IP（只有走 HTTP 才能換來源 IP） | 第 11 個仍不呼叫 Gemini |
 | AC35 | integration：同一個來源 IP 送 31 次 `POST /webhook`（簽章正確、不是 `pull_request` 事件） | 第 31 次 429 |
 | AC36～AC38 | integration：照各 AC 觸發限流 | `Retry-After` 是範圍內的整數 |
 | AC39～AC42 | vitest `errorMessages.test.ts`：用 `apiError`／`httpError` 帶 headers | 照各 AC 的標題 |
@@ -270,6 +270,7 @@
 
 | 日期 | 修改 | 原因 | 確認者 |
 |---|---|---|---|
+| 2026-12-01 | 測試對應：AC26、AC27 改到 `test_google_endpoints_rate_limit_api.py`；AC30～AC34 改成 integration `test_pr_review_webhook_api.py`，並補上不同 PR 編號與時間往後調的步驟 | 開發者同意照實際的測試位置更新（實作審查第 1 輪 #1～#3）；AC 本身沒有改，檢查過 AC28、AC29、AC35 的測試對應不用改 | 開發者 |
 
 ## 請你決定
 

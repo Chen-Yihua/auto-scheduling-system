@@ -8,7 +8,7 @@
 
 ## 限流
 
-- 有 Clerk 登入的請求依使用者計算次數（不論用哪個 token）；沒有 Clerk 登入的（定時同步、PR 摘要機器人）有 `Authorization` header 依 header 的雜湊，否則依來源 IP。每個 endpoint 各自計算。
+- 有 Clerk 登入的請求依使用者計算次數（不論用哪個 token）；沒有 Clerk 登入的（定時同步、PR 摘要機器人）有 `Authorization` header 依 header 的雜湊，否則依來源 IP。每個 endpoint 各自計算，只有兩處共用次數：建立任務與新增子任務共用「會呼叫 AI 的請求」每小時 10 次；PR 摘要機器人的 `opened` 事件每小時 10 次是所有 PR、所有來源合計。
 - 本系統限流回的 429 `RATE_LIMITED` 帶 `Retry-After`（距離可以再呼叫的秒數，至少 1，跨來源也讀得到）。
 - 沒設定 `REDIS_URL` 時次數存在記憶體，多個 instance 各算各的。
 

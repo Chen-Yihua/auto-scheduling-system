@@ -444,6 +444,7 @@ async def test_ac11_create_linked_account_is_limited_to_10_per_hour(monkeypatch,
     assert [r.status_code for r in responses[:10]] == [201] * 10
     assert responses[10].status_code == 429
     assert responses[10].json()["error_code"] == "RATE_LIMITED"
+    assert int(responses[10].headers["Retry-After"]) > 60  # 每小時的上限，不是每分鐘
 
 
 @pytest.mark.asyncio
@@ -460,3 +461,4 @@ async def test_ac12_update_linked_account_is_limited_to_10_per_hour(monkeypatch,
     assert [r.status_code for r in responses[:10]] == [200] * 10
     assert responses[10].status_code == 429
     assert responses[10].json()["error_code"] == "RATE_LIMITED"
+    assert int(responses[10].headers["Retry-After"]) > 60  # 每小時的上限，不是每分鐘

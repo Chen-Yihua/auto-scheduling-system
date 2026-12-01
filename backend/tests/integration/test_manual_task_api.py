@@ -584,7 +584,7 @@ async def test_ac38_gemini_limit_429_has_retry_after_within_an_hour(logged_in_us
 
     retry_after = eleventh.headers["Retry-After"]
     assert eleventh.status_code == 429
-    assert retry_after.isdigit() and 1 <= int(retry_after) <= 3600
+    assert retry_after.isdigit() and 60 < int(retry_after) <= 3600
 
 
 @pytest.mark.asyncio

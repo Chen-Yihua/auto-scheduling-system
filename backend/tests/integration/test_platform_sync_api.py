@@ -159,6 +159,8 @@ async def test_ac8_ac9_sync_allows_10_per_hour_then_429(monkeypatch, logged_in_u
     assert [r.status_code for r in responses[:10]] == [200] * 10
     assert responses[10].status_code == 429
     assert responses[10].json()["error_code"] == "RATE_LIMITED"
+    # 每小時的上限：剛被擋時 Retry-After 接近 3600；若誤設成每分鐘不會超過 60
+    assert int(responses[10].headers["Retry-After"]) > 60
 
 
 @pytest.mark.asyncio
@@ -170,7 +172,7 @@ async def test_ac36_hourly_limit_429_has_retry_after_within_an_hour(monkeypatch,
         responses = [await ac.post(GITHUB.sync_route_path) for _ in range(11)]
 
     retry_after = responses[10].headers["Retry-After"]
-    assert retry_after.isdigit() and 1 <= int(retry_after) <= 3600
+    assert retry_after.isdigit() and 60 < int(retry_after) <= 3600
 
 
 @pytest.mark.asyncio

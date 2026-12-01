@@ -289,10 +289,10 @@ describe('usePlatformItems：依 error_code 判斷與最近一次已知的結果
     expect(unavailable.value).toBe(true);
   });
 
-  it('issue #80 AC1：先得到授權已失效（沒有舊資料），之後帳號檢查失敗 → 維持授權已失效', async () => {
+  it('issue #80 AC1：先由立即同步得到授權已失效（沒有舊資料），之後帳號檢查失敗 → 維持授權已失效', async () => {
     fetchRawSpy.mockRejectedValueOnce(apiError('REAUTH_REQUIRED'));
-    const { fetchItems, authError, unavailable } = usePlatformItems('github');
-    await fetchItems();
+    const { fetchItems, syncNow, authError, unavailable } = usePlatformItems('github');
+    await syncNow();
 
     fetchKeysSpy.mockRejectedValueOnce(new Error('網路爆炸'));
     await fetchItems();

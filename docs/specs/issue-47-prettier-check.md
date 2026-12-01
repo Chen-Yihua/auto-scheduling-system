@@ -4,7 +4,7 @@
 - 等級：一般（只改前端程式的排版、開發工具與 CI 檢查，不改程式行為，不碰高風險範圍）
 - 規格審查：沒有（範圍已在需求問答決定，沒有兩種讀法；不改既有的程式行為，出錯時 CI 與實作審查都看得出來）
 - issue：[#47](https://github.com/Chen-Yihua/auto-scheduling-system/issues/47)
-- PR：（開 PR 後填）
+- PR：[#194](https://github.com/Chen-Yihua/auto-scheduling-system/pull/194)
 
 ## 簡短說明
 

@@ -3,7 +3,7 @@ import pytest
 from datetime import datetime, timezone
 from unittest.mock import MagicMock
 from uuid import UUID
-from core.errors import NotFoundError
+from core.errors import InvalidRequestError, NotFoundError
 
 import routers.manual_task as manual_task_router
 from core.database import db
@@ -236,6 +236,40 @@ async def test_issue42_ac32_ac33_edit_does_not_write_back_stale_fields(monkeypat
     assert updated["description"] == "新描述"
     assert updated["calendar_event_id"] is None
     assert updated["title"] == "另一個分頁改的標題"
+
+
+@pytest.mark.asyncio
+async def test_issue125_ac8_edit_status_after_task_converted_to_parent_is_rejected(monkeypatch):
+    """issue-125 AC8：修改任務讀到一般任務後、寫入前任務被轉成主任務 → 400（PARENT_FIELDS_REJECTED），主任務文件和轉換完成當下相同。"""
+    crud = manual_task_router.manual_task_crud
+    await db.manual_tasks.insert_one({
+        "_id": "issue125-t1", "user_id": mock_user["sub"], "title": "一般", "status": "To Do",
+        "priority": "Low", "duration": 60,
+    })
+    original = crud.get_manual_task_by_id
+    converted = {}
+
+    async def read_then_converted(task_id, user_id):
+        task = await original(task_id, user_id)
+        await crud.insert_subtask(
+            task_id, user_id, {"_id": "issue125-child", "title": "階段", "status": "To Do"},
+            position=1, convert=True,
+        )
+        converted["doc"] = await db.manual_tasks.find_one({"_id": task_id})
+        return task
+
+    monkeypatch.setattr(crud, "get_manual_task_by_id", read_then_converted)
+
+    with pytest.raises(InvalidRequestError) as exc_info:
+        await manual_task_router.update_manual_task(
+            "issue125-t1", ManualTaskUpdate(status="In Progress"), clerk_user=mock_user,
+        )
+
+    assert exc_info.value.detail == crud.PARENT_FIELDS_REJECTED
+    after = await db.manual_tasks.find_one({"_id": "issue125-t1"})
+    assert after == converted["doc"]
+    assert after is not None
+    assert "status" not in after and "completed_at" not in after
 
 
 @pytest.mark.asyncio

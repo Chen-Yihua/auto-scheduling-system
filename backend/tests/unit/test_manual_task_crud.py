@@ -204,6 +204,93 @@ async def test_update_manual_task_by_id_returns_updated_doc():
     assert result == {"id": "task1", "title": "新標題", "priority": "Low"}
 
 
+PARENT_FIELD_VALUES = {
+    "status": "In Progress",
+    "completed_at": datetime(2026, 10, 1, tzinfo=timezone.utc),
+    "priority": "High",
+    "duration": 90,
+    "inference_hint": "新提醒",
+}
+
+
+async def _insert_parent(task_id="parent1"):
+    doc = {
+        "_id": task_id, "user_id": "alice", "title": "主任務", "description": "舊描述",
+        "is_parent": True, "subtask_ids": ["child1"], "updated": datetime(2026, 9, 1, tzinfo=timezone.utc),
+    }
+    await manual_task_crud.database.db.manual_tasks.insert_one(dict(doc))
+    return doc
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", list(PARENT_FIELD_VALUES))
+async def test_issue125_ac1_ac2_parent_rejects_each_forbidden_field(field):
+    """issue-125 AC1、AC2：主任務帶 status／completed_at／priority／duration／inference_hint 任一個 → 400（PARENT_FIELDS_REJECTED），資料庫裡的主任務完全沒變。"""
+    original = await _insert_parent()
+
+    with pytest.raises(InvalidRequestError) as exc_info:
+        await manual_task_crud.update_manual_task_by_id("parent1", {field: PARENT_FIELD_VALUES[field]})
+
+    assert exc_info.value.detail == manual_task_crud.PARENT_FIELDS_REJECTED
+    assert await manual_task_crud.database.db.manual_tasks.find_one({"_id": "parent1"}) == original
+
+
+@pytest.mark.asyncio
+async def test_issue125_ac3_parent_rejection_writes_nothing_even_for_allowed_fields():
+    """issue-125 AC3：主任務帶 title 與 status → 400，title 也沒有寫入。"""
+    await _insert_parent()
+
+    with pytest.raises(InvalidRequestError):
+        await manual_task_crud.update_manual_task_by_id("parent1", {"title": "新標題", "status": "Done"})
+
+    doc = await manual_task_crud.database.db.manual_tasks.find_one({"_id": "parent1"})
+    assert doc is not None
+    assert doc["title"] == "主任務"
+
+
+@pytest.mark.asyncio
+async def test_issue125_ac4_parent_accepts_title_description_due_date():
+    """issue-125 AC4：主任務帶 title、description、due_date → 三個都寫入並回傳。"""
+    await _insert_parent()
+    due = datetime(2026, 12, 31, tzinfo=timezone.utc)
+
+    result = await manual_task_crud.update_manual_task_by_id(
+        "parent1", {"title": "新標題", "description": "新描述", "due_date": due},
+    )
+
+    assert (result["title"], result["description"], result["due_date"]) == ("新標題", "新描述", due)
+    doc = await manual_task_crud.database.db.manual_tasks.find_one({"_id": "parent1"})
+    assert doc is not None
+    assert (doc["title"], doc["description"], doc["due_date"]) == ("新標題", "新描述", due)
+
+
+@pytest.mark.asyncio
+async def test_issue125_ac5_regular_task_accepts_all_five_fields():
+    """issue-125 AC5：一般任務帶五個欄位 → 全部寫入。"""
+    await manual_task_crud.database.db.manual_tasks.insert_one({"_id": "task1", "title": "一般", "status": "To Do"})
+
+    await manual_task_crud.update_manual_task_by_id("task1", dict(PARENT_FIELD_VALUES))
+
+    doc = await manual_task_crud.database.db.manual_tasks.find_one({"_id": "task1"})
+    assert doc is not None
+    for field, value in PARENT_FIELD_VALUES.items():
+        assert doc[field] == value
+
+
+@pytest.mark.asyncio
+async def test_issue125_ac6_missing_task_with_forbidden_field_raises_404():
+    """issue-125 AC6：任務不存在、帶 status → 404（不是 400）。"""
+    with pytest.raises(NotFoundError):
+        await manual_task_crud.update_manual_task_by_id("missing", {"status": "Done"})
+
+
+@pytest.mark.asyncio
+async def test_issue125_ac9_missing_task_with_title_only_raises_404():
+    """issue-125 AC9：任務不存在、只帶 title → 404（不是 400）。"""
+    with pytest.raises(NotFoundError):
+        await manual_task_crud.update_manual_task_by_id("missing", {"title": "新標題"})
+
+
 # ---------- delete_manual_task_by_id ----------
 
 @pytest.mark.asyncio

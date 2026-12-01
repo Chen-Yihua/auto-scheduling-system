@@ -1,5 +1,5 @@
 import logging
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from core.errors import AppError, ConflictError, InvalidRequestError, NotFoundError
 from core.security import get_current_clerk_user
 from crud.manual_task import get_manual_task_by_id, get_subtasks
@@ -14,6 +14,7 @@ from services.google_calendar import (
 )
 from services.scheduler import build_schedule_suggestion, apply_blocked_periods, check_suggestion_still_valid
 from core.datetimes import to_utc_datetime
+from core.rate_limit import limiter
 from core.cache import cache_get, cache_set, cache_delete
 from crud.schedulable_items import (
     INVALID_TASK_ID_DETAIL,
@@ -134,7 +135,9 @@ async def _compute_suggestion(user_id: str, preferences: SchedulePreferences, er
 
 
 @router.post("/suggest", response_model=ScheduleSuggestion)
+@limiter.limit("10/minute")
 async def suggest_schedule(
+    request: Request,
     preferences: SchedulePreferences = SchedulePreferences(),
     clerk_user: dict = Depends(get_current_clerk_user),
 ):
@@ -155,7 +158,9 @@ async def suggest_schedule(
 
 
 @router.post("/confirm", response_model=ScheduleConfirmResult)
+@limiter.limit("10/minute")
 async def confirm_schedule(
+    request: Request,
     clerk_user: dict = Depends(get_current_clerk_user),
 ):
     """
@@ -206,7 +211,8 @@ def _later_scheduled_stages(stages: list[dict], after_stage: int, excluded_ids: 
 
 
 @router.get("/removed-events", response_model=list[RemovedCalendarEventOut])
-async def list_removed_events(clerk_user: dict = Depends(get_current_clerk_user)):
+@limiter.limit("10/minute")
+async def list_removed_events(request: Request, clerk_user: dict = Depends(get_current_clerk_user)):
     """
     已排入、還沒完成、不是主任務的項目裡，Google 日曆上的事件已被刪除的。
     每個階段任務另外帶上勾選重新排程時會一起移除的後面階段（不含也列在這裡的階段）。
@@ -314,7 +320,9 @@ async def _reschedule_removed_item(user_id: str, composite_id: str, requested_id
 
 
 @router.post("/removed-events/resolve", response_model=ResolveRemovedEventsResult)
+@limiter.limit("10/minute")
 async def resolve_removed_events(
+    request: Request,
     body: ResolveRemovedEventsInput,
     clerk_user: dict = Depends(get_current_clerk_user),
 ):
@@ -388,7 +396,9 @@ async def _reschedule_item(user_id: str, composite_id: str, requested_ids: set[s
 
 
 @router.post("/tasks/reschedule", response_model=RescheduleTasksResult)
+@limiter.limit("10/minute")
 async def reschedule_tasks(
+    request: Request,
     body: RescheduleTasksInput,
     clerk_user: dict = Depends(get_current_clerk_user),
 ):

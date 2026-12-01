@@ -17,7 +17,7 @@ async def get_current_linked_accounts(
 
 # 會實際呼叫平台驗證（Moodle 要開 Selenium），所以限流
 @router.post("/", response_model=LinkedAccountOut, status_code=201)
-@limiter.limit("10/minute")
+@limiter.limit("10/hour")
 async def create_linked_account(
     request: Request,
     account_data: LinkedAccountCreate,
@@ -34,7 +34,7 @@ async def create_linked_account(
 
 # 改到憑證時會重新驗證，所以同樣限流
 @router.patch("/{platform}")
-@limiter.limit("10/minute")
+@limiter.limit("10/hour")
 async def update_linked_account(
     request: Request,
     platform: str,

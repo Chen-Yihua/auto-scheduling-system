@@ -328,6 +328,24 @@ async def test_unexpected_exception_outside_jwks_fetch_is_not_converted(opener, 
 
 # ---------- get_current_clerk_user ----------
 
+def _plain_request(authorization: str | None = None) -> Request:
+    headers = [(b"authorization", authorization.encode())] if authorization else []
+    return Request({"type": "http", "method": "GET", "path": "/", "headers": headers, "client": ("1.2.3.4", 1)})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("authorization", ["Bearer token-a", "Bearer token-b"])
+async def test_ac48_rate_limit_key_is_the_clerk_user_id_after_login(authorization):
+    """issue-100 AC48：Clerk 登入驗證成功後，限流計算次數的單位是使用者 id，和 Authorization 無關。"""
+    from core.rate_limit import rate_limit_key
+
+    request = _plain_request(authorization)
+    credentials = HTTPAuthorizationCredentials(scheme="Bearer", credentials="x", decoded={"sub": "uid123"})
+
+    await security.get_current_clerk_user(request=request, credentials=credentials)
+
+    assert rate_limit_key(request) == "user:uid123"
+
 @pytest.mark.asyncio
 async def test_get_current_clerk_user_returns_decoded_payload_on_success():
     """驗證成功 → 原樣回傳解碼後的 token 內容（含 sub、email）。"""
@@ -335,7 +353,7 @@ async def test_get_current_clerk_user_returns_decoded_payload_on_success():
         scheme="Bearer", credentials="valid-token", decoded={"sub": "uid123", "email": "a@b.com"}
     )
 
-    result = await security.get_current_clerk_user(credentials=credentials)
+    result = await security.get_current_clerk_user(request=_plain_request(), credentials=credentials)
 
     assert result == {"sub": "uid123", "email": "a@b.com"}
 
@@ -353,7 +371,7 @@ async def test_get_current_clerk_user_returns_decoded_payload_on_success():
 async def test_get_current_clerk_user_raises_401_when_credentials_missing(credentials):
     """Missing credentials or decoded payload raises 401 UNAUTHENTICATED with a Bearer challenge."""
     with pytest.raises(AppError) as exc_info:
-        await security.get_current_clerk_user(credentials=credentials)
+        await security.get_current_clerk_user(request=_plain_request(), credentials=credentials)
 
     assert exc_info.value.error_code == "UNAUTHENTICATED"
     assert exc_info.value.detail == "Invalid authentication credentials"

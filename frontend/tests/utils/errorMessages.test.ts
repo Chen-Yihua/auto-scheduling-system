@@ -37,6 +37,42 @@ describe('getFriendlyErrorTitle', () => {
   });
 });
 
+describe('getFriendlyErrorTitle：限流帶 Retry-After', () => {
+  const rateLimited = (headers?: Record<string, string>) =>
+    apiError('RATE_LIMITED', '請求太頻繁，請稍後再試', { headers });
+
+  it('AC39：Retry-After 61 秒 → 約 2 分鐘（無條件進位）', () => {
+    expect(getFriendlyErrorTitle(rateLimited({ 'Retry-After': '61' }), 'XXX 失敗')).toBe(
+      '請求太頻繁，請在約 2 分鐘後再試',
+    );
+  });
+
+  it('AC40：Retry-After 30 秒 → 約 1 分鐘', () => {
+    expect(getFriendlyErrorTitle(rateLimited({ 'Retry-After': '30' }), 'XXX 失敗')).toBe(
+      '請求太頻繁，請在約 1 分鐘後再試',
+    );
+  });
+
+  it.each([
+    ['0', { 'Retry-After': '0' }],
+    ['沒帶', undefined],
+    ['日期格式', { 'Retry-After': 'Wed, 21 Oct 2026 07:28:00 GMT' }],
+    ['負數', { 'Retry-After': '-5' }],
+    ['小數', { 'Retry-After': '1.5' }],
+  ])('AC41：Retry-After %s → 照現在顯示「請稍後再試」', (_label, headers) => {
+    expect(getFriendlyErrorTitle(rateLimited(headers), 'XXX 失敗')).toBe('請求太頻繁，請稍後再試');
+  });
+
+  it('AC42：沒有 error_code 的 429 帶 Retry-After 也照現在顯示，不換算成分鐘', () => {
+    expect(
+      getFriendlyErrorTitle(
+        httpError(429, undefined, { headers: { 'Retry-After': '120' } }),
+        'XXX 失敗',
+      ),
+    ).toBe('請求太頻繁，請稍後再試');
+  });
+});
+
 describe('依 error_code 判斷原因，不看狀態碼', () => {
   it('AC12：REAUTH_REQUIRED 才要重新連結；沒有 error_code 的 401 不算', () => {
     expect(isAuthError(backendError(401, 'REAUTH_REQUIRED'))).toBe(true);

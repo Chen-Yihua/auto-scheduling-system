@@ -8,7 +8,7 @@ import type {
   BlockedRecurringRule,
 } from '@/types/schedule';
 import { defaultSchedulePreferences } from '@/types/schedule';
-import { getErrorDetail, getFriendlyErrorTitle } from '@/utils/errorMessages';
+import { getErrorDetail, getFriendlyErrorTitle, isRateLimitedError } from '@/utils/errorMessages';
 
 export const PRIORITIES = ['Low', 'Medium', 'High'] as const;
 export type PriorityKey = (typeof PRIORITIES)[number];
@@ -24,6 +24,12 @@ function defaultOrderWithinColumn(a: SchedulableTask, b: SchedulableTask): numbe
   const aDue = a.due_date ? new Date(a.due_date).getTime() : Number.POSITIVE_INFINITY;
   const bDue = b.due_date ? new Date(b.due_date).getTime() : Number.POSITIVE_INFINITY;
   return aDue - bDue;
+}
+
+// 限流時標題已說明原因與要等多久，不再附加說明
+function failureDescription(err: unknown): string | undefined {
+  if (isRateLimitedError(err)) return undefined;
+  return getErrorDetail(err) ?? '伺服器暫時發生錯誤，請稍後再試一次';
 }
 
 // 共用狀態：排程精靈頁面和其中的元件要用同一份資料
@@ -186,7 +192,7 @@ function useScheduleWizardImpl() {
     } catch (err) {
       toast.add({
         title: getFriendlyErrorTitle(err, '儲存排序失敗'),
-        description: getErrorDetail(err) ?? '伺服器暫時發生錯誤，請稍後再試一次',
+        description: failureDescription(err),
         color: 'error',
         icon: 'i-lucide-x',
       });
@@ -233,7 +239,7 @@ function useScheduleWizardImpl() {
     } catch (err) {
       toast.add({
         title: getFriendlyErrorTitle(err, '更新任務失敗'),
-        description: getErrorDetail(err) ?? '伺服器暫時發生錯誤，請稍後再試一次',
+        description: failureDescription(err),
         color: 'error',
         icon: 'i-lucide-x',
       });

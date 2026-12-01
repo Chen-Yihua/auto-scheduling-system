@@ -252,3 +252,35 @@ async def test_each_result_is_counted_in_its_category(monkeypatch):
     res = await _post(AUTH)
 
     assert res.json() == {"succeeded": 1, "failed": 2, "skipped": 4}
+
+
+# ---------- 限流 ----------
+
+@pytest.mark.asyncio
+async def test_ac5_ac6_ac7_sixth_call_in_an_hour_is_429_and_syncs_nothing(monkeypatch, enabled_rate_limit):
+    """issue-100 AC5、AC6、AC7：同一個密鑰一小時內前 5 次回 200，第 6 次回 429 RATE_LIMITED，而且第 6 次不同步任何帳號。"""
+    await _link("sched-u1", "github")
+    calls = []
+    _fetch_by_user(monkeypatch, GITHUB, calls=calls)
+
+    responses = [await _post(AUTH) for _ in range(6)]
+
+    assert [r.status_code for r in responses[:5]] == [200] * 5
+    assert responses[5].status_code == 429
+    assert responses[5].json()["error_code"] == "RATE_LIMITED"
+    assert 60 < int(responses[5].headers["Retry-After"]) <= 3600  # 每小時的上限，不是每分鐘或每天
+    assert calls == ["sched-u1"] * 5
+
+
+@pytest.mark.asyncio
+async def test_ac3_different_secrets_are_counted_separately(monkeypatch, enabled_rate_limit):
+    """issue-100 AC3：沒有 Clerk 登入的請求照 Authorization header 計算，兩個不同的密鑰各呼叫 5 次都不回 429。"""
+    _fetch_by_user(monkeypatch, GITHUB)
+    wrong = {"Authorization": "Bearer wrong-secret"}
+
+    statuses = []
+    for headers in (AUTH, wrong):
+        statuses += [(await _post(headers)).status_code for _ in range(5)]
+
+    assert 429 not in statuses
+    assert statuses == [200] * 5 + [401] * 5

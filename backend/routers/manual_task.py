@@ -17,7 +17,7 @@ from schemas.manual_task import (
 from core.security import get_current_clerk_user
 from datetime import datetime, timezone
 from uuid import uuid4
-from core.rate_limit import limiter
+from core.rate_limit import consume_hourly_quota, limiter
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +29,9 @@ PARENT_FIELDS_REJECTED = "主任務不能設定優先序、時長、給 AI 的�
 # 每一輪的條件都不成立，代表別的請求一直在改同一個主任務的階段；不無限重試
 SUBTASK_DELETE_ATTEMPTS = 3
 SUBTASK_DELETE_CONFLICT_DETAIL = "另一個請求正在改動這個主任務的階段，請重新整理後再試"
+# 建立任務與新增階段共用的 Gemini 次數（每小時）
+GEMINI_QUOTA_SCOPE = "gemini-task"
+GEMINI_REQUESTS_PER_HOUR = 10
 
 
 def _adjustments_with_ids(adjustments: list[dict], stage_ids: list[str]) -> list[dict]:
@@ -55,14 +58,22 @@ def _subtask_doc(subtask: dict, user_id: str, now: datetime) -> dict:
     }
 
 
-async def _fill_inferred_fields(parent_title: str, parent_description: str, subtasks: list[dict]) -> set[int]:
+def _consume_gemini_quota(user_id: str) -> None:
+    """會呼叫 Gemini 的請求每個使用者每小時 10 次，建立任務與新增階段共用；在呼叫前計算，之後失敗也不退回。"""
+    consume_hourly_quota(GEMINI_QUOTA_SCOPE, f"user:{user_id}", GEMINI_REQUESTS_PER_HOUR)
+
+
+async def _fill_inferred_fields(
+    parent_title: str, parent_description: str, subtasks: list[dict], user_id: str,
+) -> set[int]:
     """
-    缺 priority 或 duration 的子任務一起問一次 LLM，直接填回 subtasks。
+    缺 priority 或 duration 的子任務一起問一次 LLM（算一次 Gemini 的次數），直接填回 subtasks。
     回傳 priority 是推斷出來的子任務索引，交給 adjust_inferred_priorities。
     """
     indexes = [i for i, s in enumerate(subtasks) if s.get("priority") is None or s.get("duration") is None]
     if not indexes:
         return set()
+    _consume_gemini_quota(user_id)
     inferences = await infer_missing_subtask_fields(parent_title, parent_description, [subtasks[i] for i in indexes])
     inferred_priority = set()
     for index, inference in zip(indexes, inferences):
@@ -88,7 +99,7 @@ async def _create_with_subtasks(task_input: ManualTaskInput, user_id: str, idemp
     subtasks = [s.model_dump() for s in task_input.subtasks or []]
     # 截止日不需要 AI 結果就能檢查，先擋下，不浪費一次 LLM 呼叫
     manual_task_crud.validate_stage_due_dates(task_input.due_date, subtasks)
-    inferred_priority = await _fill_inferred_fields(task_input.title, task_input.description, subtasks)
+    inferred_priority = await _fill_inferred_fields(task_input.title, task_input.description, subtasks, user_id)
     adjusted = manual_task_crud.adjust_inferred_priorities(subtasks, inferred_priority)
     manual_task_crud.validate_stage_priorities(subtasks)
 
@@ -144,6 +155,7 @@ async def create_manual_task(
     inference_reason = None
 
     if taskInput.priority is None or taskInput.duration is None:
+        _consume_gemini_quota(clerk_user["sub"])
         inference = await infer_missing_task_fields(
             taskInput.title, taskInput.description, taskInput.inference_hint
         )
@@ -212,7 +224,7 @@ async def add_subtask(
     new_subtask = SubtaskInput(**subtaskInput.model_dump(exclude={"position"})).model_dump()
     chain = [*stages[: position - 1], new_subtask, *stages[position - 1:]]
     manual_task_crud.validate_stage_due_dates(task.get("due_date"), chain)
-    inferred_priority = await _fill_inferred_fields(task["title"], task.get("description") or "", [new_subtask])
+    inferred_priority = await _fill_inferred_fields(task["title"], task.get("description") or "", [new_subtask], user_id)
     adjusted = manual_task_crud.adjust_inferred_priorities(chain, {position - 1} if inferred_priority else set())
     manual_task_crud.validate_stage_priorities(chain)
 
@@ -356,7 +368,9 @@ async def _delete_task_records(task: dict, user_id: str) -> None:
 
 
 @router.delete("/{task_id}")
+@limiter.limit("10/minute")
 async def delete_manual_task(
+    request: Request,
     task_id: str,
     clerk_user: dict = Depends(get_current_clerk_user)
 ):

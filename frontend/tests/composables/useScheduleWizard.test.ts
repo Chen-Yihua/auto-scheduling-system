@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 import { useScheduleWizard } from '~/composables/useScheduleWizard';
+import { apiError } from '~/tests/support/fetchError';
 import { defaultSchedulePreferences } from '~/types/schedule';
 import type { SchedulableTask } from '~/types/schedulableTask';
 
@@ -257,6 +258,31 @@ describe('useScheduleWizard composable', () => {
     expect(toastSpy.add).toHaveBeenCalledWith(
       expect.objectContaining({ title: '儲存排序失敗', color: 'error' }),
     );
+  });
+
+  it('AC44：儲存排序被限流 → 說明不含後端 detail，也不顯示「伺服器暫時發生錯誤」', async () => {
+    fetchSpy.mockRejectedValueOnce(apiError('RATE_LIMITED', '後端限流說明'));
+    const ctx = useScheduleWizard();
+    ctx.initWizard([fakeTask({ id: 'a', priority: 'Low' })]);
+
+    await ctx.confirmOrder();
+
+    const toast = toastSpy.add.mock.calls.at(-1)![0];
+    expect(toast.title).toBe('請求太頻繁，請稍後再試');
+    expect(toast.description).toBeUndefined();
+  });
+
+  it('AC44：更新任務被限流 → 說明不含後端 detail，也不顯示「伺服器暫時發生錯誤」', async () => {
+    fetchSpy.mockRejectedValueOnce(apiError('RATE_LIMITED', '後端限流說明'));
+    const ctx = useScheduleWizard();
+    ctx.initWizard([fakeTask({ id: 'a', priority: 'Low' })]);
+    ctx.step.value = 2;
+
+    await ctx.finish(vi.fn());
+
+    const toast = toastSpy.add.mock.calls.at(-1)![0];
+    expect(toast.title).toBe('請求太頻繁，請稍後再試');
+    expect(toast.description).toBeUndefined();
   });
 
   it('updateDueDate／updateDuration 只改動指定的任務（跨欄找得到）', () => {

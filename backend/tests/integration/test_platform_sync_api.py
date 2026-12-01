@@ -7,7 +7,6 @@ from httpx._transports.asgi import ASGITransport
 
 import platforms.account_sync as account_sync
 from core.database import db
-from core.rate_limit import limiter
 from main import app
 from platforms.github import GITHUB, transform_github_item
 from platforms.jira import JIRA, transform_jira_item
@@ -137,41 +136,100 @@ async def test_get_auth_error_follows_last_sync_result(
 
 # ---------- POST：限流 ----------
 
-@pytest.fixture
-def enabled_rate_limit():
-    limiter.reset()
-    limiter.enabled = True
-    yield
-    limiter.enabled = False
-    limiter.reset()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("platform, limit", [(GITHUB, 10), (JIRA, 30), (MOODLE, 5)], ids=["github", "jira", "moodle"])
-async def test_sync_over_rate_limit_returns_429(monkeypatch, logged_in_user, enabled_rate_limit, platform, limit):
-    """AC26：同一個使用者一分鐘內超過次數限制（GitHub 10、Jira 30、Moodle 5）時 POST 回 429。"""
+async def _stub_sync_now(monkeypatch):
     async def fake_sync_now(platform_arg, user_id, response):
         return []
 
     import platforms.router as platform_router
     monkeypatch.setattr(platform_router, "sync_platform_items_now", fake_sync_now)
 
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
-        statuses = [(await ac.post(platform.sync_route_path)).status_code for _ in range(limit + 1)]
 
-    assert statuses[:limit] == [200] * limit
-    assert statuses[limit] == 429
+PLATFORM_ROUTES = pytest.param(GITHUB, id="github"), pytest.param(JIRA, id="jira"), pytest.param(MOODLE, id="moodle")
 
 
 @pytest.mark.asyncio
-async def test_get_is_not_rate_limited(monkeypatch, logged_in_user, enabled_rate_limit):
-    """GET 只讀資料庫，和其他讀取的 endpoint 一樣不限流。"""
-    await link_account("moodle", {"username": "stu001", "password": "pw"})
+@pytest.mark.parametrize("platform", PLATFORM_ROUTES)
+async def test_ac8_ac9_sync_allows_10_per_hour_then_429(monkeypatch, logged_in_user, enabled_rate_limit, platform):
+    """AC8、AC9：同一個使用者一小時內 POST /{platform}/sync 前 10 次回 200，第 11 次回 429 RATE_LIMITED。"""
+    await _stub_sync_now(monkeypatch)
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
-        statuses = [(await ac.get("/moodle/assignments")).status_code for _ in range(7)]
+        responses = [await ac.post(platform.sync_route_path) for _ in range(11)]
 
-    assert statuses == [200] * 7
+    assert [r.status_code for r in responses[:10]] == [200] * 10
+    assert responses[10].status_code == 429
+    assert responses[10].json()["error_code"] == "RATE_LIMITED"
+    # 每小時的上限：剛被擋時 Retry-After 接近 3600；若誤設成每分鐘不會超過 60
+    assert int(responses[10].headers["Retry-After"]) > 60
+
+
+@pytest.mark.asyncio
+async def test_ac36_hourly_limit_429_has_retry_after_within_an_hour(monkeypatch, logged_in_user, enabled_rate_limit):
+    """AC36：每小時的限流回 429 時，Retry-After 是 1 到 3600 之間的整數。"""
+    await _stub_sync_now(monkeypatch)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        responses = [await ac.post(GITHUB.sync_route_path) for _ in range(11)]
+
+    retry_after = responses[10].headers["Retry-After"]
+    assert retry_after.isdigit() and 60 < int(retry_after) <= 3600
+
+
+@pytest.mark.asyncio
+async def test_ac10_each_platform_has_its_own_count(monkeypatch, logged_in_user, enabled_rate_limit):
+    """AC10：用完 POST /github/sync 的 10 次後，POST /jira/sync 仍回 200。"""
+    await _stub_sync_now(monkeypatch)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        for _ in range(10):
+            await ac.post(GITHUB.sync_route_path)
+        github_after = await ac.post(GITHUB.sync_route_path)
+        jira = await ac.post(JIRA.sync_route_path)
+
+    assert github_after.status_code == 429
+    assert jira.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_ac1_one_user_with_changing_tokens_shares_one_count(monkeypatch, logged_in_user, enabled_rate_limit):
+    """AC1：同一個使用者交替用兩個不同的 token（Authorization）呼叫 11 次，第 11 次回 429。"""
+    await _stub_sync_now(monkeypatch)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        statuses = [
+            (await ac.post(GITHUB.sync_route_path, headers={"Authorization": f"Bearer token-{i % 2}"})).status_code
+            for i in range(11)
+        ]
+
+    assert statuses == [200] * 10 + [429]
+
+
+@pytest.mark.asyncio
+async def test_ac2_different_users_have_separate_counts(monkeypatch, logged_in_user, login_as, enabled_rate_limit):
+    """AC2：兩個不同的使用者各呼叫 POST /github/sync 10 次，每一次都回 200。"""
+    await _stub_sync_now(monkeypatch)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        statuses = []
+        for sub in ("rate-user-a", "rate-user-b"):
+            login_as(sub)
+            statuses += [(await ac.post(GITHUB.sync_route_path)).status_code for _ in range(10)]
+
+    assert statuses == [200] * 20
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("platform, path", [
+    (GITHUB, "/github/issues"), (JIRA, "/jira/issues"), (MOODLE, "/moodle/assignments"),
+], ids=["github", "jira", "moodle"])
+async def test_ac4_get_is_not_rate_limited(logged_in_user, enabled_rate_limit, platform, path):
+    """AC4：GET 只讀資料庫，同一個使用者一分鐘內呼叫 11 次，每一次都回 200（三個平台各自測）。"""
+    await link_account(platform.name, {"apiKey": "gh-token", "domain": "team.atlassian.net", "username": "stu001", "password": "pw"})
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        statuses = [(await ac.get(path)).status_code for _ in range(11)]
+
+    assert statuses == [200] * 11
 
 
 # ---------- 跨網域 ----------

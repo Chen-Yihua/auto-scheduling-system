@@ -45,6 +45,11 @@ class ConfigurationError(AppError):
     default_error_code = "INTERNAL_ERROR"
 
 
+class RateLimitedError(AppError):
+    """本系統自己的限流超過上限；Retry-After 是距離可以再呼叫的秒數。"""
+    default_error_code = "RATE_LIMITED"
+
+
 class ExternalServiceError(AppError):
     """外部服務故障或連不上。"""
     default_error_code = "UPSTREAM_ERROR"

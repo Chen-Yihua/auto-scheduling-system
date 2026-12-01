@@ -6,6 +6,14 @@
 
 本後端產生的錯誤回應都是 `{"detail": <給人看的訊息>, "error_code": <原因>}`：狀態碼表示類別，`error_code` 表示具體原因，前端依 `error_code` 判斷畫面，`detail` 只用來顯示。422 的 `detail` 是驗證錯誤的清單，不帶輸入值。狀態碼一律照 [ADR 0005](decisions/0005-merge-api-error-codes.md) 的對照表，由 `error_code` 決定；對照表沒有的 `error_code` 一律回 500 `INTERNAL_ERROR`。外部服務限流（429 `RATE_LIMITED`）時，對方回應帶秒數的 `Retry-After` 會一併帶上（跨來源也讀得到）。Cloud Run 自己回的回應與網路錯誤沒有 `error_code`。
 
+## 限流
+
+- 計算單位：有 Clerk 登入的請求依使用者計算次數（不論用哪個 token）；沒有 Clerk 登入的（定時同步、PR 摘要機器人）有 `Authorization` header 依 header 的雜湊，否則依來源 IP。
+- 每個 endpoint 各自計算次數。
+- 只有兩處共用次數：建立任務與新增子任務共用「會呼叫 AI 的請求」每小時 10 次；PR 摘要機器人的 `opened` 事件每小時 10 次是所有 PR、所有來源合計。
+- 本系統限流回的 429 `RATE_LIMITED` 帶 `Retry-After`（距離可以再呼叫的秒數，至少 1，跨來源也讀得到）。
+- 沒設定 `REDIS_URL` 時次數存在記憶體，多個 instance 各算各的。
+
 ## 使用者
 
 | 方法 | 路徑 | 登入 | Request | Response | 說明 |
@@ -23,8 +31,8 @@
 | 方法 | 路徑 | 登入 | Request | Response | 說明 |
 |---|---|---|---|---|---|
 | GET | `/users/me/linked-accounts/` | ✅ | — | `list[LinkedAccountOut]` | 憑證一律遮蔽；`last_synced_at` 是最近一次成功同步的時間，沒有同步紀錄時是 `null` |
-| POST | `/users/me/linked-accounts/` | ✅ | `LinkedAccountCreate` | `LinkedAccountOut`（201） | 儲存前實際驗證憑證，平台拒絕憑證回 400 `INVALID_CREDENTIALS`；成功後馬上同步該平台一次，同步失敗仍回 201；限流 10/分 |
-| PATCH | `/users/me/linked-accounts/{platform}` | ✅ | `LinkedAccountUpdate` | — | 改到憑證時重新驗證，驗證成功後馬上同步該平台一次，同步失敗仍回成功；沒有可更新的欄位回 400；限流 10/分 |
+| POST | `/users/me/linked-accounts/` | ✅ | `LinkedAccountCreate` | `LinkedAccountOut`（201） | 儲存前實際驗證憑證，平台拒絕憑證回 400 `INVALID_CREDENTIALS`；成功後馬上同步該平台一次，同步失敗仍回 201；限流 10/時 |
+| PATCH | `/users/me/linked-accounts/{platform}` | ✅ | `LinkedAccountUpdate` | — | 改到憑證時重新驗證，驗證成功後馬上同步該平台一次，同步失敗仍回成功；沒有可更新的欄位回 400；限流 10/時 |
 | DELETE | `/users/me/linked-accounts/{platform}` | ✅ | — | — | |
 
 ## 外部平台項目
@@ -45,20 +53,20 @@
 | GET | `/github/issues` | ✅ | `list[GitHubIssue]` | — |
 | GET | `/jira/issues` | ✅ | `list[JiraIssue]` | — |
 | GET | `/moodle/assignments` | ✅ | `list[MoodleAssignment]` | — |
-| POST | `/github/sync` | ✅ | `list[GitHubIssue]` | 10/分 |
-| POST | `/jira/sync` | ✅ | `list[JiraIssue]` | 30/分 |
-| POST | `/moodle/sync` | ✅ | `list[MoodleAssignment]` | 5/分 |
+| POST | `/github/sync` | ✅ | `list[GitHubIssue]` | 10/時 |
+| POST | `/jira/sync` | ✅ | `list[JiraIssue]` | 10/時 |
+| POST | `/moodle/sync` | ✅ | `list[MoodleAssignment]` | 10/時 |
 
 ## 手動任務
 
 | 方法 | 路徑 | 登入 | Request | Response | 說明 |
 |---|---|---|---|---|---|
-| POST | `/manual-tasks/` | ✅ | `ManualTaskInput`，header `Idempotency-Key`（選填） | `ManualTaskWithSubtasksOut`（201） | priority / duration 未填時由 AI 推估；帶 `subtasks`（1～10 個）時建立主任務和依序編號的子任務，整批只算一次請求；限流 20/分 |
-| POST | `/manual-tasks/{task_id}/subtasks` | ✅ | `SubtaskCreate`，header `Idempotency-Key`（選填） | `ManualTaskWithSubtasksOut`（201） | 在 `position`（預設最後）插入子任務；對一般任務新增時它會變成主任務；相同 `Idempotency-Key` 重送回傳第一次的結果；限流 20/分 |
+| POST | `/manual-tasks/` | ✅ | `ManualTaskInput`，header `Idempotency-Key`（選填） | `ManualTaskWithSubtasksOut`（201） | priority / duration 未填時由 AI 推估；帶 `subtasks`（1～10 個）時建立主任務和依序編號的子任務，整批只算一次請求；限流 20/分；另外會呼叫 AI 的請求（有 priority 或 duration 沒填，帶子任務時任何一個子任務沒填）每個使用者每小時 10 次，和新增子任務共用，超過回 429 `RATE_LIMITED`，不建立任務 |
+| POST | `/manual-tasks/{task_id}/subtasks` | ✅ | `SubtaskCreate`，header `Idempotency-Key`（選填） | `ManualTaskWithSubtasksOut`（201） | 在 `position`（預設最後）插入子任務；對一般任務新增時它會變成主任務；相同 `Idempotency-Key` 重送回傳第一次的結果；限流 20/分；新的子任務有 priority 或 duration 沒填時，和建立任務共用每小時 10 次的 AI 次數 |
 | GET | `/manual-tasks/me` | ✅ | — | `list[ManualTaskOut]` | 沒有任務回空陣列；主任務和子任務各一筆，主任務的狀態與進度依子任務計算 |
 | GET | `/manual-tasks/{task_id}` | ✅ | — | `ManualTaskOut` | 只能查自己的 |
 | PUT | `/manual-tasks/{task_id}` | ✅ | `ManualTaskUpdate` | `ManualTaskOut` | 部分更新，沒帶的欄位保留原值；主任務只能改標題、描述、截止日；違反階段之間的優先序或截止日限制回 400 |
-| DELETE | `/manual-tasks/{task_id}` | ✅ | — | — | 主任務連同子任務一起刪；三種任務都先刪掉要刪的任務在 Google Calendar 上的事件（不管事件時間），成功後才刪任務（需要時 Google 授權失效或沒有連接回 409 `REAUTH_REQUIRED`、Google 暫時失敗回 502／503／504，任務都保留）；刪掉主任務唯一的子任務時整個主任務一起刪；同時有其他請求在改同一個主任務的階段、試了 3 輪仍不成立時回 409 `REQUEST_IN_PROGRESS` |
+| DELETE | `/manual-tasks/{task_id}` | ✅ | — | — | 主任務連同子任務一起刪；三種任務都先刪掉要刪的任務在 Google Calendar 上的事件（不管事件時間），成功後才刪任務（需要時 Google 授權失效或沒有連接回 409 `REAUTH_REQUIRED`、Google 暫時失敗回 502／503／504，任務都保留）；刪掉主任務唯一的子任務時整個主任務一起刪；同時有其他請求在改同一個主任務的階段、試了 3 輪仍不成立時回 409 `REQUEST_IN_PROGRESS`；限流 10/分 |
 
 ## 排程
 
@@ -70,11 +78,11 @@
 | PUT | `/schedule/reorder` | ✅ | `ScheduleReorderInput` | `list[SchedulableTaskOut]` | 拖拉排序的結果；任何一項不合法時整批回 400、什麼都不寫入：id 不存在或不屬於自己、組合 id 格式錯誤或來源前綴不認得、主任務、讓後面階段的優先序高於前面階段 |
 | PATCH | `/schedule/tasks/fields` | ✅ | `ScheduleTaskFieldsUpdate` | — | 截止日期、所需時長；子任務違反階段之間的截止日限制回 400；任務不存在或不屬於自己（包括外部來源）回 404；組合 id 格式錯誤或來源前綴不認得回 400；沒帶任何欄位時同樣檢查 id，合法才回 200、不寫入 |
 | PATCH | `/schedule/tasks/done` | ✅ | `ScheduleTaskDoneUpdate` | — | 標記完成或取消完成；主任務回 400；任務不存在或不屬於自己（包括外部來源）回 404；組合 id 格式錯誤或來源前綴不認得回 400 |
-| POST | `/schedule/suggest` | ✅ | `SchedulePreferences` | `ScheduleSuggestion` | 產生建議並存成快照，不寫入行事曆 |
-| POST | `/schedule/confirm` | ✅ | — | `ScheduleConfirmResult` | 把快照寫入 Google Calendar；快照過期回 409 `SUGGESTION_EXPIRED`；`failed` 每一筆帶 `error_code`（寫入 Google 失敗的原因，寫入前檢查不通過時是 `null`） |
-| GET | `/schedule/removed-events` | ✅ | — | `list[RemovedCalendarEventOut]` | 已排入、還沒完成、不是主任務的項目裡，Google 日曆上的事件已被刪除的（Google 回 404、410 或狀態 `cancelled`）；階段任務帶 `later_stages`（勾選重新排程時會一起移除的後面階段）。依序向 Google 查詢，任何一個失敗整個請求就失敗：沒有連接、Google 回 401 或權限不足回 409 `REAUTH_REQUIRED`；Google 限流 429 `RATE_LIMITED`、逾時 504 `UPSTREAM_TIMEOUT`、Google 回 400 時 500 `INTERNAL_ERROR`、沒有主要行事曆或其他 Google 問題 502 `UPSTREAM_ERROR` |
-| POST | `/schedule/removed-events/resolve` | ✅ | `ResolveRemovedEventsInput`（`reschedule`、`delete` 兩份組合 id 清單） | `ResolveRemovedEventsResult` | 先刪除 `delete` 的手動任務（規則同刪除任務），再清掉 `reschedule` 項目的 Google 日曆事件編號讓它回到待排；勾選的階段後面已排入、還沒完成、不在這次請求裡的階段，事件從 Google 刪除、編號一起清掉。處理每一項前再向 Google 確認事件仍然不存在，事件還在或已經沒有編號時不處理、算成功。單一項目的問題列在 `failed`（帶 `reason`、`error_code`；編號已被換掉時 `error_code` 是 `null`），繼續處理下一項：組合 id 格式錯誤、不存在或不屬於自己、要刪除外部項目、階段正在被別的請求改動。Google 的錯誤停止處理、照 `/schedule/removed-events` 的狀態碼回應，已處理成功的不復原 |
-| POST | `/schedule/tasks/reschedule` | ✅ | `RescheduleTasksInput`（`task_ids`，組合 id，至少 1 筆，重複的只處理一次） | `RescheduleTasksResult` | 把已排進 Google 日曆的任務放回待排：先刪除 Google 事件（已不存在的 404、410 當作成功），再清掉 `calendar_event_id`、`scheduled_start`、`scheduled_end`；階段任務後面已排入、還沒完成、不在這次請求裡的階段一併處理。沒有 `calendar_event_id` 的任務不呼叫 Google，算成功。單一任務的問題列在 `failed`（帶 `reason`、`error_code`；編號已被換掉時 `error_code` 是 `null`），繼續處理下一個：組合 id 格式錯誤、不存在或不屬於自己、主任務、已完成。Google 的錯誤（包括授權失效 409 `REAUTH_REQUIRED`）停止處理、狀態碼同 `/schedule/removed-events`，已處理成功的不復原；`task_ids` 是空的回 422 |
+| POST | `/schedule/suggest` | ✅ | `SchedulePreferences` | `ScheduleSuggestion` | 產生建議並存成快照，不寫入行事曆；限流 10/分 |
+| POST | `/schedule/confirm` | ✅ | — | `ScheduleConfirmResult` | 把快照寫入 Google Calendar；快照過期回 409 `SUGGESTION_EXPIRED`；`failed` 每一筆帶 `error_code`（寫入 Google 失敗的原因，寫入前檢查不通過時是 `null`）；限流 10/分 |
+| GET | `/schedule/removed-events` | ✅ | — | `list[RemovedCalendarEventOut]` | 已排入、還沒完成、不是主任務的項目裡，Google 日曆上的事件已被刪除的（Google 回 404、410 或狀態 `cancelled`）；階段任務帶 `later_stages`（勾選重新排程時會一起移除的後面階段）。依序向 Google 查詢，任何一個失敗整個請求就失敗：沒有連接、Google 回 401 或權限不足回 409 `REAUTH_REQUIRED`；Google 限流 429 `RATE_LIMITED`、逾時 504 `UPSTREAM_TIMEOUT`、Google 回 400 時 500 `INTERNAL_ERROR`、沒有主要行事曆或其他 Google 問題 502 `UPSTREAM_ERROR`；限流 10/分 |
+| POST | `/schedule/removed-events/resolve` | ✅ | `ResolveRemovedEventsInput`（`reschedule`、`delete` 兩份組合 id 清單） | `ResolveRemovedEventsResult` | 先刪除 `delete` 的手動任務（規則同刪除任務），再清掉 `reschedule` 項目的 Google 日曆事件編號讓它回到待排；勾選的階段後面已排入、還沒完成、不在這次請求裡的階段，事件從 Google 刪除、編號一起清掉。處理每一項前再向 Google 確認事件仍然不存在，事件還在或已經沒有編號時不處理、算成功。單一項目的問題列在 `failed`（帶 `reason`、`error_code`；編號已被換掉時 `error_code` 是 `null`），繼續處理下一項：組合 id 格式錯誤、不存在或不屬於自己、要刪除外部項目、階段正在被別的請求改動。Google 的錯誤停止處理、照 `/schedule/removed-events` 的狀態碼回應，已處理成功的不復原；限流 10/分 |
+| POST | `/schedule/tasks/reschedule` | ✅ | `RescheduleTasksInput`（`task_ids`，組合 id，至少 1 筆，重複的只處理一次） | `RescheduleTasksResult` | 把已排進 Google 日曆的任務放回待排：先刪除 Google 事件（已不存在的 404、410 當作成功），再清掉 `calendar_event_id`、`scheduled_start`、`scheduled_end`；階段任務後面已排入、還沒完成、不在這次請求裡的階段一併處理。沒有 `calendar_event_id` 的任務不呼叫 Google，算成功。單一任務的問題列在 `failed`（帶 `reason`、`error_code`；編號已被換掉時 `error_code` 是 `null`），繼續處理下一個：組合 id 格式錯誤、不存在或不屬於自己、主任務、已完成。Google 的錯誤（包括授權失效 409 `REAUTH_REQUIRED`）停止處理、狀態碼同 `/schedule/removed-events`，已處理成功的不復原；`task_ids` 是空的回 422；限流 10/分 |
 
 ## 工作效率統計
 
@@ -86,15 +94,15 @@
 
 | 方法 | 路徑 | 登入 | Request | 說明 |
 |---|---|---|---|---|
-| POST | `/oauth/callback` | ✅ | `OAuthCallbackPayload` | 用授權碼換 token；授權碼無效回 400 `INVALID_REQUEST` |
+| POST | `/oauth/callback` | ✅ | `OAuthCallbackPayload` | 用授權碼換 token；授權碼無效回 400 `INVALID_REQUEST`；限流 10/分 |
 | GET | `/oauth/status` | ✅ | — | 是否已連接 |
-| GET | `/oauth/calendars` | ✅ | — | 使用者的行事曆清單；尚未連接回 409 `NOT_LINKED`，授權失效回 409 `REAUTH_REQUIRED` |
+| GET | `/oauth/calendars` | ✅ | — | 使用者的行事曆清單；尚未連接回 409 `NOT_LINKED`，授權失效回 409 `REAUTH_REQUIRED`；限流 10/分 |
 
 ## 其他
 
 | 方法 | 路徑 | 登入 | 說明 |
 |---|---|---|---|
-| POST | `/webhook` | GitHub 簽章 | PR 摘要機器人；簽章錯誤或伺服器沒設定密鑰回 401；限流 30/分 |
+| POST | `/webhook` | GitHub 簽章 | PR 摘要機器人；簽章錯誤或伺服器沒設定密鑰回 401；限流 30/分（每個來源 IP）；`opened` 事件另外每小時 10 次（所有 PR、所有來源合計），超過時不呼叫 Gemini、不送 Discord，PR 留言寫摘要產生失敗 |
 | GET | `/health` | — | 健康檢查 |
 
 ## 內部

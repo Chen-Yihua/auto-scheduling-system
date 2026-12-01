@@ -170,7 +170,7 @@ class MoodlePlatform(PlatformAdapter):
     response_model = MoodleAssignment
     
     # 每次抓取都要開 Chrome 跑好幾秒，所以限流較嚴
-    rate_limit = "5/minute"
+    rate_limit = "10/hour"
 
     not_linked_detail = "No Moodle linked account"
     auth_failed_detail = "無法取得 Moodle 資料，請確認帳號密碼是否正確"

@@ -108,6 +108,8 @@ export function buildConfig(env: Env) {
         MONGO_URI: mongoUri,
         MONGO_DB: E2E_DB_NAME,
         REDIS_URL: '',
+        // E2E 不測限流，而且新的每小時上限會被 E2E 自己的請求用完
+        DISABLE_RATE_LIMIT: 'true',
         CLERK_ISSUER: `https://${domain}`,
         CLERK_JWKS_URL: `https://${domain}/.well-known/jwks.json`,
         GEMINI_API_KEY: 'e2e-fake-gemini-key',

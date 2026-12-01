@@ -14,6 +14,7 @@ import {
   getErrorDetail,
   getFriendlyErrorTitle,
   isAuthError,
+  isRateLimitedError,
   logApiError,
 } from '@/utils/errorMessages';
 import { useGoogleCalendarAuth } from '@/composables/useGoogleCalendarAuth';
@@ -192,11 +193,15 @@ function useTaskFormImpl() {
     };
   }
 
-  function showError(err: unknown, fallbackTitle: string) {
+  const FILL_YOURSELF_HINT = '也可以自己填寫優先度與所需時間後再送出';
+
+  // 限流時標題已說明原因與要等多久，不附加後端的 detail；
+  // hint 是限流時的建議，只有送出的內容有欄位交給 AI 推估（會用到 Gemini 的次數）時才給
+  function showError(err: unknown, fallbackTitle: string, rateLimitedHint?: string) {
     logApiError(fallbackTitle, err);
     toast.add({
       title: getFriendlyErrorTitle(err, fallbackTitle),
-      description: getErrorDetail(err),
+      description: isRateLimitedError(err) ? rateLimitedHint : getErrorDetail(err),
       color: 'error',
       icon: 'i-lucide-x',
     });
@@ -364,7 +369,11 @@ function useTaskFormImpl() {
       await fetchTasks();
       resetAndClose();
     } catch (err) {
-      showError(err, '儲存失敗');
+      const staged = state.subtasks.length > 0;
+      const leftToAi = staged
+        ? state.subtasks.some((s) => !s.priority || parseDuration(s.duration) === null)
+        : !state.priority || parseDuration(state.duration) === null;
+      showError(err, '儲存失敗', leftToAi ? FILL_YOURSELF_HINT : undefined);
     } finally {
       submitting.value = false;
     }
@@ -438,7 +447,8 @@ function useTaskFormImpl() {
       // 一般任務新增第 1 個子任務後變成主任務，表單要換成主任務的樣子
       editing_task.value = all_tasks.value.find((t) => t.id === task.id) ?? result;
     } catch (err) {
-      showError(err, '新增階段失敗');
+      const leftToAi = !subtaskDraft.priority || parseDuration(subtaskDraft.duration) === null;
+      showError(err, '新增階段失敗', leftToAi ? FILL_YOURSELF_HINT : undefined);
     } finally {
       submitting.value = false;
     }

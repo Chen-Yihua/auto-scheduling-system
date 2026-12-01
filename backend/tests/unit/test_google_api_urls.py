@@ -9,6 +9,7 @@ from core.crypto import encrypt_secret
 from core.database import db
 from services import google_api_urls
 from tests.http_mock import mock_http
+from unittest.mock import MagicMock
 
 FAKE = "http://localhost:9999"
 CAL = "https://www.googleapis.com"
@@ -85,6 +86,7 @@ async def test_AC1_token_refresh_與_oauth_callback_都送到設定的位址(mon
 
     await google_oauth.refresh_google_calendar_token("u")
     await google_calendar_router.oauth_callback(
+        request=MagicMock(),
         payload=google_calendar_router.OAuthCallbackPayload(code="c"), clerk_user={"sub": "u"}
     )
 

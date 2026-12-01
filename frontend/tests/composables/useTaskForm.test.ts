@@ -858,6 +858,113 @@ describe('useTaskForm', () => {
     );
   });
 
+  // ---------- issue-100：被限流時的說明 ----------
+  const RATE_LIMIT_HINT = '也可以自己填寫優先度與所需時間後再送出';
+  const lastErrorToast = () =>
+    toastSpy.add.mock.calls
+      .map((c) => c[0] as { color?: string; description?: string })
+      .filter((t) => t.color === 'error')
+      .at(-1);
+
+  function fillPlainForm(ctx: ReturnType<typeof useTaskForm>, priority: string, duration: string) {
+    ctx.resetForm();
+    ctx.state.title = '新任務';
+    ctx.state.description = '內容';
+    ctx.state.priority = priority as typeof ctx.state.priority;
+    ctx.state.duration = duration;
+  }
+
+  it('AC43、AC45：建立任務沒填優先度被限流 → 說明不含後端 detail，改提示自己填寫', async () => {
+    const ctx = useTaskForm();
+    fillPlainForm(ctx, '', '60');
+    fetchSpy.mockRejectedValueOnce(apiError('RATE_LIMITED', '後端限流說明'));
+    vi.spyOn(console, 'error').mockImplementationOnce(() => {});
+
+    await ctx.onSubmit(submitEvent(ctx.state));
+
+    expect(lastErrorToast()?.description).toBe(RATE_LIMIT_HINT);
+    expect(JSON.stringify(toastSpy.add.mock.calls)).not.toContain('後端限流說明');
+  });
+
+  it('AC47：建立任務兩個欄位都填了被限流 → toast 沒有說明', async () => {
+    const ctx = useTaskForm();
+    fillPlainForm(ctx, 'High', '60');
+    fetchSpy.mockRejectedValueOnce(apiError('RATE_LIMITED', '後端限流說明'));
+    vi.spyOn(console, 'error').mockImplementationOnce(() => {});
+
+    await ctx.onSubmit(submitEvent(ctx.state));
+
+    expect(lastErrorToast()?.description).toBeUndefined();
+  });
+
+  it('AC45：帶階段建立時，有階段沒填優先度或所需時間被限流 → 提示自己填寫', async () => {
+    const ctx = useTaskForm();
+    fillStagedForm(ctx);
+    fetchSpy.mockRejectedValueOnce(apiError('RATE_LIMITED', '後端限流說明'));
+    vi.spyOn(console, 'error').mockImplementationOnce(() => {});
+
+    await ctx.onSubmit(submitEvent(ctx.state));
+
+    expect(lastErrorToast()?.description).toBe(RATE_LIMIT_HINT);
+  });
+
+  it('AC46、AC51：新增階段被限流 → 沒填所需時間時提示自己填寫，兩個欄位都填了就沒有說明', async () => {
+    const ctx = useTaskForm();
+    ctx.startEditTask(parentTask(2));
+    ctx.startAddSubtask();
+    ctx.subtaskDraft.title = '新階段';
+    ctx.subtaskDraft.priority = 'High';
+    ctx.subtaskDraft.duration = '';
+    fetchSpy.mockRejectedValueOnce(apiError('RATE_LIMITED', '後端限流說明'));
+    vi.spyOn(console, 'error').mockImplementationOnce(() => {});
+
+    await ctx.onAddSubtask();
+    expect(lastErrorToast()?.description).toBe(RATE_LIMIT_HINT);
+
+    toastSpy.add.mockClear();
+    ctx.subtaskDraft.duration = '30';
+    fetchSpy.mockRejectedValueOnce(apiError('RATE_LIMITED', '後端限流說明'));
+    vi.spyOn(console, 'error').mockImplementationOnce(() => {});
+
+    await ctx.onAddSubtask();
+    expect(lastErrorToast()?.description).toBeUndefined();
+  });
+
+  it('AC43：編輯任務被限流 → 說明不含後端 detail', async () => {
+    const ctx = useTaskForm();
+    ctx.startEditTask(fakeTask());
+    fetchSpy.mockRejectedValueOnce(apiError('RATE_LIMITED', '後端限流說明'));
+    vi.spyOn(console, 'error').mockImplementationOnce(() => {});
+
+    await ctx.onEdit(submitEvent(ctx.state));
+
+    expect(lastErrorToast()?.description).toBeUndefined();
+  });
+
+  it('AC50：刪除任務被限流 → 說明不含後端 detail', async () => {
+    const ctx = useTaskForm();
+    confirmWith(true);
+    ctx.all_tasks.value = [fakeTask('plain')];
+    ctx.startEditTask(ctx.all_tasks.value[0]!);
+    fetchSpy.mockRejectedValueOnce(apiError('RATE_LIMITED', '後端限流說明'));
+    vi.spyOn(console, 'error').mockImplementationOnce(() => {});
+
+    await ctx.onDelete();
+
+    expect(lastErrorToast()?.description).toBeUndefined();
+  });
+
+  it('限流以外的錯誤仍顯示後端的 detail', async () => {
+    const ctx = useTaskForm();
+    fillPlainForm(ctx, '', '');
+    fetchSpy.mockRejectedValueOnce(apiError('INVALID_REQUEST', '後端的原因'));
+    vi.spyOn(console, 'error').mockImplementationOnce(() => {});
+
+    await ctx.onSubmit(submitEvent(ctx.state));
+
+    expect(lastErrorToast()?.description).toBe('後端的原因');
+  });
+
   it('AC12：對一般任務新增第 1 個子任務時，表單預先填入原本的優先序和時長', () => {
     const ctx = useTaskForm();
     ctx.startEditTask({ ...fakeTask('plain'), priority: 'High', duration: 90 });

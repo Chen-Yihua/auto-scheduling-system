@@ -294,7 +294,7 @@ async def test_delete_manual_task_refuses_other_users_task_and_keeps_it(monkeypa
 
     monkeypatch.setattr(manual_task_router, "delete_calendar_events", record_delete)
     with pytest.raises(NotFoundError):
-        await manual_task_router.delete_manual_task("router-t3", clerk_user={"sub": "bob"})
+        await manual_task_router.delete_manual_task(MagicMock(), "router-t3", clerk_user={"sub": "bob"})
     assert event_calls == []
     assert await db.manual_tasks.find_one({"_id": "router-t3"}) is not None
 
@@ -671,7 +671,7 @@ import services.google_calendar as calendar_service
 
 
 async def _delete(task_id):
-    return await manual_task_router.delete_manual_task(task_id, clerk_user=STAGE_USER)
+    return await manual_task_router.delete_manual_task(MagicMock(), task_id, clerk_user=STAGE_USER)
 
 
 async def _schedule(task_id, event_id):

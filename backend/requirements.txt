@@ -14,5 +14,6 @@ tzdata
 selenium
 webdriver-manager
 slowapi
+limits
 redis
 svix

@@ -9,8 +9,8 @@ from google import genai
 from prompts.pr_review import GEMINI_PR_SUMMARY_PROMPT
 from platforms.github import GITHUB_API_VERSION
 from schemas.review import ReviewSummary
-from core.rate_limit import limiter
-from core.errors import AppError, ExternalServiceError, InvalidRequestError
+from core.rate_limit import consume_hourly_quota, limiter
+from core.errors import AppError, ExternalServiceError, InvalidRequestError, RateLimitedError
 
 logger = logging.getLogger(__name__)
 
@@ -68,6 +68,8 @@ DISCORD_DESCRIPTION_LIMIT = 4096
 DISCORD_FIELD_LIMIT = 1024
 DISCORD_TIMEOUT_SECONDS = 10
 GITHUB_TIMEOUT_SECONDS = 10
+SUMMARY_QUOTA_SCOPE = "gemini-pr-summary"
+SUMMARY_PER_HOUR = 10
 
 
 def _truncate(text: str, limit: int) -> str:
@@ -159,6 +161,8 @@ async def github_webhook(
 
         summary = None
         try:
+            # 所有 PR、所有來源一起算：簽章正確的請求不限來源，Gemini 的額度是專案共用的
+            consume_hourly_quota(SUMMARY_QUOTA_SCOPE, "all", SUMMARY_PER_HOUR)
             response = await get_client().aio.models.generate_content(
                 contents=prompt,
                 model="gemini-2.0-flash",
@@ -171,6 +175,8 @@ async def github_webhook(
             if not response.text:
                 raise ValueError("Gemini 回傳空內容")
             summary = ReviewSummary.model_validate_json(response.text)
+        except RateLimitedError:
+            logger.warning("PR 摘要超過每小時 %d 次，不呼叫 Gemini repo=%s pr_number=%s", SUMMARY_PER_HOUR, repo, pr_number)
         except Exception:
             # 例外細節只寫進 log，不能出現在公開的 PR 留言
             logger.exception("Gemini PR summary generation failed for repo=%s pr_number=%s", repo, pr_number)

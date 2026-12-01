@@ -11,7 +11,7 @@ import time
 from urllib.error import URLError
 
 import jwt
-from fastapi import Depends
+from fastapi import Depends, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi_clerk_auth import ClerkConfig, ClerkHTTPBearer, HTTPAuthorizationCredentials
 
@@ -137,13 +137,15 @@ clerk_auth = ClerkJWTBearer(config=clerk_config, auto_error=True)
 
 
 async def get_current_clerk_user(
-    credentials: HTTPAuthorizationCredentials = Depends(clerk_auth)
+    request: Request,
+    credentials: HTTPAuthorizationCredentials = Depends(clerk_auth),
 ):
-    """回傳解碼後的 JWT payload，"sub" 是 Clerk 使用者 id。"""
+    """回傳解碼後的 JWT payload，"sub" 是 Clerk 使用者 id；同時存進 request.state，限流依它計算次數。"""
     if not credentials or not credentials.decoded :
         raise AppError(
             "Invalid authentication credentials",
             error_code="UNAUTHENTICATED",
             headers={"WWW-Authenticate": "Bearer"},
         )
+    request.state.clerk_user_id = credentials.decoded.get("sub")
     return credentials.decoded

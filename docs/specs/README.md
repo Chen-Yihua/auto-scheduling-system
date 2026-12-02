@@ -133,7 +133,7 @@ issue 的「建議的驗收條件」也照這裡寫。
 
 1. 由 `/issue` 開發的（完整規格或快速路徑）：寫 `issue-<N>`，例如 `issue-178 AC3`。
 2. 由 `/feature` 開發、有規格檔的：寫規格檔名去掉 `.md`，例如 `fit-viewport-layout AC2`。
-3. 由 `/feature` 開發、走快速路徑的（短版規格在 PR 描述，沒有規格檔）：寫分支名稱。
+3. 由 `/feature` 開發、走快速路徑的（短版規格在 PR 描述，沒有規格檔）：寫分支名稱，例如 `fix-toast-overlap AC1`。
 
 同一份規格的編號連續出現時，規格名只寫一次，例如 `issue-77 AC20、AC5`。換到另一份規格時再寫一次規格名，例如 `google-calendar-reauth AC5、issue-104 AC16`。
 

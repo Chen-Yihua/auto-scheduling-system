@@ -122,6 +122,19 @@ async def test_jira_fetch_items_uses_api_key_and_domain_and_returns_transformed_
     assert items[0]["platform_title"] == "任務"
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field,value", [("duedate", "not-a-date"), ("resolutiondate", "not-a-date")])
+async def test_jira_fetch_items_invalid_date_is_invalid_response(monkeypatch, field, value):
+    """duedate、resolutiondate 格式不合法 → InvalidResponseError（UPSTREAM_ERROR），不是未處理的 ValueError。"""
+    async def fake_fetch(api_key, domain):
+        return [{"id": "1", "key": "JIRA-1", "fields": {"summary": "任務", "status": {"name": "To Do"}, field: value}}]
+
+    monkeypatch.setattr(jira, "fetch_jira_user_issues", fake_fetch)
+
+    with pytest.raises(InvalidResponseError):
+        await jira.JIRA.fetch_items({"api_key": "k", "domain": "d.atlassian.net"})
+
+
 def test_jira_requests_resolutiondate_priority_and_duedate_but_not_updated():
     """AC6、AC8、AC9：沒指定 resolutiondate、priority、duedate，Jira 不會回傳；updated 系統用不到，不抓。"""
     fields = jira.JIRA_ISSUE_FIELDS.split(",")

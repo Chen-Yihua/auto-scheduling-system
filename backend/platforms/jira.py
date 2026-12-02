@@ -163,7 +163,7 @@ class JiraPlatform(PlatformAdapter):
         raw_issues = await fetch_jira_user_issues(credentials["api_key"], credentials["domain"])
         try:
             return [transform_jira_item(issue) for issue in raw_issues]
-        except (KeyError, TypeError, AttributeError) as e:
+        except (KeyError, TypeError, AttributeError, ValueError) as e:
             raise InvalidResponseError(f"Jira 回應缺少欄位: {e!r}") from e
 
     def is_done(self, item):

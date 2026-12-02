@@ -12,6 +12,10 @@ from httpx._transports.asgi import ASGITransport
 from main import app
 from core.database import db
 from core.datetimes import to_utc_datetime
+from platforms.jira import JIRA, transform_jira_item
+from platforms.moodle import MOODLE
+import routers.schedule as schedule_router
+from tests.integration.platform_http_fakes import link_account
 
 USER_ID = "test_user_123"  # conftest 的 logged_in_user
 pytestmark = pytest.mark.usefixtures("logged_in_user")
@@ -75,11 +79,6 @@ async def test_schedule_wizard_sending_due_date_back_unchanged_keeps_due_date():
 
 
 # ---------- issue-53：使用者的值與平台的值分開存 ----------
-
-from platforms.github import GITHUB
-from platforms.jira import JIRA, transform_jira_item
-from platforms.moodle import MOODLE
-from tests.integration.platform_http_fakes import link_account
 
 PLATFORM_DUE = datetime(2030, 3, 1, 15, 59, tzinfo=timezone.utc)
 NEW_PLATFORM_DUE = datetime(2030, 3, 8, 15, 59, tzinfo=timezone.utc)
@@ -199,8 +198,6 @@ async def test_issue53_ac36_reorder_within_column_keeps_following_platform_prior
 
 
 # ---------- issue-42：處理在 Google 日曆上被刪除的事件，再產生排程 ----------
-
-import routers.schedule as schedule_router
 
 FREE_DAY = [{"start": "2030-01-01T09:00:00Z", "end": "2030-01-01T18:00:00Z"}]
 

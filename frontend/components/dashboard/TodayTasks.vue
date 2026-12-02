@@ -52,6 +52,7 @@ const stageText = (task: SchedulableTask) =>
 
 const externalTask = ref<SchedulableTask | null>(null);
 const externalDue = ref('');
+const initialExternalDue = ref('');
 const externalDuration = ref<string | number>('');
 const externalSaving = ref(false);
 
@@ -68,6 +69,7 @@ function onEdit(task: SchedulableTask) {
   }
   externalTask.value = task;
   externalDue.value = toDatetimeLocal(task.due_date);
+  initialExternalDue.value = externalDue.value;
   externalDuration.value = task.duration ?? '';
 }
 
@@ -80,10 +82,15 @@ async function saveExternal() {
   if (!task || externalSaving.value) return;
   externalSaving.value = true;
   try {
-    const saved = await saveTaskFields(task.id, {
-      due_date: externalDue.value ? new Date(externalDue.value).toISOString() : null,
+    // 只送改過的 due_date（比時間點）：送沒改過的平台截止日，會把它變成使用者設的，之後不再跟著平台更新
+    const toTime = (v: string) => (v ? new Date(v).getTime() : null);
+    const body: { due_date?: string | null; duration: number | null } = {
       duration: externalDuration.value === '' ? null : Number(externalDuration.value),
-    });
+    };
+    if (toTime(externalDue.value) !== toTime(initialExternalDue.value)) {
+      body.due_date = externalDue.value ? new Date(externalDue.value).toISOString() : null;
+    }
+    const saved = await saveTaskFields(task.id, body);
     if (!saved) return;
     // 儲存成功才重新排程：儲存失敗時 Google 日曆上的事件不會先被刪掉
     if (task.calendar_event_id) {

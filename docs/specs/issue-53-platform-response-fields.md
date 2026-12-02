@@ -80,6 +80,7 @@ issue：https://github.com/Chen-Yihua/auto-scheduling-system/issues/53
 20. 排程精靈第 2 步的優先度標籤旁，在平台有優先度、而且和目前的優先度不同時，顯示一行小字「<平台名稱>：<平台的優先度>」，優先度用畫面上的中文（高、中、低）。
 21. 平台的值和目前顯示的值相同、或平台沒有值時，不顯示需求 19、20 的小字。
 22. 排程精靈按「完成」時，只對截止日被使用者改過的任務送 `due_date`。
+22a. 首頁「今日任務」卡片的外部平台項目編輯表單，只在截止日被使用者改過時送 `due_date`（比時間點，同假設 2）。
 23. 排程精靈的拖曳排序，只有換欄的任務送 `priority`；同一欄內調整順序的任務只送順序。
 24. 排序 API（`PUT /schedule/reorder`）的 `priority` 改成選填；有送才寫入使用者的優先度，`sort_order` 照常寫入。
 25. 排序 API 檢查階段任務的優先序時，沒送 `priority` 的項目用資料庫裡的優先度。
@@ -123,7 +124,7 @@ issue：https://github.com/Chen-Yihua/auto-scheduling-system/issues/53
 1. Moodle「到期」那一行用「年、月、日、時:分」的數字解析，容許數字前後的空白與「(週一)」這類括號；時間是 24 小時制。依據：開發者提供的實際格式 `到期： 2025年 09月 22日(週一) 23:59`。
 2. 截止日「改過」：排程精靈裡的時間點，和打開精靈時 `/schedule/tasks` 回傳的 `due_date` 不是同一個時間點（比較時間，不比較字串）。
 3. 「換欄」：任務最後所在的欄，和上一次成功送出排序後的欄不同；還沒送出過時，和打開精靈時的欄比較。
-4. 需求 19、20 的「<平台名稱>」用平台頁已有的顯示名稱（GitHub、Jira、Moodle）；日期時間格式和排程精靈其他地方相同。
+4. 需求 19、20 的「<平台名稱>」用平台頁已有的顯示名稱（GitHub、Jira、Moodle）；日期時間用專案共用的 `frontend/utils/format.ts` 的 `formatDateTime`（`YYYY/MM/DD HH:mm`，瀏覽器時區），和 Moodle 平台頁、生產力頁相同。
 
 ## 已接受的風險
 
@@ -169,6 +170,8 @@ issue：https://github.com/Chen-Yihua/auto-scheduling-system/issues/53
 | AC28 | 20、21 | 精靈第 2 步：Jira 任務的優先度和平台優先度不同時，顯示「Jira：<高／中／低>」；相同時不顯示 |
 | AC29 | 22 | 精靈按「完成」：沒改截止日的任務送出的內容不含 `due_date`；改過的任務含新的 `due_date` |
 | AC30 | 22 | 打開精靈時截止日是 `...:00Z`、輸入框沒改，按「完成」時不送 `due_date` |
+| AC30a | 22a | 使用者沒設截止日、平台有截止日的 Jira 項目，在今日任務卡片只改所需時長後儲存，送出的內容不含 `due_date` |
+| AC30b | 22a、15 | AC30a 之後平台改了截止日並同步，`/schedule/tasks` 回傳新的平台截止日 |
 | AC31 | 22、15 | 沒改截止日、按過「完成」的任務，平台之後改了截止日並同步，`/schedule/tasks` 回傳新的平台截止日 |
 | AC32 | 23 | 拖曳排序：換欄的任務送出 `priority`；同欄內調整順序的任務不送 `priority` |
 | AC33 | 23 | 任務換欄後按「下一步」，再按「上一步」拖回原欄，按「下一步」時送出原欄的 `priority` |
@@ -278,9 +281,11 @@ ADR：`docs/decisions/0006-platform-field-prefix.md`（草稿：`.drafts/issue-5
 | AC28 | 同上 | 不同時顯示「Jira：高」之類；相同時不顯示 | 是 |
 | AC29 | `frontend/tests/composables/useScheduleWizard.test.ts`：`finish` 送出的 body | 沒改的不含 `due_date`；改過的含新值 | 是 |
 | AC30 | 同上：`due_date` 是 `...:00Z`，沒改 | 不含 `due_date` | 是 |
+| AC30a | `frontend/tests/components/TodayTasks.test.ts`：外部項目，`due_date` 等於平台值，只改時長後儲存 | 送出的 body 不含 `due_date` | 是 |
+| AC30b | 和 AC31 共用 `backend/tests/integration/test_schedule_scenario.py` 的測試（`PATCH /schedule/tasks/fields` 不帶 `due_date` 後同步） | 回傳新的平台截止日 | 否（後端行為和 AC31 相同；前端由 AC30a 擋） |
 | AC31 | `test_schedule_scenario.py`：`PATCH` 不帶 `due_date` 後同步，平台截止日改變 | 回傳新的平台截止日 | 是 |
 | AC32 | `useScheduleWizard.test.ts`：拖曳後送出的 body | 換欄的有 `priority`；同欄的沒有 | 是 |
-| AC33 | 同上：換欄 → 下一步 → 上一步 → 拖回 → 下一步 | 第二次送出原欄的 `priority` | 是 |
+| AC33 | 同上：換欄 → 下一步 → 上一步 → 拖回 → 下一步 | 第二次送出原欄的 `priority` | 否（`main` 每次都送 `priority`，拖回原欄剛好送出原欄的值；這個測試擋的是「只和打開精靈時的欄比較」的寫法，「每次都送」由 AC32 擋） |
 | AC34 | `backend/tests/integration/test_schedule_api.py`：`PUT /schedule/reorder` 不帶 `priority` | `sort_order` 更新、`priority` 不變 | 是（`main` 回 422） |
 | AC35 | 同檔：帶 `priority` | 兩者都更新 | 否（回歸測試） |
 | AC36 | `test_schedule_scenario.py`：不帶 `priority` 排序後同步，平台優先度改變 | 回傳新的平台優先度 | 是 |
@@ -306,6 +311,8 @@ ADR：`docs/decisions/0006-platform-field-prefix.md`（草稿：`.drafts/issue-5
 | 日期 | 修改 | 原因 | 確認者 |
 |---|---|---|---|
 | 2026-12-02 | 從快速路徑的短版規格（AC1–AC3）改寫成完整規格：原 AC1 拆成 AC1、AC2；原 AC2 改成 AC3；原 AC3（`/schedule/tasks` 的排程欄位不受影響）由 AC17–AC24 取代；其他 AC 都是新增 | 開發者決定在 PR #200 一起做：同步時拉平台的優先度、截止日與完成狀態，平台欄位加 `platform_` 前綴，截止日欄位統一叫 `due_date`；等級升為高風險 | 開發者 |
+| 2026-12-03 | 新增需求 22a、AC30a、AC30b | 實作審查發現首頁今日任務卡片的編輯表單會把平台截止日存成使用者的截止日；開發者決定在這個 PR 補。檢查過 AC29–AC31 不用改 | 開發者 |
+| 2026-12-03 | 假設 4 改成用 `formatDateTime` | 實作審查發現精靈第 3 步用 `toLocaleString()`，「和精靈其他地方相同」不成立；開發者同意用專案共用格式。AC27、AC28 不用改 | 開發者 |
 
 ## 請你決定
 

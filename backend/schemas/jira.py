@@ -2,8 +2,8 @@ from pydantic import BaseModel, field_validator
 from typing import Optional
 from datetime import datetime
 from core.datetimes import to_utc_datetime
-from schemas.manual_task import PriorityEnum
 
+# 不放排程欄位：同步成功時回的是剛抓的資料，沒有這些欄位；排程欄位由 /schedule/tasks 提供
 class JiraIssue(BaseModel):
     id: str
     key: str
@@ -17,13 +17,6 @@ class JiraIssue(BaseModel):
     avatar: str
     type: str
     iconUrl: str
-    # 以下是使用者設定的排程欄位，同步時不會被覆蓋
-    priority: Optional[PriorityEnum] = None
-    duration: Optional[int] = None
-    scheduling_due_date: Optional[datetime] = None
-    sort_order: Optional[int] = None
-    calendar_event_id: Optional[str] = None
-    done: bool = False
 
     # 資料庫裡還沒重新同步的舊資料：時間是 +0800 字串，缺值是空字串
     @field_validator("updated_at", "resolved_at", mode="before")

@@ -25,7 +25,6 @@ pytestmark = pytest.mark.usefixtures("logged_in_user")
 CREATED_AT = datetime(2024, 1, 1, 20, 0, tzinfo=timezone.utc)
 UPDATED_AT = datetime(2024, 1, 2, 18, 30, tzinfo=timezone.utc)
 CLOSED_AT = datetime(2024, 1, 3, 23, 15, tzinfo=timezone.utc)
-SCHEDULING_DUE = datetime(2030, 1, 9, 16, 0, tzinfo=timezone.utc)
 
 PLATFORM_CASES = {
     "github": {
@@ -90,11 +89,6 @@ async def _sync_then_fail(ac: AsyncClient, case: dict, monkeypatch):
     fresh = await ac.post(platform.sync_route_path)
     assert fresh.status_code == status.HTTP_200_OK, fresh.text
 
-    await platform.collection.update_one(
-        {"user_id": user_id, "id": case["item"]["id"]},
-        {"$set": {"scheduling_due_date": SCHEDULING_DUE}},
-    )
-
     async def fetch_fail(credentials):
         raise UpstreamError("暫時連不上")
 
@@ -121,7 +115,7 @@ async def test_github_stale_fallback_returns_issue_times_in_utc(monkeypatch):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("name", ["github", "jira", "moodle"])
 async def test_platform_times_are_utc_on_fresh_sync_and_stale_fallback(name, monkeypatch):
-    """AC2：同步成功時平台的時間欄位帶 UTC 時區（scheduling_due_date 是 null）；退回舊資料時包括 scheduling_due_date 全部帶 UTC 時區。"""
+    """AC2：同步成功與退回舊資料時，平台的時間欄位都帶 UTC 時區。"""
     case = PLATFORM_CASES[name]
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
         fresh, stale = await _sync_then_fail(ac, case, monkeypatch)
@@ -129,12 +123,10 @@ async def test_platform_times_are_utc_on_fresh_sync_and_stale_fallback(name, mon
     [fresh_item] = fresh.json()
     for field, expected in case["times"].items():
         assert_utc_string(fresh_item[field], expected)
-    assert fresh_item["scheduling_due_date"] is None
 
     [stale_item] = stale.json()
     for field, expected in case["times"].items():
         assert_utc_string(stale_item[field], expected)
-    assert_utc_string(stale_item["scheduling_due_date"], SCHEDULING_DUE)
 
 
 @pytest.mark.asyncio

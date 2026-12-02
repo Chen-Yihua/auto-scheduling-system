@@ -364,3 +364,51 @@ async def test_relinked_during_sync_returns_db_items(monkeypatch, logged_in_user
     assert res.status_code == 200
     assert [i["title"] for i in res.json()] == ["資料庫"]
     assert res.headers["X-Synced-At"] == SYNCED_AT.isoformat()
+
+
+# ---------- 回應不帶排程欄位 ----------
+
+SCHEDULING_FIELDS = {"priority", "duration", "scheduling_due_date", "sort_order", "calendar_event_id", "done"}
+USER_SET_SCHEDULING = {
+    "priority": "High", "duration": 30, "scheduling_due_date": datetime(2026, 12, 1, tzinfo=timezone.utc),
+    "sort_order": 3, "calendar_event_id": "evt-1", "done": True,
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("platform, fields, db_item, fetched", PLATFORM_CASES)
+async def test_ac1_sync_response_has_no_scheduling_fields(monkeypatch, logged_in_user, platform, fields, db_item, fetched):
+    """AC1：立即同步成功或退回舊資料，回應的項目都不含排程欄位，兩種情況的欄位集合相同。"""
+    await link_account(platform.name, fields)
+    await reset_items(platform.collection, {**db_item, **USER_SET_SCHEDULING})
+    _fetch_returns(monkeypatch, platform, [fetched])
+    success = await _request("POST", platform.sync_route_path)
+
+    monkeypatch.setattr(account_sync, "LOCK_WAIT_SECONDS", 0.05)
+    monkeypatch.setattr(account_sync, "LOCK_POLL_SECONDS", 0.01)
+    await _set_account(platform, {
+        "sync_lock_owner": "someone-else", "sync_lock_until": datetime.now(timezone.utc) + timedelta(minutes=5),
+    })
+    stale = await _request("POST", platform.sync_route_path)
+
+    assert success.headers["X-Data-Stale"] == "false"
+    assert stale.headers["X-Data-Stale"] == "true"
+    success_items, stale_items = success.json(), stale.json()
+    assert success_items and stale_items
+    for item in success_items + stale_items:
+        assert not SCHEDULING_FIELDS & item.keys()
+    assert {frozenset(i) for i in success_items} == {frozenset(i) for i in stale_items}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("platform, fields, db_item, _", PLATFORM_CASES)
+async def test_ac2_get_response_has_no_scheduling_fields(monkeypatch, logged_in_user, platform, fields, db_item, _):
+    """AC2：GET 回應的項目不含排程欄位，即使資料庫項目有使用者設定的值。"""
+    await link_account(platform.name, fields)
+    await reset_items(platform.collection, {**db_item, **USER_SET_SCHEDULING})
+
+    res = await _request("GET", platform.route_path)
+
+    assert res.status_code == 200 and res.json()
+    for item in res.json():
+        assert not SCHEDULING_FIELDS & item.keys()

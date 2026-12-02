@@ -381,8 +381,10 @@ async def test_ac1_sync_response_has_no_scheduling_fields(monkeypatch, logged_in
     """AC1：立即同步成功或退回舊資料，回應的項目都不含排程欄位，兩種情況的欄位集合相同。"""
     await link_account(platform.name, fields)
     await reset_items(platform.collection, {**db_item, **USER_SET_SCHEDULING})
-    _fetch_returns(monkeypatch, platform, [fetched])
+    # 抓到同一筆：id 不同的話 delete_missing_items 會刪掉帶排程欄位的資料庫項目
+    _fetch_returns(monkeypatch, platform, [db_item])
     success = await _request("POST", platform.sync_route_path)
+    assert (await platform.collection.find_one({"title": db_item["title"]}))["priority"] == "High"
 
     monkeypatch.setattr(account_sync, "LOCK_WAIT_SECONDS", 0.05)
     monkeypatch.setattr(account_sync, "LOCK_POLL_SECONDS", 0.01)

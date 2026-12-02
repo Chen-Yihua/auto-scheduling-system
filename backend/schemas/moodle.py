@@ -6,4 +6,4 @@ class MoodleAssignment(BaseModel):
     course_name: str
     title: str
     url: str
-    due_date: str  # 爬到的原始文字，只供顯示；排程用 scheduling_due_date
+    due_date: str  # 爬到的原始文字，只供顯示；排程用的截止日由 /schedule/tasks 提供

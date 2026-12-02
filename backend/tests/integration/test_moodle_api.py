@@ -177,3 +177,83 @@ async def test_moodle_fetch_error_with_cached_data(monkeypatch, logged_in_user, 
     assert len(opened) == attempts
     assert res.status_code == status.HTTP_200_OK
     assert ("X-Auth-Error" in res.headers) is auth_error
+
+
+# ---------- issue #99：Moodle 帳號名稱與密碼不寫進 log ----------
+import logging
+
+LOGIN_PAGE_URL = "https://i.nccu.edu.tw/Login.aspx?ReturnUrl=%2fsso_app%2fMoodleSSO2.aspx&e=1"
+OTHER_PAGE_URL = "https://i.nccu.edu.tw/sso_app/Error.aspx"
+SECRET_NAME = "stu-secret-name"
+SECRET_PASSWORD = "pw-secret-value"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("final_url, status_code", [
+    (LOGIN_PAGE_URL, 409),
+    (OTHER_PAGE_URL, 502),
+], ids=["stays-on-login-page", "redirected-elsewhere"])
+async def test_moodle_sync_login_failure_does_not_log_credentials(monkeypatch, caplog, logged_in_user, final_url, status_code):
+    """AC1、AC2、AC3、AC4：同步時登入失敗，log（含 traceback）不出現帳號名稱與密碼，仍帶 user_id。"""
+    await link_account("moodle", {"username": SECRET_NAME, "password": SECRET_PASSWORD})
+    await reset_items(database.db.moodle_assignments, None)
+    skip_retry_delay(monkeypatch)
+    _fake_browser(monkeypatch, final_url=final_url)
+    caplog.set_level(logging.DEBUG)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        res = await ac.post("/moodle/sync")
+
+    assert res.status_code == status_code
+    assert SECRET_NAME not in caplog.text
+    assert SECRET_PASSWORD not in caplog.text
+    assert "user_id=test_user_123" in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("final_url, status_code, error_code", [
+    (LOGIN_PAGE_URL, 400, "INVALID_CREDENTIALS"),
+    (OTHER_PAGE_URL, 502, "UPSTREAM_ERROR"),
+], ids=["stays-on-login-page", "redirected-elsewhere"])
+async def test_link_moodle_account_login_failure_does_not_log_credentials(
+    monkeypatch, caplog, logged_in_user, no_sync_after_link, final_url, status_code, error_code,
+):
+    """AC5、AC6：連結 Moodle 帳號時驗證失敗，log 不出現送出的帳號名稱與密碼。"""
+    _fake_browser(monkeypatch, final_url=final_url)
+    caplog.set_level(logging.DEBUG)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        res = await ac.post("/users/me/linked-accounts/", json={
+            "platform": "moodle", "status": "connected", "username": SECRET_NAME, "password": SECRET_PASSWORD,
+        })
+
+    assert res.status_code == status_code
+    assert res.json()["error_code"] == error_code
+    assert await database.db.linkedAccounts.find_one({"clerk_id": "test_user_123", "platform": "moodle"}) is None
+    assert SECRET_NAME not in caplog.text
+    assert SECRET_PASSWORD not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("final_url, status_code, error_code", [
+    (OTHER_PAGE_URL, 502, "UPSTREAM_ERROR"),
+    (LOGIN_PAGE_URL, 400, "INVALID_CREDENTIALS"),
+], ids=["redirected-elsewhere", "stays-on-login-page"])
+async def test_update_moodle_account_login_failure_does_not_log_credentials(
+    monkeypatch, caplog, logged_in_user, no_sync_after_link, final_url, status_code, error_code,
+):
+    """AC7：修改 Moodle 帳號時驗證失敗，log 不出現新的與原本的帳號名稱，也不出現新的密碼。"""
+    await link_account("moodle", {"username": "stu-old-name", "password": "pw-old-value"})
+    _fake_browser(monkeypatch, final_url=final_url)
+    caplog.set_level(logging.DEBUG)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        res = await ac.patch("/users/me/linked-accounts/moodle", json={
+            "username": SECRET_NAME, "password": SECRET_PASSWORD,
+        })
+
+    assert res.status_code == status_code
+    assert res.json()["error_code"] == error_code
+    assert SECRET_NAME not in caplog.text
+    assert "stu-old-name" not in caplog.text
+    assert SECRET_PASSWORD not in caplog.text

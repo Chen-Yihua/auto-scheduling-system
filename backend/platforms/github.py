@@ -67,12 +67,10 @@ def transform_github_item(raw: dict) -> dict:
         # 不能用 number 當 id：number 只在 repo 內唯一，不同 repo 會互相覆蓋
         "id": raw["id"],
         "number": raw["number"],  # 顯示用
-        "title": raw["title"],
-        "status": raw["state"],
-        "created_at": to_utc_datetime(raw["created_at"]),
-        "updated_at": to_utc_datetime(raw.get("updated_at")),
-        "closed_at": to_utc_datetime(raw.get("closed_at")),
-        "url": raw["html_url"],
+        "platform_title": raw["title"],
+        "platform_status": raw["state"],
+        "platform_completed_at": to_utc_datetime(raw.get("closed_at")),
+        "platform_url": raw["html_url"],
         "isPR": "pull_request" in raw,
         "author": {
             "username": raw.get("user", {}).get("login"),
@@ -138,11 +136,10 @@ class GithubPlatform(PlatformAdapter):
             raise InvalidResponseError(f"GitHub 回應缺少欄位: {e!r}") from e
 
     def is_done(self, item):
-        return item.get("status") == "closed"
+        return item.get("platform_status") == "closed"
 
     def completed_at(self, item):
-        # 資料庫裡可能還是舊的字串，下次同步才會換成 datetime
-        return to_utc_datetime(item.get("closed_at"))
+        return to_utc_datetime(item.get("platform_completed_at"))
 
     async def verify_new_account(self, account):
         info = await fetch_github_userinfo(account["apiKey"])

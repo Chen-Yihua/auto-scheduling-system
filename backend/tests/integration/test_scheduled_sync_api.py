@@ -83,8 +83,8 @@ def _fetch_by_user(monkeypatch, platform, behaviours: dict | None = None, calls:
             raise behaviour
         if callable(behaviour):
             return await behaviour()
-        return [{"id": f"{uid}-{platform.name}", "title": f"{uid} 的項目", "number": 1, "status": "open",
-                 "url": "https://example.com", "key": "K-1", "course_name": "課", "due_date": "無截止日期"}]
+        return [{"id": f"{uid}-{platform.name}", "platform_title": f"{uid} 的項目", "number": 1,
+                 "platform_status": "open", "platform_url": "https://example.com", "key": "K-1", "course_name": "課"}]
 
     monkeypatch.setattr(platform, "fetch_items", fetch)
 
@@ -163,7 +163,7 @@ async def test_failed_accounts_do_not_stop_others_and_keep_their_items(monkeypat
     連結保留、log 記下使用者 id、平台與 error_code，整個過程的 log 不含明文或密文憑證。"""
     for uid in USERS:
         await _link(uid, "github")
-        await db.github_issues.insert_one({"id": f"old-{uid}", "title": "舊資料", "user_id": uid})
+        await db.github_issues.insert_one({"id": f"old-{uid}", "platform_title": "舊資料", "user_id": uid})
     _fetch_by_user(monkeypatch, GITHUB, {
         "sched-u1": NonRetryableError("401 Unauthorized", error_code="REAUTH_REQUIRED"),
         "sched-u2": RuntimeError("unexpected bug"),
@@ -208,11 +208,12 @@ async def test_syncing_one_user_does_not_touch_another_users_data(monkeypatch):
     """AC50：同步一個使用者時，另一個使用者的項目（即使 id 相同）與 linkedAccounts 欄位不變。"""
     await _link("sched-u1", "github")
     await _link("sched-u2", "github", apiKey="encrypted-with-another-key", last_synced_at=PAST)
-    await db.github_issues.insert_one({"id": "shared-id", "title": "u2 的項目", "user_id": "sched-u2"})
-    await db.github_issues.insert_one({"id": "u2-only", "title": "u2 獨有", "user_id": "sched-u2"})
+    await db.github_issues.insert_one({"id": "shared-id", "platform_title": "u2 的項目", "user_id": "sched-u2"})
+    await db.github_issues.insert_one({"id": "u2-only", "platform_title": "u2 獨有", "user_id": "sched-u2"})
 
     async def u1_items():
-        return [{"id": "shared-id", "title": "u1 的項目", "number": 1, "status": "open", "url": "https://example.com"}]
+        return [{"id": "shared-id", "platform_title": "u1 的項目", "number": 1, "platform_status": "open",
+                 "platform_url": "https://example.com"}]
 
     _fetch_by_user(monkeypatch, GITHUB, {"sched-u1": u1_items})
     u2_account_before = await db.linkedAccounts.find_one({"_id": "sched-u2_github"})
@@ -232,7 +233,7 @@ async def test_each_result_is_counted_in_its_category(monkeypatch):
     future = datetime.now(timezone.utc) + timedelta(hours=1)
     await _link("ok", "github")
     await _link("fails", "github")
-    await db.github_issues.insert_one({"id": "old", "title": "舊資料", "user_id": "fails"})
+    await db.github_issues.insert_one({"id": "old", "platform_title": "舊資料", "user_id": "fails"})
     await _link("superseded", "github", sync_started_at=future)
     await _link("unlinked", "github")
     await _link("unlinked-writing", "github")

@@ -1,7 +1,11 @@
 """Moodle（政大）：使用者課程裡的作業。Moodle 沒有可用的 API，用 Selenium 登入 SSO 後爬取。"""
 import logging
 import os
+import re
 import time
+from datetime import datetime, timezone
+from typing import Optional
+from zoneinfo import ZoneInfo
 
 from urllib.parse import urlparse
 
@@ -25,6 +29,30 @@ logger = logging.getLogger(__name__)
 MOODLE_HOME_URL = "https://moodle.nccu.edu.tw/my/"
 SSO_LOGIN_HOST = "i.nccu.edu.tw"
 SSO_LOGIN_PATH = "/Login.aspx"
+
+TAIWAN_TZ = ZoneInfo("Asia/Taipei")
+# 例如「到期： 2025年 09月 22日(週一) 23:59」；容許數字前後的空白與「(週一)」這類括號，時間是 24 小時制
+_DUE_LINE = re.compile(r"^到期\s*[：:]\s*(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日[^\d]*(\d{1,2})\s*:\s*(\d{2})")
+
+
+def parse_moodle_due_date(block_text: str, assignment_url: str) -> Optional[datetime]:
+    """
+    從作業的截止日區塊文字找「到期」開頭的那一行，轉成 UTC。找不到或轉不出時間回 None 並記 warning。
+    log 只放作業網址：帳號資訊不能出現在 log。
+    """
+    due_line = next((line.strip() for line in block_text.splitlines() if line.strip().startswith("到期")), None)
+    if due_line is None:
+        logger.warning("Moodle 截止日區塊沒有「到期」那一行：%s", assignment_url)
+        return None
+    match = _DUE_LINE.match(due_line)
+    if match is not None:
+        year, month, day, hour, minute = (int(g) for g in match.groups())
+        try:
+            return datetime(year, month, day, hour, minute, tzinfo=TAIWAN_TZ).astimezone(timezone.utc)
+        except ValueError:
+            pass
+    logger.warning("Moodle 截止日轉不出時間：%s", assignment_url)
+    return None
 
 
 def _is_sso_login_page(url: str) -> bool:
@@ -141,20 +169,17 @@ def fetch_moodle_assignments(username, password):
             except Exception as e:
                 logger.warning("無法打開作業連結：%s, 錯誤：%s", url, e)
                 continue
-            try:
-                due_div = driver.find_element(By.CSS_SELECTOR, 'div.activity-dates div.description-inner > div')
-                due_date = due_div.text
-                logger.debug("截止日期：%s", due_date)
-            except Exception:
-                logger.debug("截止日期：無截止日期")
-                due_date = "無截止日期"
+            due_blocks = driver.find_elements(By.CSS_SELECTOR, "div.activity-dates")
+            # 沒有截止日區塊是正常狀態，不記 log
+            due_date = parse_moodle_due_date(due_blocks[0].text, url) if due_blocks else None
+            logger.debug("截止日期：%s", due_date)
 
             all_data.append({
                 "id": url,  # 每筆作業的網址唯一
                 "course_name": name,
-                "title": title,
-                "url": url,
-                "due_date": due_date
+                "platform_title": title,
+                "platform_url": url,
+                "platform_due_date": due_date,
             })
         return all_data
     finally:

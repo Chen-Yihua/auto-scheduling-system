@@ -34,14 +34,16 @@ vi.stubGlobal('open', openSpy);
 const baseIssue = {
   id: '1',
   key: 'ISSUE-1',
-  summary: 'a',
-  status: 'Open',
+  platform_status: 'Open',
+  status_category: 'new',
   type: 'Task',
-  title: 'Fix the bug',
+  platform_title: 'Fix the bug',
   assignee: 'Alice',
   avatar: '',
   iconUrl: '',
-  updated_at: '2025-07-01T00:00:00Z',
+  platform_completed_at: null,
+  platform_priority: null,
+  platform_due_date: null,
 };
 
 describe('JiraIssuesList.vue', () => {
@@ -132,17 +134,14 @@ describe('JiraIssuesList.vue', () => {
     expect(wrapper.text()).toContain('查看全部（3）');
   });
 
-  it('AC19：updated_at 是 null（平台沒給更新時間）時不顯示「更新於」', () => {
-    const issues = [baseIssue, { ...baseIssue, id: '2', key: 'ISSUE-2', updated_at: null }];
+  it('issue-53 AC50、AC52：卡片用 platform_ 開頭的欄位顯示標題與狀態，沒有「更新於」', () => {
     const wrapper = mount(JiraIssuesList, {
-      props: { issues, loading: false },
+      props: { issues: [baseIssue], loading: false },
       global: { stubs: uiStubs },
     });
 
-    const cards = wrapper.findAll('.u-card-stub');
-    expect(cards[1].text()).toContain('更新於');
-    expect(cards[2].text()).not.toContain('更新於');
-    expect(cards[2].text()).not.toContain('1970');
+    expect(wrapper.text()).toContain('Fix the bug');
+    expect(wrapper.text()).not.toContain('更新於');
   });
 
   it('AC20：帳號檢查失敗而且沒有已知的結果（unavailable）→ 顯示暫時無法載入，不顯示尚未綁定', () => {

@@ -49,15 +49,14 @@ describe('GithubIssuesList.vue', () => {
         {
           id: '1',
           number: 1,
-          title: 'Issue',
+          platform_title: 'Issue',
           isPR: false,
-          status: 'open',
+          platform_status: 'open',
           labels: [],
           author: null,
           comments: 0,
-          url: 'https://example.test/1',
-          created_at: '2026-09-03T11:00:00Z',
-          updated_at: '2026-09-03T11:00:00Z',
+          platform_url: 'https://example.test/1',
+          platform_completed_at: null,
         },
       ],
       authError: true,
@@ -67,6 +66,29 @@ describe('GithubIssuesList.vue', () => {
 
     expect(withItem.findComponent(StaleDataBanner).props('hasItems')).toBe(true);
     expect(empty.findComponent(StaleDataBanner).props('hasItems')).toBe(false);
+  });
+
+  it('issue-53 AC50、AC52：卡片用 platform_ 開頭的欄位顯示標題與狀態，沒有「更新於」', () => {
+    const wrapper = render({
+      issues: [
+        {
+          id: 1,
+          number: 7,
+          platform_title: '修好登入',
+          isPR: false,
+          platform_status: 'open',
+          labels: [],
+          author: null,
+          comments: 0,
+          platform_url: 'https://example.test/7',
+          platform_completed_at: null,
+        },
+      ],
+    });
+
+    expect(wrapper.text()).toContain('修好登入');
+    expect(wrapper.text()).toContain('開啟中');
+    expect(wrapper.text()).not.toContain('更新於');
   });
 
   it('尚未綁定時照常顯示尚未綁定', () => {

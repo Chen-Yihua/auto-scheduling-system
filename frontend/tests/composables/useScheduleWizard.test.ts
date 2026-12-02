@@ -222,7 +222,7 @@ describe('useScheduleWizard composable', () => {
     expect(ctx.columns.High.find((t) => t.id === 'a')?.priority).toBe('High');
   });
 
-  it('confirmOrder 成功：呼叫 PUT /schedule/reorder，三欄攤平成 items 並帶上各自的 priority，並進到 step 2', async () => {
+  it('confirmOrder 成功：呼叫 PUT /schedule/reorder，三欄攤平成 items，沒換欄的只送 task_id，並進到 step 2', async () => {
     const ctx = useScheduleWizard();
     ctx.initWizard([
       fakeTask({ id: 'low1', priority: 'Low', sort_order: 0 }),
@@ -235,16 +235,57 @@ describe('useScheduleWizard composable', () => {
       'http://api/schedule/reorder',
       expect.objectContaining({
         method: 'PUT',
-        body: {
-          items: [
-            { task_id: 'low1', priority: 'Low' },
-            { task_id: 'high1', priority: 'High' },
-          ],
-        },
+        body: { items: [{ task_id: 'low1' }, { task_id: 'high1' }] },
         headers: { Authorization: 'Bearer jwt-token' },
       }),
     );
     expect(ctx.step.value).toBe(2);
+  });
+
+  it('issue-53 AC32：拖曳排序時，換欄的任務送 priority；同欄內調整順序的任務不送 priority', async () => {
+    const ctx = useScheduleWizard();
+    ctx.initWizard([
+      fakeTask({ id: 'a', priority: 'Low' }),
+      fakeTask({ id: 'b', priority: 'Low' }),
+      fakeTask({ id: 'c', priority: 'High' }),
+    ]);
+    ctx.moveTask('Low', 1, 'Low', 0); // b 在同欄內移到前面
+    ctx.moveTask('High', 0, 'Medium', 0); // c 從高移到中
+
+    await ctx.confirmOrder();
+
+    const body = fetchSpy.mock.calls[0]![1].body as { items: Record<string, unknown>[] };
+    expect(body.items).toEqual([
+      { task_id: 'b' },
+      { task_id: 'a' },
+      { task_id: 'c', priority: 'Medium' },
+    ]);
+  });
+
+  it('issue-53 AC32：沒有優先度的任務（放在 Medium 欄）沒換欄時不送 priority，之後平台補上優先度才會跟著更新', async () => {
+    const ctx = useScheduleWizard();
+    ctx.initWizard([fakeTask({ id: 'jira:1', source: 'jira', priority: null })]);
+
+    await ctx.confirmOrder();
+
+    const body = fetchSpy.mock.calls[0]![1].body as { items: Record<string, unknown>[] };
+    expect(body.items).toEqual([{ task_id: 'jira:1' }]);
+  });
+
+  it('issue-53 AC33：任務換欄後按「下一步」，再按「上一步」拖回原欄，按「下一步」時送出原欄的 priority', async () => {
+    const ctx = useScheduleWizard();
+    ctx.initWizard([fakeTask({ id: 'a', priority: 'Low' })]);
+    ctx.moveTask('Low', 0, 'High', 0);
+    await ctx.confirmOrder(); // 第一次送出：a 在 High
+    ctx.backToStep1();
+    ctx.moveTask('High', 0, 'Low', 0); // 拖回原欄
+
+    await ctx.confirmOrder();
+
+    const first = fetchSpy.mock.calls[0]![1].body as { items: Record<string, unknown>[] };
+    const second = fetchSpy.mock.calls[1]![1].body as { items: Record<string, unknown>[] };
+    expect(first.items).toEqual([{ task_id: 'a', priority: 'High' }]);
+    expect(second.items).toEqual([{ task_id: 'a', priority: 'Low' }]);
   });
 
   it('confirmOrder 失敗：跳出錯誤 toast，留在 step 1', async () => {
@@ -303,11 +344,12 @@ describe('useScheduleWizard composable', () => {
     expect(taskB.duration).toBeNull();
   });
 
-  it('finish 成功：把每筆任務的 due_date/duration 存回去（task_id 放 body）、呼叫 onDone', async () => {
+  it('finish 成功：把改過的 due_date 和 duration 存回去（task_id 放 body）、呼叫 onDone', async () => {
     const ctx = useScheduleWizard();
     ctx.initWizard([
-      fakeTask({ id: 'a', priority: 'Low', due_date: '2026-10-01T00:00:00.000Z', duration: 30 }),
+      fakeTask({ id: 'a', priority: 'Low', due_date: '2026-10-01T00:00:00Z', duration: 30 }),
     ]);
+    ctx.updateDueDate('a', '2026-10-02T00:00:00.000Z');
     ctx.step.value = 2;
 
     const onDone = vi.fn();
@@ -317,11 +359,49 @@ describe('useScheduleWizard composable', () => {
       'http://api/schedule/tasks/fields',
       expect.objectContaining({
         method: 'PATCH',
-        body: { task_id: 'a', due_date: '2026-10-01T00:00:00.000Z', duration: 30 },
+        body: { task_id: 'a', due_date: '2026-10-02T00:00:00.000Z', duration: 30 },
         headers: { Authorization: 'Bearer jwt-token' },
       }),
     );
     expect(onDone).toHaveBeenCalledTimes(1);
+  });
+
+  it('issue-53 AC29：「完成」時，沒改截止日的任務送出的內容不含 due_date；改過的含新的 due_date', async () => {
+    const ctx = useScheduleWizard();
+    ctx.initWizard([
+      fakeTask({ id: 'untouched', priority: 'Low', due_date: '2026-10-01T00:00:00Z' }),
+      fakeTask({ id: 'changed', priority: 'Low', due_date: '2026-10-01T00:00:00Z' }),
+      fakeTask({ id: 'newly-set', priority: 'Low', due_date: null }),
+    ]);
+    ctx.updateDueDate('changed', '2026-10-05T00:00:00.000Z');
+    ctx.updateDueDate('newly-set', '2026-10-06T00:00:00.000Z');
+    ctx.step.value = 2;
+
+    await ctx.finish(vi.fn());
+
+    const bodies = Object.fromEntries(
+      fetchSpy.mock.calls.map(([, options]) => [options.body.task_id, options.body]),
+    );
+    expect(bodies.untouched).toEqual({ task_id: 'untouched' });
+    expect(bodies.changed).toEqual({ task_id: 'changed', due_date: '2026-10-05T00:00:00.000Z' });
+    expect(bodies['newly-set']).toEqual({
+      task_id: 'newly-set',
+      due_date: '2026-10-06T00:00:00.000Z',
+    });
+  });
+
+  it('issue-53 AC30：打開精靈時截止日是 ...:00Z、輸入框沒改（值變成 ...:00.000Z，同一個時間點），按「完成」時不送 due_date', async () => {
+    const ctx = useScheduleWizard();
+    ctx.initWizard([fakeTask({ id: 'a', priority: 'Low', due_date: '2026-10-01T00:00:00Z' })]);
+    ctx.updateDueDate('a', '2026-10-01T00:00:00.000Z');
+    ctx.step.value = 2;
+
+    await ctx.finish(vi.fn());
+
+    expect(fetchSpy).toHaveBeenCalledWith(
+      'http://api/schedule/tasks/fields',
+      expect.objectContaining({ body: { task_id: 'a' } }),
+    );
   });
 
   it('finish 不會送出沒有值的 due_date/duration，但仍然帶著 task_id', async () => {

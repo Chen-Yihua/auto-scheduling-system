@@ -73,7 +73,7 @@ const openIssue = (url: string) => {
         :ui="{
           root: 'cursor-pointer hover:shadow-lg transition-transform duration-300 ease-in-out transform scale-100 hover:scale-105',
         }"
-        @click="openIssue(issue.url)"
+        @click="openIssue(issue.platform_url)"
       >
         <template #header>
           <div class="flex items-center justify-between">
@@ -86,7 +86,7 @@ const openIssue = (url: string) => {
 
         <div class="space-y-2">
           <div class="font-medium line-clamp-2 break-words text-balance min-w-0">
-            {{ issue.title }}
+            {{ issue.platform_title }}
           </div>
 
           <div class="flex items-center gap-2 text-sm text-toned">
@@ -112,10 +112,7 @@ const openIssue = (url: string) => {
         </div>
 
         <template #footer>
-          <div class="text-xs text-muted">
-            {{ githubStateLabel(issue.status) }} · 更新於
-            {{ new Date(issue.updated_at ?? issue.created_at).toLocaleDateString() }}
-          </div>
+          <div class="text-xs text-muted">{{ githubStateLabel(issue.platform_status) }}</div>
         </template>
       </UCard>
     </div>

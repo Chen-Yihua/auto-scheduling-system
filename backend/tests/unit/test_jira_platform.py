@@ -91,7 +91,7 @@ def test_transform_jira_item_captures_status_category():
 
     result = jira.transform_jira_item(raw)
 
-    assert result["status"] == "已完成"
+    assert result["platform_status"] == "已完成"
     assert result["status_category"] == "done"
 
 
@@ -119,69 +119,93 @@ async def test_jira_fetch_items_uses_api_key_and_domain_and_returns_transformed_
 
     assert calls == [("jira-key", "team.atlassian.net")]
     assert items[0]["key"] == "JIRA-1"
-    assert items[0]["title"] == "任務"
+    assert items[0]["platform_title"] == "任務"
 
 
-def test_jira_requests_resolutiondate_field():
-    """沒指定 resolutiondate，Jira 不會回傳解決時間，完成時間就統計不到。"""
-    assert "resolutiondate" in jira.JIRA_ISSUE_FIELDS.split(",")
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field,value", [("duedate", "not-a-date"), ("resolutiondate", "not-a-date")])
+async def test_jira_fetch_items_invalid_date_is_invalid_response(monkeypatch, field, value):
+    """duedate、resolutiondate 格式不合法 → InvalidResponseError（UPSTREAM_ERROR），不是未處理的 ValueError。"""
+    async def fake_fetch(api_key, domain):
+        return [{"id": "1", "key": "JIRA-1", "fields": {"summary": "任務", "status": {"name": "To Do"}, field: value}}]
+
+    monkeypatch.setattr(jira, "fetch_jira_user_issues", fake_fetch)
+
+    with pytest.raises(InvalidResponseError):
+        await jira.JIRA.fetch_items({"api_key": "k", "domain": "d.atlassian.net"})
 
 
-def test_transform_jira_item_keeps_resolution_date_for_completion_time():
-    """Jira 的時區格式是 +0800（沒有冒號）。"""
+def test_jira_requests_resolutiondate_priority_and_duedate_but_not_updated():
+    """AC6、AC8、AC9：沒指定 resolutiondate、priority、duedate，Jira 不會回傳；updated 系統用不到，不抓。"""
+    fields = jira.JIRA_ISSUE_FIELDS.split(",")
+
+    assert {"resolutiondate", "priority", "duedate"} <= set(fields)
+    assert "updated" not in fields
+
+
+def test_transform_jira_item_keeps_resolution_date_as_platform_completed_at():
+    """Jira 的時區格式是 +0800（沒有冒號）；缺值存 None 而不是空字串。"""
     raw = {
         "id": "1", "key": "JIRA-1",
         "fields": {"status": {"name": "完成", "statusCategory": {"key": "done"}},
-                   "resolutiondate": "2026-10-02T10:00:00.000+0800"},
+                   "resolutiondate": "2026-10-02T09:00:00.000+0800"},
     }
     unresolved = {"id": "2", "key": "JIRA-2", "fields": {"status": {"name": "To Do"}, "resolutiondate": None}}
 
-    assert jira.JIRA.completed_at(jira.transform_jira_item(raw)) == datetime(2026, 10, 2, 2, 0, tzinfo=timezone.utc)
-    assert jira.JIRA.completed_at(jira.transform_jira_item(unresolved)) is None
-
-
-def test_transform_jira_item_converts_times_to_utc_datetime():
-    """AC19：updated、resolutiondate 轉成 UTC datetime（Jira 的時區是 +0800 這種沒有冒號的格式），缺值存 None 而不是空字串。"""
-    raw = {
-        "id": "1", "key": "JIRA-1",
-        "fields": {"status": {"name": "完成", "statusCategory": {"key": "done"}},
-                   "updated": "2026-10-02T10:00:00.000+0800",
-                   "resolutiondate": "2026-10-02T09:00:00.000+0800"},
-    }
-    missing = {"id": "2", "key": "JIRA-2", "fields": {"status": {"name": "To Do"}}}
-
     result = jira.transform_jira_item(raw)
-    empty = jira.transform_jira_item(missing)
 
-    assert result["updated_at"] == datetime(2026, 10, 2, 2, 0, tzinfo=timezone.utc)
-    assert result["resolved_at"] == datetime(2026, 10, 2, 1, 0, tzinfo=timezone.utc)
-    assert result["updated_at"].utcoffset().total_seconds() == 0
-    assert empty["updated_at"] is None
-    assert empty["resolved_at"] is None
+    assert result["platform_completed_at"] == datetime(2026, 10, 2, 1, 0, tzinfo=timezone.utc)
+    assert jira.JIRA.completed_at(result) == datetime(2026, 10, 2, 1, 0, tzinfo=timezone.utc)
+    assert jira.transform_jira_item(unresolved)["platform_completed_at"] is None
+    assert "updated_at" not in result and "resolved_at" not in result
 
 
-def test_jira_completed_at_accepts_stored_datetime_and_old_string():
-    """AC19：資料庫讀出的 resolved_at 可能是新格式（datetime）或舊的 +0800 字串；不帶時區的 datetime 視為 UTC。"""
+def test_jira_completed_at_treats_naive_datetime_as_utc():
+    """資料庫讀出的 platform_completed_at 不帶時區（MongoDB 只存 UTC），視為 UTC。"""
     expected = datetime(2026, 10, 2, 2, 0, tzinfo=timezone.utc)
 
-    assert jira.JIRA.completed_at({"resolved_at": datetime(2026, 10, 2, 2, 0)}) == expected
-    assert jira.JIRA.completed_at({"resolved_at": "2026-10-02T10:00:00.000+0800"}) == expected
+    assert jira.JIRA.completed_at({"platform_completed_at": datetime(2026, 10, 2, 2, 0)}) == expected
 
 
-def test_jira_issue_schema_reads_old_string_times_from_database():
-    """AC19：下次同步前，資料庫裡還有舊格式（+0800 字串、缺值存的空字串），回應時不能驗證失敗。"""
-    from schemas.jira import JiraIssue
+def test_jira_is_done_reads_status_category():
+    """AC41：用 status_category 判斷完成，不看自訂的 platform_status。"""
+    assert jira.JIRA.is_done({"status_category": "done", "platform_status": "進行中"}) is True
+    assert jira.JIRA.is_done({"status_category": "indeterminate", "platform_status": "已完成"}) is False
 
-    base = {"id": "1", "key": "JIRA-1", "title": "t", "status": "s", "assignee": "", "avatar": "", "type": "", "iconUrl": ""}
 
-    old = JiraIssue(**base, updated_at="2026-10-02T10:00:00.000+0800", resolved_at="2026-10-02T10:00:00.000+0800")
-    old_empty = JiraIssue(**base, updated_at="")
-    new = JiraIssue(**base, updated_at=None)
+@pytest.mark.parametrize("priority, expected", [
+    ({"name": "Highest"}, "High"),
+    ({"name": "High"}, "High"),
+    ({"name": "Medium"}, "Medium"),
+    ({"name": "Low"}, "Low"),
+    ({"name": "Lowest"}, "Low"),
+    (None, None),
+    ({"name": "Blocker"}, None),
+])
+def test_transform_jira_item_maps_priority(priority, expected):
+    """AC8：Highest、High → High；Medium → Medium；Low、Lowest → Low；沒有優先度或是其他名稱 → None。"""
+    raw = {"id": "1", "key": "JIRA-1", "fields": {"priority": priority}}
 
-    assert old.updated_at == datetime(2026, 10, 2, 2, 0, tzinfo=timezone.utc)
-    assert old.resolved_at == datetime(2026, 10, 2, 2, 0, tzinfo=timezone.utc)
-    assert old_empty.updated_at is None
-    assert new.updated_at is None
+    assert jira.transform_jira_item(raw)["platform_priority"] == expected
+
+
+def test_transform_jira_item_due_date_is_end_of_day_in_taiwan_time():
+    """AC9：duedate 只有日期，存成那天 23:59（台灣時間）；沒有時是 None。"""
+    with_due = {"id": "1", "key": "JIRA-1", "fields": {"duedate": "2026-12-10"}}
+    without = {"id": "2", "key": "JIRA-2", "fields": {"duedate": None}}
+
+    assert jira.transform_jira_item(with_due)["platform_due_date"] == datetime(2026, 12, 10, 15, 59, tzinfo=timezone.utc)
+    assert jira.transform_jira_item(without)["platform_due_date"] is None
+
+
+def test_transform_jira_item_fields_are_the_documented_set():
+    """AC6：轉換後的欄位剛好是需求 3、4 列的欄位。"""
+    result = jira.transform_jira_item({"id": "1", "key": "JIRA-1", "fields": {}})
+
+    assert set(result) == {
+        "id", "key", "platform_title", "platform_status", "status_category", "platform_completed_at",
+        "platform_priority", "platform_due_date", "assignee", "avatar", "type", "iconUrl",
+    }
 
 
 @pytest.mark.asyncio

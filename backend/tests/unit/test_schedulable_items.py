@@ -30,13 +30,13 @@ async def test_get_all_schedulable_items_combines_all_four_sources():
         "priority": "High", "duration": 30, "due_date": None, "sort_order": None, "calendar_event_id": None,
     })
     await db.github_issues.insert_one({
-        "id": 1, "user_id": "sched-user", "title": "GitHub Issue", "status": "open",
+        "id": 1, "user_id": "sched-user", "platform_title": "GitHub Issue", "platform_status": "open",
     })
     await db.jira_issues.insert_one({
-        "id": "100", "user_id": "sched-user", "title": "Jira Issue", "status": "To Do", "status_category": "new",
+        "id": "100", "user_id": "sched-user", "platform_title": "Jira Issue", "platform_status": "To Do", "status_category": "new",
     })
     await db.moodle_assignments.insert_one({
-        "id": "https://moodle/1", "user_id": "sched-user", "title": "Moodle 作業", "url": "https://moodle/1",
+        "id": "https://moodle/1", "user_id": "sched-user", "platform_title": "Moodle 作業", "platform_url": "https://moodle/1",
     })
 
     items = await schedulable_items.get_all_schedulable_items("sched-user")
@@ -52,7 +52,7 @@ async def test_get_all_schedulable_items_combines_all_four_sources():
 @pytest.mark.asyncio
 async def test_get_all_schedulable_items_github_closed_issue_is_done():
     await db.github_issues.insert_one({
-        "id": 1, "user_id": "sched-user", "title": "已關閉的 issue", "status": "closed",
+        "id": 1, "user_id": "sched-user", "platform_title": "已關閉的 issue", "platform_status": "closed",
     })
 
     items = await schedulable_items.get_all_schedulable_items("sched-user")
@@ -63,7 +63,7 @@ async def test_get_all_schedulable_items_github_closed_issue_is_done():
 @pytest.mark.asyncio
 async def test_get_all_schedulable_items_jira_done_category_is_done():
     await db.jira_issues.insert_one({
-        "id": "100", "user_id": "sched-user", "title": "已完成", "status": "已完成", "status_category": "done",
+        "id": "100", "user_id": "sched-user", "platform_title": "已完成", "platform_status": "已完成", "status_category": "done",
     })
 
     items = await schedulable_items.get_all_schedulable_items("sched-user")
@@ -75,7 +75,7 @@ async def test_get_all_schedulable_items_jira_done_category_is_done():
 async def test_get_all_schedulable_items_jira_indeterminate_category_is_not_done():
     """status.name 可能長得很像完成（"處理中"之類），但只有 statusCategory 是 done 才算數。"""
     await db.jira_issues.insert_one({
-        "id": "100", "user_id": "sched-user", "title": "進行中", "status": "In Progress", "status_category": "indeterminate",
+        "id": "100", "user_id": "sched-user", "platform_title": "進行中", "platform_status": "In Progress", "status_category": "indeterminate",
     })
 
     items = await schedulable_items.get_all_schedulable_items("sched-user")
@@ -87,7 +87,7 @@ async def test_get_all_schedulable_items_jira_indeterminate_category_is_not_done
 async def test_get_all_schedulable_items_moodle_never_auto_done():
     """Moodle 爬蟲沒有任何完成訊號可用，不管其他欄位長怎樣都不會自動判斷完成。"""
     await db.moodle_assignments.insert_one({
-        "id": "https://moodle/1", "user_id": "sched-user", "title": "作業", "url": "https://moodle/1",
+        "id": "https://moodle/1", "user_id": "sched-user", "platform_title": "作業", "platform_url": "https://moodle/1",
     })
 
     items = await schedulable_items.get_all_schedulable_items("sched-user")
@@ -99,7 +99,7 @@ async def test_get_all_schedulable_items_moodle_never_auto_done():
 async def test_get_all_schedulable_items_manual_done_flag_overrides_platform_status():
     """使用者在 App 內手動標記完成的外部項目，即使平台狀態還是 open/未完成，也視為已完成。"""
     await db.github_issues.insert_one({
-        "id": 1, "user_id": "sched-user", "title": "還開著但使用者手動標完成", "status": "open", "done": True,
+        "id": 1, "user_id": "sched-user", "platform_title": "還開著但使用者手動標完成", "platform_status": "open", "done": True,
     })
 
     items = await schedulable_items.get_all_schedulable_items("sched-user")
@@ -110,8 +110,8 @@ async def test_get_all_schedulable_items_manual_done_flag_overrides_platform_sta
 @pytest.mark.asyncio
 async def test_get_all_schedulable_items_exposes_scheduling_fields_and_url():
     await db.jira_issues.insert_one({
-        "id": "100", "user_id": "sched-user", "title": "任務", "status": "To Do", "status_category": "new",
-        "priority": "High", "duration": 45, "scheduling_due_date": "2026-10-01T00:00:00Z",
+        "id": "100", "user_id": "sched-user", "platform_title": "任務", "platform_status": "To Do", "status_category": "new",
+        "priority": "High", "duration": 45, "due_date": "2026-10-01T00:00:00Z",
         "sort_order": 2, "calendar_event_id": "event-1",
     })
 
@@ -128,8 +128,8 @@ async def test_get_all_schedulable_items_exposes_scheduling_fields_and_url():
 @pytest.mark.asyncio
 async def test_get_all_schedulable_items_only_returns_the_given_users_items():
     await db.github_issues.insert_many([
-        {"id": 1, "user_id": "sched-user", "title": "我的", "status": "open"},
-        {"id": 2, "user_id": "someone-else", "title": "別人的", "status": "open"},
+        {"id": 1, "user_id": "sched-user", "platform_title": "我的", "platform_status": "open"},
+        {"id": 2, "user_id": "someone-else", "platform_title": "別人的", "platform_status": "open"},
     ])
 
     items = await schedulable_items.get_all_schedulable_items("sched-user")
@@ -143,7 +143,7 @@ async def test_get_all_schedulable_items_only_returns_the_given_users_items():
 async def test_reorder_schedulable_items_preserves_global_index_across_sources():
     """混合來源時，sort_order 是整份清單的索引，不分來源各自編號。"""
     await db.manual_tasks.insert_one({"_id": "t1", "user_id": "sched-user", "title": "手動任務", "priority": "Low"})
-    await db.github_issues.insert_one({"id": 1, "user_id": "sched-user", "title": "GitHub", "status": "open"})
+    await db.github_issues.insert_one({"id": 1, "user_id": "sched-user", "platform_title": "GitHub", "platform_status": "open"})
 
     await schedulable_items.reorder_schedulable_items("sched-user", [
         {"task_id": "manual:t1", "priority": "High"},
@@ -160,9 +160,9 @@ async def test_reorder_schedulable_items_preserves_global_index_across_sources()
 
 @pytest.mark.asyncio
 async def test_reorder_schedulable_items_dispatches_each_source_to_its_own_collection():
-    await db.github_issues.insert_one({"id": 1, "user_id": "sched-user", "title": "G", "status": "open"})
-    await db.jira_issues.insert_one({"id": "100", "user_id": "sched-user", "title": "J", "status": "To Do"})
-    await db.moodle_assignments.insert_one({"id": "https://m/1", "user_id": "sched-user", "title": "M", "url": "https://m/1"})
+    await db.github_issues.insert_one({"id": 1, "user_id": "sched-user", "platform_title": "G", "platform_status": "open"})
+    await db.jira_issues.insert_one({"id": "100", "user_id": "sched-user", "platform_title": "J", "platform_status": "To Do"})
+    await db.moodle_assignments.insert_one({"id": "https://m/1", "user_id": "sched-user", "platform_title": "M", "platform_url": "https://m/1"})
 
     await schedulable_items.reorder_schedulable_items("sched-user", [
         {"task_id": "github:1", "priority": "Low"},
@@ -196,15 +196,15 @@ async def test_update_scheduling_fields_manual_task_goes_through_manual_task_upd
 
 @pytest.mark.asyncio
 async def test_update_scheduling_fields_external_item_sets_fields_directly():
-    await db.jira_issues.insert_one({"id": "100", "user_id": "sched-user", "title": "任務", "status": "To Do"})
+    await db.jira_issues.insert_one({"id": "100", "user_id": "sched-user", "platform_title": "任務", "platform_status": "To Do"})
 
     await schedulable_items.update_scheduling_fields(
-        "sched-user", "jira:100", {"duration": 45, "scheduling_due_date": "2026-10-01T00:00:00Z"}
+        "sched-user", "jira:100", {"duration": 45, "due_date": "2026-10-01T00:00:00Z"}
     )
 
     updated = await db.jira_issues.find_one({"id": "100"})
     assert updated["duration"] == 45
-    assert updated["scheduling_due_date"] == "2026-10-01T00:00:00Z"
+    assert updated["due_date"] == "2026-10-01T00:00:00Z"
 
 
 # ---------- set_done ----------
@@ -224,7 +224,7 @@ async def test_set_done_manual_task_sets_status():
 
 @pytest.mark.asyncio
 async def test_set_done_external_item_sets_done_flag():
-    await db.github_issues.insert_one({"id": 1, "user_id": "sched-user", "title": "任務", "status": "open"})
+    await db.github_issues.insert_one({"id": 1, "user_id": "sched-user", "platform_title": "任務", "platform_status": "open"})
 
     await schedulable_items.set_done("sched-user", "github:1", True)
     updated = await db.github_issues.find_one({"id": 1})
@@ -303,7 +303,7 @@ async def test_set_calendar_event_id_for_composite_manual_task():
 
 @pytest.mark.asyncio
 async def test_set_calendar_event_id_for_composite_external_item():
-    await db.moodle_assignments.insert_one({"id": "https://m/1", "user_id": "sched-user", "title": "作業", "url": "https://m/1"})
+    await db.moodle_assignments.insert_one({"id": "https://m/1", "user_id": "sched-user", "platform_title": "作業", "platform_url": "https://m/1"})
 
     await schedulable_items.set_calendar_event_id_for_composite("sched-user", "moodle:https://m/1", "event-2", _T, _T)
 
@@ -317,7 +317,7 @@ async def test_set_calendar_event_id_for_composite_writes_scheduled_times():
     start = datetime(2026, 9, 10, 9, 0, tzinfo=timezone.utc)
     end = datetime(2026, 9, 10, 10, 0, tzinfo=timezone.utc)
     await db.manual_tasks.insert_one({"_id": "t1", "user_id": "sched-user", "title": "任務"})
-    await db.moodle_assignments.insert_one({"id": "https://m/1", "user_id": "sched-user", "title": "作業", "url": "https://m/1"})
+    await db.moodle_assignments.insert_one({"id": "https://m/1", "user_id": "sched-user", "platform_title": "作業", "platform_url": "https://m/1"})
 
     await schedulable_items.set_calendar_event_id_for_composite("sched-user", "manual:t1", "event-1", start, end)
     await schedulable_items.set_calendar_event_id_for_composite("sched-user", "moodle:https://m/1", "event-2", start, end)
@@ -333,10 +333,10 @@ async def test_clear_calendar_event_id_for_composite_external_clears_scheduled_t
     """外部平台項目清掉事件編號時，開始、結束時間同一次清成 None；沒存過的項目讀出來是 None（AC10、AC11）。"""
     start = datetime(2026, 9, 10, 9, 0, tzinfo=timezone.utc)
     await db.moodle_assignments.insert_one({
-        "id": "https://m/1", "user_id": "sched-user", "title": "作業", "url": "https://m/1",
+        "id": "https://m/1", "user_id": "sched-user", "platform_title": "作業", "platform_url": "https://m/1",
         "calendar_event_id": "ev", "scheduled_start": start, "scheduled_end": start,
     })
-    await db.github_issues.insert_one({"id": 5, "user_id": "sched-user", "title": "issue"})
+    await db.github_issues.insert_one({"id": 5, "user_id": "sched-user", "platform_title": "issue"})
 
     assert await schedulable_items.clear_calendar_event_id_for_composite("sched-user", "moodle:https://m/1", "ev") is True
 
@@ -375,7 +375,7 @@ async def test_set_done_manual_task_records_and_clears_completed_at():
 
 @pytest.mark.asyncio
 async def test_set_done_external_item_records_and_clears_completed_at():
-    await db.moodle_assignments.insert_one({"id": "https://m/1", "user_id": "sched-user", "title": "作業"})
+    await db.moodle_assignments.insert_one({"id": "https://m/1", "user_id": "sched-user", "platform_title": "作業"})
 
     before = datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0)
     await schedulable_items.set_done("sched-user", "moodle:https://m/1", True)
@@ -392,13 +392,15 @@ async def test_set_done_external_item_records_and_clears_completed_at():
 @pytest.mark.asyncio
 async def test_completed_at_of_external_item_survives_next_platform_sync():
     """AC49：同步只 $set 平台回傳的欄位，使用者標記的完成時間不能被洗掉。"""
+    from platforms.moodle import MOODLE
     from platforms.sync import upsert_items
 
-    await db.moodle_assignments.insert_one({"id": "https://m/1", "user_id": "sched-user", "title": "作業"})
+    await db.moodle_assignments.insert_one({"id": "https://m/1", "user_id": "sched-user", "platform_title": "作業"})
     await schedulable_items.set_done("sched-user", "moodle:https://m/1", True)
 
     await upsert_items(
-        db.moodle_assignments, "sched-user", "id", [{"id": "https://m/1", "title": "作業（改名）"}], datetime.now(timezone.utc),
+        db.moodle_assignments, "sched-user", "id", [{"id": "https://m/1", "platform_title": "作業（改名）"}],
+        datetime.now(timezone.utc), MOODLE,
     )
 
     items = await schedulable_items.get_all_schedulable_items("sched-user")
@@ -408,19 +410,20 @@ async def test_completed_at_of_external_item_survives_next_platform_sync():
 
 @pytest.mark.asyncio
 async def test_completed_at_of_platform_closed_item_uses_platform_time():
-    """平台判定完成（GitHub closed、Jira done）→ 用平台的關閉時間，不用使用者標記的時間。"""
+    """AC40、AC48：平台判定完成（GitHub closed、Jira done）→ 用 platform_completed_at，不用使用者標記的時間。"""
     await db.github_issues.insert_one({
-        "id": 1, "user_id": "sched-user", "title": "已關閉", "status": "closed",
-        "closed_at": "2026-10-01T08:00:00Z",
+        "id": 1, "user_id": "sched-user", "platform_title": "已關閉", "platform_status": "closed",
+        "platform_completed_at": datetime(2026, 10, 1, 8, 0, tzinfo=timezone.utc),
         "done": True, "completed_at": datetime(2026, 10, 5, tzinfo=timezone.utc),
     })
     await db.jira_issues.insert_one({
-        "id": "100", "user_id": "sched-user", "title": "已解決", "status": "完成",
-        "status_category": "done", "resolved_at": "2026-10-02T10:00:00.000+0800",
+        "id": "100", "user_id": "sched-user", "platform_title": "已解決", "platform_status": "完成",
+        "status_category": "done", "platform_completed_at": datetime(2026, 10, 2, 2, 0, tzinfo=timezone.utc),
     })
 
     items = {item["id"]: item for item in await schedulable_items.get_all_schedulable_items("sched-user")}
 
+    assert items["github:1"]["status"] == "Done"
     assert items["github:1"]["completed_at"] == datetime(2026, 10, 1, 8, 0, tzinfo=timezone.utc)
     assert items["jira:100"]["completed_at"] == datetime(2026, 10, 2, 2, 0, tzinfo=timezone.utc)
 
@@ -430,12 +433,12 @@ async def test_completed_at_of_reopened_item_marked_done_by_user_uses_user_time(
     """GitHub 還開著、使用者手動標記完成 → 用標記的時間；之前的 closed_at 不算數。"""
     marked_at = datetime(2026, 10, 5, tzinfo=timezone.utc)
     await db.github_issues.insert_one({
-        "id": 1, "user_id": "sched-user", "title": "重開的 issue", "status": "open",
-        "closed_at": None, "done": True, "completed_at": marked_at,
+        "id": 1, "user_id": "sched-user", "platform_title": "重開的 issue", "platform_status": "open",
+        "platform_completed_at": None, "done": True, "completed_at": marked_at,
     })
     await db.github_issues.insert_one({
-        "id": 2, "user_id": "sched-user", "title": "未完成", "status": "open",
-        "closed_at": None, "completed_at": None,
+        "id": 2, "user_id": "sched-user", "platform_title": "未完成", "platform_status": "open",
+        "platform_completed_at": None, "completed_at": None,
     })
 
     items = {item["id"]: item for item in await schedulable_items.get_all_schedulable_items("sched-user")}
@@ -445,21 +448,160 @@ async def test_completed_at_of_reopened_item_marked_done_by_user_uses_user_time(
 
 
 @pytest.mark.asyncio
-async def test_completed_at_of_platform_closed_item_stored_as_datetime():
-    """AC19：同步後平台時間存成 datetime，算出的完成時間要是帶時區的 UTC，才能和截止日比較。"""
-    await db.github_issues.insert_one({
-        "id": 1, "user_id": "sched-user", "title": "已關閉", "status": "closed",
-        "closed_at": datetime(2026, 10, 1, 8, 0, tzinfo=timezone.utc),
+async def test_completed_at_of_moodle_item_marked_done_by_user_uses_user_time():
+    """AC49：Moodle 作業沒有平台完成狀態，使用者手動標記完成時，完成時間是手動標記的時間。"""
+    marked_at = datetime(2026, 10, 5, tzinfo=timezone.utc)
+    await db.moodle_assignments.insert_one({
+        "id": "https://m/1", "user_id": "sched-user", "platform_title": "作業", "done": True, "completed_at": marked_at,
     })
+
+    items = await schedulable_items.get_all_schedulable_items("sched-user")
+
+    assert items[0]["status"] == "Done"
+    assert items[0]["completed_at"] == marked_at
+
+
+@pytest.mark.asyncio
+async def test_reopened_jira_item_marked_done_by_user_stays_done_with_user_time():
+    """AC47：Jira issue 被重新打開、使用者手動標記過完成 → 任務仍是完成，完成時間是手動標記的時間。"""
+    marked_at = datetime(2026, 10, 5, tzinfo=timezone.utc)
     await db.jira_issues.insert_one({
-        "id": "100", "user_id": "sched-user", "title": "已解決", "status": "完成",
-        "status_category": "done", "resolved_at": datetime(2026, 10, 2, 2, 0, tzinfo=timezone.utc),
+        "id": "100", "user_id": "sched-user", "platform_title": "重開", "platform_status": "待辦", "status_category": "new",
+        "platform_completed_at": None, "done": True, "completed_at": marked_at,
     })
 
-    items = {item["id"]: item for item in await schedulable_items.get_all_schedulable_items("sched-user")}
+    items = await schedulable_items.get_all_schedulable_items("sched-user")
 
-    assert items["github:1"]["completed_at"] == datetime(2026, 10, 1, 8, 0, tzinfo=timezone.utc)
-    assert items["jira:100"]["completed_at"] == datetime(2026, 10, 2, 2, 0, tzinfo=timezone.utc)
+    assert items[0]["status"] == "Done"
+    assert items[0]["completed_at"] == marked_at
+
+
+@pytest.mark.asyncio
+async def test_reopened_github_item_without_manual_mark_is_not_done():
+    """AC46：已完成的 GitHub issue 被重新打開後同步，使用者沒手動標記 → 任務是未完成，沒有完成時間。"""
+    from platforms.github import GITHUB
+    from platforms.sync import upsert_items
+
+    closed_at = datetime(2026, 10, 1, 8, 0, tzinfo=timezone.utc)
+    await db.github_issues.insert_one({
+        "id": 1, "user_id": "sched-user", "platform_title": "t", "platform_status": "closed", "platform_completed_at": closed_at,
+    })
+    reopened = {"id": 1, "number": 1, "platform_title": "t", "platform_status": "open", "platform_completed_at": None,
+                "platform_url": "u"}
+
+    await upsert_items(db.github_issues, "sched-user", "id", [reopened], datetime.now(timezone.utc), GITHUB)
+
+    item = (await schedulable_items.get_all_schedulable_items("sched-user"))[0]
+    assert item["status"] == "To Do"
+    assert item["completed_at"] is None
+
+
+@pytest.mark.asyncio
+async def test_external_item_that_closed_on_platform_is_done_after_sync():
+    """AC39、AC16：資料庫裡未完成的 GitHub issue，在平台上關閉後同步 → 任務是完成，完成時間是 GitHub 的關閉時間。"""
+    from platforms.github import GITHUB
+    from platforms.sync import upsert_items
+
+    closed_at = datetime(2026, 10, 1, 8, 0, tzinfo=timezone.utc)
+    await db.github_issues.insert_one({
+        "id": 1, "user_id": "sched-user", "platform_title": "t", "platform_status": "open", "platform_completed_at": None,
+    })
+    closed = {"id": 1, "number": 1, "platform_title": "t", "platform_status": "closed", "platform_completed_at": closed_at,
+              "platform_url": "u"}
+
+    await upsert_items(db.github_issues, "sched-user", "id", [closed], datetime.now(timezone.utc), GITHUB)
+
+    item = (await schedulable_items.get_all_schedulable_items("sched-user"))[0]
+    assert item["status"] == "Done"
+    assert item["completed_at"] == closed_at
+
+
+# ---------- 使用者的值與平台的值（需求 15、16） ----------
+
+PLATFORM_DUE = datetime(2026, 12, 20, 15, 59, tzinfo=timezone.utc)
+USER_DUE = datetime(2026, 12, 10, 4, 0, tzinfo=timezone.utc)
+
+
+@pytest.mark.asyncio
+async def test_external_item_without_user_values_uses_platform_priority_and_due_date():
+    """AC21：使用者沒設、平台有值時，priority、due_date 等於 platform_priority、platform_due_date。"""
+    await db.jira_issues.insert_one({
+        "id": "100", "user_id": "sched-user", "platform_title": "t", "platform_status": "待辦", "status_category": "new",
+        "platform_priority": "High", "platform_due_date": PLATFORM_DUE,
+    })
+
+    item = (await schedulable_items.get_all_schedulable_items("sched-user"))[0]
+
+    assert (item["priority"], item["due_date"]) == ("High", PLATFORM_DUE)
+    assert (item["platform_priority"], item["platform_due_date"]) == ("High", PLATFORM_DUE)
+
+
+@pytest.mark.asyncio
+async def test_external_item_with_user_values_keeps_platform_values_separate():
+    """AC22：使用者有設、平台也有值時，priority、due_date 是使用者的值，platform_* 是平台的值。"""
+    await db.jira_issues.insert_one({
+        "id": "100", "user_id": "sched-user", "platform_title": "t", "platform_status": "待辦", "status_category": "new",
+        "priority": "Low", "due_date": USER_DUE, "platform_priority": "High", "platform_due_date": PLATFORM_DUE,
+    })
+
+    item = (await schedulable_items.get_all_schedulable_items("sched-user"))[0]
+
+    assert (item["priority"], item["due_date"]) == ("Low", USER_DUE)
+    assert (item["platform_priority"], item["platform_due_date"]) == ("High", PLATFORM_DUE)
+
+
+@pytest.mark.asyncio
+async def test_external_item_without_any_priority_or_due_date_is_none_and_manual_task_has_no_platform_values():
+    """需求 15、16：使用者和平台都沒有值時是 None；手動任務的 platform_priority、platform_due_date 是 None。"""
+    await db.github_issues.insert_one({"id": 1, "user_id": "sched-user", "platform_title": "t", "platform_status": "open"})
+    await db.manual_tasks.insert_one({
+        "_id": "t1", "user_id": "sched-user", "title": "手動", "status": "To Do", "priority": "High", "duration": 30,
+    })
+
+    items = {i["id"]: i for i in await schedulable_items.get_all_schedulable_items("sched-user")}
+
+    assert (items["github:1"]["priority"], items["github:1"]["due_date"]) == (None, None)
+    assert items["manual:t1"]["platform_priority"] is None and items["manual:t1"]["platform_due_date"] is None
+
+
+@pytest.mark.asyncio
+async def test_external_item_reads_new_platform_value_after_sync_when_user_has_not_set():
+    """AC23：平台的值在同步後改變、使用者沒設時，回傳新的平台值。"""
+    from platforms.jira import JIRA
+    from platforms.sync import upsert_items
+
+    await db.jira_issues.insert_one({
+        "id": "100", "user_id": "sched-user", "platform_title": "t", "platform_status": "待辦", "status_category": "new",
+        "platform_priority": "High", "platform_due_date": PLATFORM_DUE,
+    })
+    changed = {"id": "100", "key": "P-1", "platform_title": "t", "platform_status": "待辦", "status_category": "new",
+               "platform_completed_at": None, "platform_priority": "Low", "platform_due_date": USER_DUE}
+
+    await upsert_items(db.jira_issues, "sched-user", "id", [changed], datetime.now(timezone.utc), JIRA)
+
+    item = (await schedulable_items.get_all_schedulable_items("sched-user"))[0]
+    assert (item["priority"], item["due_date"]) == ("Low", USER_DUE)
+
+
+@pytest.mark.asyncio
+async def test_scheduler_uses_platform_due_date_when_user_has_none():
+    """AC24：使用者沒設截止日、平台有截止日的任務，due_date 是平台的截止日（排程與統計用這個值）。"""
+    from services.scheduler import build_schedule_suggestion
+
+    await db.jira_issues.insert_one({
+        "id": "100", "user_id": "sched-user", "platform_title": "t", "platform_status": "待辦", "status_category": "new",
+        "priority": "High", "duration": 60, "platform_due_date": datetime(2030, 1, 1, 10, 0, tzinfo=timezone.utc),
+    })
+    tasks = await schedulable_items.get_all_schedulable_items("sched-user")
+    slots = [{"start": "2030-01-01T09:00:00Z", "end": "2030-01-01T18:00:00Z"}]
+
+    suggestion = build_schedule_suggestion(tasks, slots, now=datetime(2029, 12, 1, tzinfo=timezone.utc))
+
+    # 平台截止日是 10:00，任務 60 分鐘，只有 09:00 開始才來得及；10:00 以後的空檔不在期限內
+    assert [t["task_id"] for t in suggestion["scheduled"]] == ["jira:100"]
+    slots = [{"start": "2030-01-01T09:30:00Z", "end": "2030-01-01T18:00:00Z"}]
+    suggestion = build_schedule_suggestion(tasks, slots, now=datetime(2029, 12, 1, tzinfo=timezone.utc))
+    assert [t["task_id"] for t in suggestion["unscheduled"]] == ["jira:100"]
 
 
 @pytest.mark.asyncio

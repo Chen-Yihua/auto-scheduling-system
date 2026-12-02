@@ -12,6 +12,10 @@ from httpx._transports.asgi import ASGITransport
 from main import app
 from core.database import db
 from core.datetimes import to_utc_datetime
+from platforms.jira import JIRA, transform_jira_item
+from platforms.moodle import MOODLE
+import routers.schedule as schedule_router
+from tests.integration.platform_http_fakes import link_account
 
 USER_ID = "test_user_123"  # conftest 的 logged_in_user
 pytestmark = pytest.mark.usefixtures("logged_in_user")
@@ -33,8 +37,8 @@ async def _seed(ac: AsyncClient) -> str:
     })
     assert create_res.status_code == status.HTTP_201_CREATED, create_res.text
     await db.github_issues.insert_one({
-        "id": 77, "user_id": USER_ID, "title": "GitHub issue", "status": "open",
-        "scheduling_due_date": GITHUB_DUE,
+        "id": 77, "user_id": USER_ID, "platform_title": "GitHub issue", "platform_status": "open",
+        "due_date": GITHUB_DUE,
     })
     return create_res.json()["id"]
 
@@ -71,12 +75,129 @@ async def test_schedule_wizard_sending_due_date_back_unchanged_keeps_due_date():
     github = await db.github_issues.find_one({"user_id": USER_ID, "id": 77})
     assert manual is not None and github is not None
     assert to_utc_datetime(manual["due_date"]) == MANUAL_DUE
-    assert to_utc_datetime(github["scheduling_due_date"]) == GITHUB_DUE
+    assert to_utc_datetime(github["due_date"]) == GITHUB_DUE
+
+
+# ---------- issue-53：使用者的值與平台的值分開存 ----------
+
+PLATFORM_DUE = datetime(2030, 3, 1, 15, 59, tzinfo=timezone.utc)
+NEW_PLATFORM_DUE = datetime(2030, 3, 8, 15, 59, tzinfo=timezone.utc)
+USER_DUE = datetime(2030, 2, 1, 4, 0, tzinfo=timezone.utc)
+MOODLE_ID = "https://moodle.nccu.edu.tw/mod/assign/view.php?id=7"
+
+
+def _jira_raw(priority: str | None, due: str | None) -> dict:
+    return {"id": "100", "key": "P-1", "fields": {
+        "summary": "Jira 項目", "status": {"name": "待辦", "statusCategory": {"key": "new"}},
+        "priority": {"name": priority} if priority else None, "duedate": due,
+    }}
+
+
+def _fetch_returns(monkeypatch, platform, items):
+    async def fetch(credentials):
+        return [dict(i) for i in items]
+
+    monkeypatch.setattr(platform, "fetch_items", fetch)
+
+
+async def _tasks(ac: AsyncClient) -> dict:
+    res = await ac.get("/schedule/tasks")
+    assert res.status_code == status.HTTP_200_OK, res.text
+    return {item["id"]: item for item in res.json()}
+
+
+async def _seed_synced_jira(ac: AsyncClient, monkeypatch, priority: str | None, due: str | None):
+    """連結 Jira 並同步一筆項目（走真的同步流程）。"""
+    await link_account("jira", {"apiKey": "key", "domain": "team.atlassian.net"})
+    _fetch_returns(monkeypatch, JIRA, [transform_jira_item(_jira_raw(priority, due))])
+    res = await ac.post("/jira/sync")
+    assert res.status_code == status.HTTP_200_OK, res.text
+
+
+@pytest.mark.asyncio
+async def test_issue53_ac18_due_date_set_in_wizard_takes_effect_for_all_platforms():
+    """AC18：重現步驟——在排程精靈為 GitHub、Jira、Moodle 項目設截止日並按「完成」後，/schedule/tasks 回傳的 due_date 是設定的值。"""
+    await db.github_issues.insert_one({"id": 1, "user_id": USER_ID, "platform_title": "G", "platform_status": "open"})
+    await db.jira_issues.insert_one({"id": "100", "user_id": USER_ID, "platform_title": "J", "platform_status": "待辦"})
+    await db.moodle_assignments.insert_one({"id": MOODLE_ID, "user_id": USER_ID, "platform_title": "M", "platform_url": MOODLE_ID})
+    ids = ["github:1", "jira:100", f"moodle:{MOODLE_ID}"]
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        for task_id in ids:
+            res = await ac.patch("/schedule/tasks/fields", json={"task_id": task_id, "due_date": "2030-12-10T04:00:00Z"})
+            assert res.status_code == status.HTTP_200_OK, res.text
+        items = await _tasks(ac)
+
+    for task_id in ids:
+        _assert_utc_string(items[task_id]["due_date"], datetime(2030, 12, 10, 4, 0, tzinfo=timezone.utc))
+
+
+@pytest.mark.asyncio
+async def test_issue53_ac20_moodle_due_date_set_by_user_survives_sync(monkeypatch):
+    """AC20：Moodle 項目設了截止日後再同步一次，/schedule/tasks 回傳的 due_date 仍是使用者設定的值，平台截止日另外存。"""
+    await link_account("moodle", {"username": "stu001", "password": "pw"})
+    item = {"id": MOODLE_ID, "course_name": "課", "platform_title": "M", "platform_url": MOODLE_ID,
+            "platform_due_date": PLATFORM_DUE}
+    _fetch_returns(monkeypatch, MOODLE, [item])
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        assert (await ac.post("/moodle/sync")).status_code == status.HTTP_200_OK
+        task_id = f"moodle:{MOODLE_ID}"
+        _assert_utc_string((await _tasks(ac))[task_id]["due_date"], PLATFORM_DUE)
+        await ac.patch("/schedule/tasks/fields", json={"task_id": task_id, "due_date": "2030-02-01T04:00:00Z"})
+        assert (await ac.post("/moodle/sync")).status_code == status.HTTP_200_OK
+        task = (await _tasks(ac))[task_id]
+
+    _assert_utc_string(task["due_date"], USER_DUE)
+    _assert_utc_string(task["platform_due_date"], PLATFORM_DUE)
+
+
+@pytest.mark.asyncio
+async def test_issue53_ac23_platform_value_change_shows_up_after_sync_when_user_has_not_set(monkeypatch):
+    """AC23：平台的值在同步後改變、使用者沒設時，/schedule/tasks 回傳新的平台值。"""
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        await _seed_synced_jira(ac, monkeypatch, "High", "2030-03-01")
+        first = (await _tasks(ac))["jira:100"]
+        _fetch_returns(monkeypatch, JIRA, [transform_jira_item(_jira_raw("Low", "2030-03-08"))])
+        assert (await ac.post("/jira/sync")).status_code == status.HTTP_200_OK
+        second = (await _tasks(ac))["jira:100"]
+
+    assert (first["priority"], second["priority"]) == ("High", "Low")
+    _assert_utc_string(first["due_date"], PLATFORM_DUE)
+    _assert_utc_string(second["due_date"], NEW_PLATFORM_DUE)
+
+
+@pytest.mark.asyncio
+async def test_issue53_ac31_wizard_finish_without_due_date_change_keeps_following_platform(monkeypatch):
+    """AC31：沒改截止日、按過「完成」（PATCH 不帶 due_date）的任務，平台之後改了截止日並同步，回傳新的平台截止日。"""
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        await _seed_synced_jira(ac, monkeypatch, "High", "2030-03-01")
+        res = await ac.patch("/schedule/tasks/fields", json={"task_id": "jira:100", "duration": 45})
+        assert res.status_code == status.HTTP_200_OK, res.text
+        _fetch_returns(monkeypatch, JIRA, [transform_jira_item(_jira_raw("High", "2030-03-08"))])
+        assert (await ac.post("/jira/sync")).status_code == status.HTTP_200_OK
+        task = (await _tasks(ac))["jira:100"]
+
+    _assert_utc_string(task["due_date"], NEW_PLATFORM_DUE)
+    assert task["duration"] == 45
+
+
+@pytest.mark.asyncio
+async def test_issue53_ac36_reorder_within_column_keeps_following_platform_priority(monkeypatch):
+    """AC36：只在同欄內調整順序（排序 API 不帶 priority）的 Jira 任務，平台之後改了優先度並同步，回傳新的平台優先度。"""
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        await _seed_synced_jira(ac, monkeypatch, "High", None)
+        res = await ac.put("/schedule/reorder", json={"items": [{"task_id": "jira:100"}]})
+        assert res.status_code == status.HTTP_200_OK, res.text
+        _fetch_returns(monkeypatch, JIRA, [transform_jira_item(_jira_raw("Low", None))])
+        assert (await ac.post("/jira/sync")).status_code == status.HTTP_200_OK
+        task = (await _tasks(ac))["jira:100"]
+
+    assert task["priority"] == "Low"
+    assert task["sort_order"] == 0
 
 
 # ---------- issue-42：處理在 Google 日曆上被刪除的事件，再產生排程 ----------
-
-import routers.schedule as schedule_router
 
 FREE_DAY = [{"start": "2030-01-01T09:00:00Z", "end": "2030-01-01T18:00:00Z"}]
 

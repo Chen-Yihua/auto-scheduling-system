@@ -6,6 +6,7 @@ import { h, defineComponent } from 'vue';
 import MoodleAssignmentsList from '~/components/platforms/MoodleAssignmentsList.vue';
 import StaleDataBanner from '~/components/platforms/StaleDataBanner.vue';
 import type { MoodleAssignment } from '~/types/moodle';
+import { formatDateTime } from '~/utils/format';
 
 const openSpy = vi.fn();
 vi.stubGlobal('open', openSpy);
@@ -65,9 +66,9 @@ describe('MoodleAssignmentsList.vue', () => {
       assignments: [
         {
           course_name: '課程 A',
-          title: 'Moodle 作業',
-          due_date: '2025-07-01',
-          url: 'https://moodle/hw1',
+          platform_title: 'Moodle 作業',
+          platform_due_date: '2025-07-01T15:59:00Z',
+          platform_url: 'https://moodle/hw1',
         },
       ],
     });
@@ -80,26 +81,49 @@ describe('MoodleAssignmentsList.vue', () => {
     expect(openSpy).toHaveBeenCalledWith('https://moodle/hw1', '_blank');
   });
 
+  it('issue-53 AC51：有 platform_due_date 的作業顯示使用者時區的日期時間；null 的顯示「無截止日期」', () => {
+    const wrapper = render({
+      assignments: [
+        {
+          course_name: '課程 A',
+          platform_title: '有期限',
+          platform_due_date: '2025-07-01T15:59:00Z',
+          platform_url: 'https://moodle/hw1',
+        },
+        {
+          course_name: '課程 B',
+          platform_title: '沒期限',
+          platform_due_date: null,
+          platform_url: 'https://moodle/hw2',
+        },
+      ],
+    });
+
+    const [withDue, withoutDue] = wrapper.findAll('.u-card-stub').slice(1);
+    expect(withDue!.text()).toContain(`截止日期 : ${formatDateTime('2025-07-01T15:59:00Z')}`);
+    expect(withoutDue!.text()).toContain('截止日期 : 無截止日期');
+  });
+
   it('帶 limit 且作業數超過限制時，只顯示前 limit 筆，並顯示「查看全部」連結', () => {
     const wrapper = render({
       assignments: [
         {
           course_name: '課程 A',
-          title: '作業一',
-          due_date: '2025-07-01',
-          url: 'https://moodle/hw1',
+          platform_title: '作業一',
+          platform_due_date: '2025-07-01T15:59:00Z',
+          platform_url: 'https://moodle/hw1',
         },
         {
           course_name: '課程 B',
-          title: '作業二',
-          due_date: '2025-07-02',
-          url: 'https://moodle/hw2',
+          platform_title: '作業二',
+          platform_due_date: '2025-07-02T15:59:00Z',
+          platform_url: 'https://moodle/hw2',
         },
         {
           course_name: '課程 C',
-          title: '作業三',
-          due_date: '2025-07-03',
-          url: 'https://moodle/hw3',
+          platform_title: '作業三',
+          platform_due_date: '2025-07-03T15:59:00Z',
+          platform_url: 'https://moodle/hw3',
         },
       ],
       limit: 2,
@@ -136,9 +160,9 @@ describe('MoodleAssignmentsList.vue', () => {
         assignments: [
           {
             course_name: '課程 A',
-            title: '作業',
-            due_date: '2025-07-01',
-            url: 'https://moodle/hw1',
+            platform_title: '作業',
+            platform_due_date: '2025-07-01T15:59:00Z',
+            platform_url: 'https://moodle/hw1',
           },
         ],
         loading: false,

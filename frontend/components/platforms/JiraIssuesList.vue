@@ -84,7 +84,7 @@ const openJiraIssue = (key: string) => {
           <div class="flex items-center justify-between">
             <div class="text-sm font-semibold">{{ issue.key }}</div>
             <UBadge color="primary" variant="subtle" size="sm">
-              {{ issue.status }}
+              {{ issue.platform_status }}
             </UBadge>
           </div>
         </template>
@@ -94,18 +94,12 @@ const openJiraIssue = (key: string) => {
           <span class="text-sm text-toned">{{ issue.type }}</span>
         </div>
 
-        <div class="font-medium mb-2">{{ issue.title }}</div>
+        <div class="font-medium mb-2">{{ issue.platform_title }}</div>
 
         <div class="flex items-center gap-2">
           <UAvatar v-if="issue.avatar" :src="issue.avatar" size="xs" />
           <span class="text-xs text-muted">{{ issue.assignee }}</span>
         </div>
-
-        <template v-if="issue.updated_at" #footer>
-          <div class="text-xs text-dimmed">
-            更新於 {{ new Date(issue.updated_at).toLocaleDateString() }}
-          </div>
-        </template>
       </UCard>
     </div>
 

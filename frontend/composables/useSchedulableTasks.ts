@@ -103,7 +103,7 @@ function useSchedulableTasksImpl() {
   // 外部平台任務的小表單用：儲存截止日期與時長。失敗時跳通知並回傳 false
   const saveTaskFields = async (
     taskId: string,
-    fields: { due_date: string | null; duration: number | null },
+    fields: { due_date?: string | null; duration: number | null },
   ) => {
     try {
       const token = await getToken.value();

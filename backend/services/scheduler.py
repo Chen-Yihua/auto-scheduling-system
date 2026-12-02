@@ -11,6 +11,9 @@ DEFAULT_TASK_DURATION_MINUTES = 60
 
 PRIORITY_ORDER = {"High": 0, "Medium": 1, "Low": 2}
 
+# 使用者和平台都沒有優先度的任務（例如沒設優先度的 Jira、GitHub 項目）當成這個值排程
+DEFAULT_PRIORITY = "Medium"
+
 # 截止日在這段時間內（含已過期）的任務不管 priority 一律先排
 URGENT_WINDOW = timedelta(hours=24)
 
@@ -224,7 +227,7 @@ def build_schedule_suggestion(
         due = to_utc_datetime(t.get("due_date")) or derived_deadlines.get(t["id"])
         if due is not None and due <= now + URGENT_WINDOW:
             return (0, due)
-        priority_rank = PRIORITY_ORDER.get(t.get("priority"), len(PRIORITY_ORDER))
+        priority_rank = PRIORITY_ORDER.get(t.get("priority") or DEFAULT_PRIORITY, len(PRIORITY_ORDER))
         sort_order = t.get("sort_order")
         if sort_order is not None:
             return (1, priority_rank, 0, sort_order)
@@ -236,10 +239,10 @@ def build_schedule_suggestion(
     # 缺必要欄位的壞資料跳過，不讓一筆資料拖垮整個請求
     valid_tasks = []
     for t in pending_sorted:
-        if not t.get("id") or not t.get("title") or not t.get("priority"):
+        if not t.get("id") or not t.get("title"):
             logger.warning("排程建議跳過缺少必要欄位的任務: %s", t)
             continue
-        valid_tasks.append(t)
+        valid_tasks.append({**t, "priority": t.get("priority") or DEFAULT_PRIORITY})
 
     valid_slots = []
     for s in free_slots:

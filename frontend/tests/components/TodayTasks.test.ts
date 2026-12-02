@@ -280,6 +280,29 @@ describe('TodayTasks.vue', () => {
     expect(toasts().map((t) => t.title)).toEqual(['儲存成功']);
   });
 
+  it('AC30a：外部平台任務只改時長儲存 → 送出的內容不含 due_date；改了截止日才送', async () => {
+    tasksRef.value = [task({ id: 'jira:1', source: 'jira', ...OVERDUE })];
+    saveTaskFieldsSpy.mockResolvedValue(true);
+
+    await saveExternalForm(render());
+
+    const body = saveTaskFieldsSpy.mock.calls[0]![1] as Record<string, unknown>;
+    expect(body).not.toHaveProperty('due_date');
+    expect(body.duration).toBe(90);
+
+    saveTaskFieldsSpy.mockClear();
+    const wrapper = render();
+    await byTestId(wrapper, 'today-edit')[0]!.trigger('click');
+    await wrapper.find('[data-testid="external-due"]').setValue('2026-11-25T12:00');
+    await wrapper.find('[data-testid="external-save"]').trigger('click');
+    await flushPromises();
+
+    expect(saveTaskFieldsSpy).toHaveBeenCalledWith(
+      'jira:1',
+      expect.objectContaining({ due_date: new Date('2026-11-25T12:00+08:00').toISOString() }),
+    );
+  });
+
   it('外部平台任務沒有 calendar_event_id：儲存成功後不重新排程', async () => {
     tasksRef.value = [task({ id: 'github:1', source: 'github', ...OVERDUE })];
     saveTaskFieldsSpy.mockResolvedValue(true);

@@ -38,7 +38,7 @@ async def test_sync_github_issues(monkeypatch, logged_in_user):
         res = await ac.post("/github/sync")
 
     assert res.status_code == status.HTTP_200_OK
-    assert [issue["title"] for issue in res.json()] == ["Fix bug"]
+    assert [issue["platform_title"] for issue in res.json()] == ["Fix bug"]
     assert res.headers["X-Data-Stale"] == "false"
     assert "X-Synced-At" in res.headers
     assert await database.db.github_issues.find_one({"user_id": logged_in_user["sub"], "id": 9000999}) is not None

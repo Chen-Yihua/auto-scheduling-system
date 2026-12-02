@@ -119,7 +119,7 @@ async def _write_with_lock(
     now = _now()
     written: list[dict] = []
     if items is not None:
-        written = await upsert_items(platform.collection, user_id, ID_FIELD, items, now)
+        written = await upsert_items(platform.collection, user_id, ID_FIELD, items, now, platform)
 
     # 寫入項目期間鎖可能過期或連結變了；這時不能刪項目，也不能蓋掉別人的同步結果
     current = await accounts.find_one({"_id": account_id})

@@ -1,6 +1,6 @@
 # 工作效率分析頁面
 
-- 狀態：已核准
+- 狀態：部分被 [issue-53-platform-response-fields](issue-53-platform-response-fields.md) 取代（AC19）
 - PR：#10
 
 ## 背景

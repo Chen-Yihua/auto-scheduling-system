@@ -20,7 +20,9 @@ async def test_sync_jira_issues(monkeypatch, logged_in_user):
     """AC24：POST /jira/sync 即時抓資料、寫進資料庫並回傳；回應統一格式，時間統一成 UTC。"""
     await link_account("jira", {"apiKey": "jira-key", "domain": "fake.atlassian.net"})
     await reset_items(database.db.jira_issues, None)
-    raw = {"id": "1", "key": "JIRA-1", "fields": {"summary": "Test Issue 1", "updated": "2024-01-01T00:00:00.000+0000"}}
+    raw = {"id": "1", "key": "JIRA-1", "fields": {
+        "summary": "Test Issue 1", "priority": {"name": "Highest"}, "duedate": "2026-12-10",
+    }}
 
     async def mock_fetch(credentials):
         return [jira_platform.transform_jira_item(raw)]
@@ -32,8 +34,9 @@ async def test_sync_jira_issues(monkeypatch, logged_in_user):
 
     assert res.status_code == status.HTTP_200_OK
     body = res.json()
-    assert [(i["id"], i["key"], i["title"]) for i in body] == [("1", "JIRA-1", "Test Issue 1")]
-    assert body[0]["updated_at"] == "2024-01-01T00:00:00Z"
+    assert [(i["id"], i["key"], i["platform_title"]) for i in body] == [("1", "JIRA-1", "Test Issue 1")]
+    assert body[0]["platform_priority"] == "High"
+    assert body[0]["platform_due_date"] == "2026-12-10T15:59:00Z"
     assert res.headers["X-Data-Stale"] == "false"
     assert await database.db.jira_issues.find_one({"user_id": logged_in_user["sub"], "id": "1"}) is not None
 

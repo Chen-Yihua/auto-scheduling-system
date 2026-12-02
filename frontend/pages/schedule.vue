@@ -4,6 +4,8 @@ import { ref, reactive, computed, watch } from 'vue';
 import { useUser } from '@clerk/vue';
 import { useSchedulableTasks } from '~/composables/useSchedulableTasks';
 import { toDatetimeLocal } from '~/utils/datetimeLocal';
+import { formatDateTime } from '~/utils/format';
+import { priorityLabel, sourceLabel } from '~/utils/labels';
 import { useSchedule } from '~/composables/useSchedule';
 import ScheduleSuggestion from '~/components/tasks/ScheduleSuggestion.vue';
 import { useScheduleWizard, PRIORITIES, type PriorityKey } from '~/composables/useScheduleWizard';
@@ -284,6 +286,20 @@ function onDueDateInput(task: SchedulableTask, event: Event) {
 function onDurationInput(task: SchedulableTask, event: Event) {
   const value = (event.target as HTMLInputElement).value;
   updateDuration(task.id, value === '' ? null : Number(value));
+}
+
+// 平台上的值和畫面上顯示的不同時才提示；比時間點，不比字串
+function platformDueHint(task: SchedulableTask): string | null {
+  if (!task.platform_due_date) return null;
+  const same =
+    !!task.due_date &&
+    new Date(task.due_date).getTime() === new Date(task.platform_due_date).getTime();
+  return same ? null : `${sourceLabel(task.source)}：${formatDateTime(task.platform_due_date)}`;
+}
+
+function platformPriorityHint(task: SchedulableTask): string | null {
+  if (!task.platform_priority || task.platform_priority === task.priority) return null;
+  return `${sourceLabel(task.source)}：${priorityLabel(task.platform_priority)}`;
 }
 
 const allTasksFlat = computed(() => PRIORITIES.flatMap((p) => columns[p]));
@@ -686,6 +702,9 @@ function onExceptionEndInput(exception: BlockedException, event: Event) {
                   :style="{ color: platformBrands[task.source]!.background }"
                 />
                 <PriorityBadge :priority="task.priority" />
+                <span v-if="platformPriorityHint(task)" class="text-xs text-muted">{{
+                  platformPriorityHint(task)
+                }}</span>
                 <span class="text-sm font-medium line-clamp-2 break-words text-balance min-w-0">{{
                   task.title
                 }}</span>
@@ -702,6 +721,9 @@ function onExceptionEndInput(exception: BlockedException, event: Event) {
                     :value="toDatetimeLocal(task.due_date)"
                     @change="onDueDateInput(task, $event)"
                   />
+                  <span v-if="platformDueHint(task)" class="text-xs text-muted">{{
+                    platformDueHint(task)
+                  }}</span>
                 </label>
                 <label class="text-xs text-muted flex flex-col gap-1">
                   所需時長（分鐘）

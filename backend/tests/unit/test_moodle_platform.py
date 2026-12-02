@@ -1,5 +1,7 @@
 """mock 掉 Selenium，只驗證流程：失敗時要關閉 driver、該丟的例外有丟。"""
+import logging
 import pytest
+from datetime import datetime, timezone
 from unittest.mock import MagicMock
 
 import platforms.moodle as moodle_crud
@@ -114,7 +116,7 @@ def test_fetch_assignments_quits_driver_even_when_scraping_raises(monkeypatch):
 
 
 def test_fetch_assignments_happy_path_returns_parsed_assignments(monkeypatch):
-    """正常流程：找到課程 → 進入課程頁 → 找出作業 → 回傳課程名稱、作業標題（不含尾巴多出的「作業」二字）和截止日期，最後關掉瀏覽器。"""
+    """正常流程：找到課程 → 進入課程頁 → 找出作業 → 回傳課程名稱、作業標題（不含尾巴多出的「作業」二字）和 UTC 截止時間，最後關掉瀏覽器。"""
     driver = MagicMock()
     monkeypatch.setattr(moodle_crud, "_login_to_moodle", lambda u, p: driver)
 
@@ -132,14 +134,12 @@ def test_fetch_assignments_happy_path_returns_parsed_assignments(monkeypatch):
     a_tag.get_attribute.return_value = "https://moodle.nccu.edu.tw/mod/assign/view.php?id=10"
     assignment_block.find_element.return_value = a_tag
 
-    due_div = MagicMock()
-    due_div.text = "2026年9月30日 23:59"
+    due_block = MagicMock()
+    due_block.text = "開放： 2026年 09月 01日(週二) 00:00\n到期： 2026年 09月 30日(週三) 23:59"
 
     def find_element_router(by, selector):
         if selector == "SemesterItem_1":
             return semester_div
-        if "activity-dates" in selector:
-            return due_div
         raise AssertionError(f"unexpected find_element selector: {selector}")
 
     driver.find_element.side_effect = find_element_router
@@ -147,6 +147,8 @@ def test_fetch_assignments_happy_path_returns_parsed_assignments(monkeypatch):
     def find_elements_router(by, selector):
         if "modtype_assign" in selector:
             return [assignment_block]
+        if "activity-dates" in selector:
+            return [due_block]
         raise AssertionError(f"unexpected find_elements selector: {selector}")
 
     driver.find_elements.side_effect = find_elements_router
@@ -155,8 +157,10 @@ def test_fetch_assignments_happy_path_returns_parsed_assignments(monkeypatch):
 
     assert len(result) == 1
     assert result[0]["course_name"] == "資料庫課程"
-    assert result[0]["title"] == "第一次作業"  # 尾巴的「\n作業」被去掉
-    assert result[0]["due_date"] == "2026年9月30日 23:59"
+    assert result[0]["platform_title"] == "第一次作業"  # 尾巴的「\n作業」被去掉
+    assert result[0]["platform_url"] == "https://moodle.nccu.edu.tw/mod/assign/view.php?id=10"
+    assert result[0]["platform_due_date"] == datetime(2026, 9, 30, 15, 59, tzinfo=timezone.utc)
+    assert set(result[0]) == {"id", "course_name", "platform_title", "platform_url", "platform_due_date"}
     driver.quit.assert_called_once()
 
 
@@ -228,8 +232,8 @@ def test_fetch_assignments_skips_assignment_that_fails_to_parse(monkeypatch):
     driver.quit.assert_called_once()
 
 
-def test_fetch_assignments_defaults_due_date_when_missing(monkeypatch):
-    """作業沒設截止日期是正常狀態 → due_date 顯示「無截止日期」，不能讓爬蟲當掉。"""
+def _scrape_one_assignment(monkeypatch, due_blocks):
+    """爬一個作業；due_blocks 是作業頁上 div.activity-dates 的文字清單（空清單 = 沒有截止日區塊）。"""
     driver = MagicMock()
     monkeypatch.setattr(moodle_crud, "_login_to_moodle", lambda u, p: driver)
 
@@ -240,26 +244,79 @@ def test_fetch_assignments_defaults_due_date_when_missing(monkeypatch):
     semester_div.find_elements.return_value = [course_link]
 
     a_tag = MagicMock()
-    a_tag.text = "沒有期限的作業"
+    a_tag.text = "作業"
     a_tag.get_attribute.return_value = "https://moodle.nccu.edu.tw/mod/assign/view.php?id=20"
     assignment_block = MagicMock()
     assignment_block.find_element.return_value = a_tag
 
-    def find_element_router(by, selector):
-        if selector == "SemesterItem_1":
-            return semester_div
-        if "activity-dates" in selector:
-            raise RuntimeError("這個作業沒有設截止日期")
-        raise AssertionError(f"unexpected find_element selector: {selector}")
+    blocks = []
+    for text in due_blocks:
+        block = MagicMock()
+        block.text = text
+        blocks.append(block)
 
-    driver.find_element.side_effect = find_element_router
-    driver.find_elements.return_value = [assignment_block]
+    def find_elements_router(by, selector):
+        if "modtype_assign" in selector:
+            return [assignment_block]
+        if "activity-dates" in selector:
+            return blocks
+        raise AssertionError(f"unexpected find_elements selector: {selector}")
+
+    driver.find_element.return_value = semester_div
+    driver.find_elements.side_effect = find_elements_router
 
     result = moodle_crud.fetch_moodle_assignments("stu123", "pw123")
+    driver.quit.assert_called_once()
+    return result
+
+
+def test_parse_moodle_due_date_converts_taiwan_time_to_utc():
+    """AC10：「到期」那一行的台灣時間轉成 UTC。"""
+    result = moodle_crud.parse_moodle_due_date("到期： 2025年 09月 22日(週一) 23:59", "https://m/1")
+
+    assert result == datetime(2025, 9, 22, 15, 59, tzinfo=timezone.utc)
+
+
+def test_parse_moodle_due_date_finds_the_due_line_after_the_open_line():
+    """AC11：第一行是「開放」、第二行才是「到期」時，用「到期」那一行。"""
+    block = "開放： 2025年 09月 01日(週一) 00:00\n到期： 2025年 09月 22日(週一) 23:59"
+
+    assert moodle_crud.parse_moodle_due_date(block, "https://m/1") == datetime(2025, 9, 22, 15, 59, tzinfo=timezone.utc)
+
+
+def test_fetch_assignments_without_due_block_has_no_due_date_and_no_warning(monkeypatch, caplog):
+    """AC12：作業沒有截止日區塊是正常狀態 → platform_due_date 是 None，不記 warning，不能讓爬蟲當掉。"""
+    with caplog.at_level(logging.WARNING, logger="platforms.moodle"):
+        result = _scrape_one_assignment(monkeypatch, [])
 
     assert len(result) == 1
-    assert result[0]["due_date"] == "無截止日期"
-    driver.quit.assert_called_once()
+    assert result[0]["platform_due_date"] is None
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+def test_fetch_assignments_due_block_with_only_open_line_warns_and_keeps_syncing(monkeypatch, caplog):
+    """AC13：截止日區塊只有「開放」→ platform_due_date 是 None，記一筆 warning，作業照常回傳。"""
+    with caplog.at_level(logging.WARNING, logger="platforms.moodle"):
+        result = _scrape_one_assignment(monkeypatch, ["開放： 2025年 09月 01日(週一) 00:00"])
+
+    assert len(result) == 1
+    assert result[0]["platform_due_date"] is None
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1
+
+
+def test_fetch_assignments_unparsable_due_line_warns_with_url_but_not_account(monkeypatch, caplog):
+    """AC14：「到期」那一行轉不出時間 → None，記一筆含作業網址、不含帳號的 warning，作業照常回傳。"""
+    with caplog.at_level(logging.WARNING, logger="platforms.moodle"):
+        result = _scrape_one_assignment(monkeypatch, ["到期： 明天中午"])
+
+    assert len(result) == 1
+    assert result[0]["platform_due_date"] is None
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1
+    message = warnings[0].getMessage()
+    assert "https://moodle.nccu.edu.tw/mod/assign/view.php?id=20" in message
+    assert "stu123" not in message
 
 
 def test_fetch_assignments_skips_assignment_page_that_fails_to_open(monkeypatch):

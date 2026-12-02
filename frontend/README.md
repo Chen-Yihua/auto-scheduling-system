@@ -56,6 +56,8 @@ npm run test:e2e    # 真實瀏覽器 E2E 測試（Playwright），CI 上獨立�
 npm run coverage    # 單元測試 + 覆蓋率報表
 ```
 
+測試名稱或註解寫到 AC 編號時，照 [docs/specs/README.md](../docs/specs/README.md#測試裡的-ac-編號) 在編號前面標出規格名。
+
 兩種測試環境不一樣，分開執行（`vitest.config.ts` / `playwright.config.ts`），不能混著跑：
 
 - **單元/元件測試**（`tests/components/`、`tests/composables/`、`tests/utils/`、`tests/pages/`、`tests/server/`、`tests/e2e-support/`）：jsdom 環境，Nuxt 的 auto-import（`useAuth`、`useToast` 等）用 `tests/__mocks__/` 和 `vi.stubGlobal` 手動模擬，不會真的打 API 或開瀏覽器。

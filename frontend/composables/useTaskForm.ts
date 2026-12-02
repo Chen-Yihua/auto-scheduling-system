@@ -9,7 +9,7 @@ import {
 import { ref, computed, reactive, shallowRef } from 'vue';
 import { createSharedComposable } from '@vueuse/core';
 import { useAuth, useUser } from '@clerk/vue';
-import type { Task, TaskWithSubtasks } from '~/types/manualTask';
+import type { PriorityAdjustment, Task, TaskWithSubtasks } from '~/types/manualTask';
 import {
   getErrorDetail,
   getFriendlyErrorTitle,
@@ -224,34 +224,69 @@ function useTaskFormImpl() {
   }
 
   /**
-   * 後端自動調整 AI 推斷的優先序時，提示要寫出哪個階段、從什麼改成什麼、為什麼；沒有可顯示的調整時回傳 undefined。
-   * 每個階段一行，用 '\n' 分隔，toast 要搭配 MULTILINE_TOAST_UI 才會分行。
-   * @param result 建立任務或新增階段的回應；階段標題從同一個回應的 subtasks 依 id 找。
+   * 列出的每個階段寫一段：第一行是 AI 補的欄位，第二行是 AI 的理由；沒有階段時回傳 undefined。
+   * 優先序被後端自動調整過的階段，在「優先權」後面寫出調整說明，讓值、說明和理由對得上。
+   * 段落用 '\n' 分隔，toast 要搭配 MULTILINE_TOAST_UI 才會分行。
+   * @param subtasks 回應裡的全部階段，用來依 id 找比較的階段、依索引判斷前後。
+   * @param listed 要列出的階段。
+   * @param adjustments 回應的 priority_adjustments。
    */
-  function adjustedStagesText(result: TaskWithSubtasks): string | undefined {
-    const subtasks = result.subtasks ?? [];
-    const lines = (result.priority_adjustments ?? []).flatMap((a) => {
-      const adjustedIndex = subtasks.findIndex((s) => s.id === a.subtask_id);
-      const comparedIndex = subtasks.findIndex((s) => s.id === a.compared_subtask_id);
-      // 重送前在別的分頁刪掉了
-      if (adjustedIndex < 0 || comparedIndex < 0) return [];
-      const compared = comparedIndex < adjustedIndex ? '前一個階段' : '後面的階段';
-      // 調整就是改成比較的階段當時的值，所以比較的階段的值用 to_priority，不讀它目前的值
-      return [
-        `「${subtasks[adjustedIndex]!.title}」：AI 判斷為「${priorityLabel(a.from_priority)}」，` +
-          `但${compared}「${subtasks[comparedIndex]!.title}」是「${priorityLabel(a.to_priority)}」，` +
-          `已改成「${priorityLabel(a.to_priority)}」`,
-      ];
+  function inferredStagesText(
+    subtasks: Task[],
+    listed: Task[],
+    adjustments: PriorityAdjustment[],
+  ): string | undefined {
+    const lines = listed.flatMap((stage) => {
+      const parts = (stage.inferred_fields ?? []).map((field) => {
+        if (field === 'duration') return `預估時長：${stage.duration} 分鐘`;
+        if (field !== 'priority') return field;
+        const text = `優先權：${priorityLabel(stage.priority)}`;
+        const adj = adjustments.find((a) => a.subtask_id === stage.id);
+        // 重送前在別的分頁改過優先權時，調整說明已經和目前的值對不上
+        if (!adj || adj.to_priority !== stage.priority) return text;
+        const from = priorityLabel(adj.from_priority);
+        const to = priorityLabel(adj.to_priority);
+        const comparedIndex = subtasks.findIndex((s) => s.id === adj.compared_subtask_id);
+        if (comparedIndex < 0) return `${text}（AI 判斷為「${from}」，已自動調整為「${to}」）`;
+        const position = comparedIndex < subtasks.indexOf(stage) ? '前一個階段' : '後面的階段';
+        // 調整就是改成比較的階段當時的值，所以用 to_priority，不讀比較的階段目前的值
+        return `${text}（AI 判斷為「${from}」，但${position}「${subtasks[comparedIndex]!.title}」是「${to}」，已改成「${to}」）`;
+      });
+      const head = `「${stage.title}」：${parts.join('、')}`;
+      return stage.inference_reason ? [head, `AI 的理由：${stage.inference_reason}`] : [head];
     });
-    if (!lines.length) return undefined;
-    return ['因後面階段比前面優先序高，已自動調整優先序：', ...lines].join('\n');
+    return lines.length ? lines.join('\n') : undefined;
   }
 
-  function buildStagedSummary(result: TaskWithSubtasks): { title: string; description?: string } {
+  function buildStagedSummary(result: TaskWithSubtasks): {
+    title: string;
+    description?: string;
+    listed: boolean;
+  } {
+    const subtasks = result.subtasks ?? [];
+    const listed = subtasks.filter((s) => (s.inferred_fields ?? []).length > 0);
+    const base = `已建立主任務和 ${subtasks.length} 個階段`;
+    if (!listed.length) return { title: base, listed: false };
     return {
-      title: `已建立主任務和 ${result.subtasks?.length ?? 0} 個階段`,
-      description: adjustedStagesText(result),
+      title: `${base}，AI 幫 ${listed.length} 個階段補上欄位`,
+      description: inferredStagesText(subtasks, listed, result.priority_adjustments ?? []),
+      listed: true,
     };
+  }
+
+  /**
+   * 新增單一階段的回應帶全部階段，沒有標出哪個是新的：
+   * 先看被調整的階段，再看送出前沒載入的階段（剛好一個才算）；都不符合回傳 undefined。
+   * @param knownIds 送出前已載入的這個主任務的階段 id。
+   */
+  function findAddedStage(result: TaskWithSubtasks, knownIds: Set<string>): Task | undefined {
+    const subtasks = result.subtasks ?? [];
+    for (const a of result.priority_adjustments ?? []) {
+      const adjusted = subtasks.find((s) => s.id === a.subtask_id);
+      if (adjusted) return adjusted;
+    }
+    const unknown = subtasks.filter((s) => !knownIds.has(s.id));
+    return unknown.length === 1 ? unknown[0] : undefined;
   }
 
   function buildInferenceSummary(result: Task): { title: string; description?: string } | null {
@@ -259,7 +294,7 @@ function useTaskFormImpl() {
     if (!inferredFields.length) return null;
 
     const labelMap: Record<string, string> = {
-      priority: `優先權：${result.priority}`,
+      priority: `優先權：${priorityLabel(result.priority)}`,
       duration: `預估時長：${result.duration} 分鐘`,
     };
     const parts = inferredFields.map((f) => labelMap[f] ?? f);
@@ -351,17 +386,28 @@ function useTaskFormImpl() {
         headers: { Authorization: `Bearer ${token}`, 'Idempotency-Key': idempotencyKey },
       });
 
-      const inferenceSummary = staged ? buildStagedSummary(result) : buildInferenceSummary(result);
-      if (inferenceSummary) {
+      if (staged) {
+        const summary = buildStagedSummary(result);
         toast.add({
-          title: inferenceSummary.title,
-          description: inferenceSummary.description,
-          color: 'info',
-          icon: 'i-lucide-sparkles',
-          ui: staged ? MULTILINE_TOAST_UI : undefined,
+          title: summary.title,
+          description: summary.description,
+          ...(summary.listed
+            ? { color: 'info', icon: 'i-lucide-sparkles', duration: 10000 }
+            : { color: 'success', icon: 'i-lucide-check' }),
+          ui: MULTILINE_TOAST_UI,
         });
       } else {
-        toast.add({ title: '儲存成功', color: 'success', icon: 'i-lucide-check' });
+        const inferenceSummary = buildInferenceSummary(result);
+        if (inferenceSummary) {
+          toast.add({
+            title: inferenceSummary.title,
+            description: inferenceSummary.description,
+            color: 'info',
+            icon: 'i-lucide-sparkles',
+          });
+        } else {
+          toast.add({ title: '儲存成功', color: 'success', icon: 'i-lucide-check' });
+        }
       }
 
       // 讓使用者看到 toast 再關閉 Modal，這段時間按鈕仍不能按
@@ -425,6 +471,7 @@ function useTaskFormImpl() {
     const task = editing_task.value;
     if (!task || submitting.value) return;
     submitting.value = true;
+    const knownIds = new Set(editingSubtasks.value.map((s) => s.id));
     try {
       const token = await getToken.value();
       const result = await $fetch<TaskWithSubtasks>(
@@ -435,11 +482,16 @@ function useTaskFormImpl() {
           headers: { Authorization: `Bearer ${token}` },
         },
       );
+      const added = findAddedStage(result, knownIds);
+      const listed = !!added && (added.inferred_fields ?? []).length > 0;
       toast.add({
-        title: '已新增階段',
-        description: adjustedStagesText(result),
-        color: 'success',
-        icon: 'i-lucide-check',
+        title: listed ? '已新增階段，AI 幫你補上欄位' : '已新增階段',
+        description: listed
+          ? inferredStagesText(result.subtasks ?? [], [added], result.priority_adjustments ?? [])
+          : undefined,
+        ...(listed
+          ? { color: 'info', icon: 'i-lucide-sparkles', duration: 10000 }
+          : { color: 'success', icon: 'i-lucide-check' }),
         ui: MULTILINE_TOAST_UI,
       });
       cancelAddSubtask();

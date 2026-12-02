@@ -326,6 +326,23 @@ describe('useTaskForm', () => {
     expect(toastSpy.add).not.toHaveBeenCalledWith(expect.objectContaining({ title: '儲存成功' }));
   });
 
+  it('issue-117 AC19：一般任務 AI 補了優先權時，標題的優先權用中文', async () => {
+    const ctx = useTaskForm();
+    ctx.state.title = '新任務';
+    ctx.modelValue.value = fromDate(new Date('2025-07-01T00:00:00Z'), getLocalTimeZone());
+    fetchSpy.mockResolvedValueOnce({
+      id: 't1',
+      priority: 'High',
+      duration: 60,
+      inferred_fields: ['priority'],
+      inference_reason: '期限很近',
+    });
+
+    await submitAndFlushTimers(() => ctx.onSubmit(submitEvent(ctx.state)));
+
+    expect(toastSpy.add.mock.calls[0]![0].title).toBe('已建立，AI 幫你補上 優先權：高');
+  });
+
   it('後端沒有推斷任何欄位時，維持顯示「儲存成功」', async () => {
     const ctx = useTaskForm();
     ctx.state.title = '新任務';
@@ -663,179 +680,265 @@ describe('useTaskForm', () => {
     expect(ctx.state.subtasks).toHaveLength(10);
   });
 
-  const stage = (id: string, title: string, priority: Task['priority']) => ({
+  const stage = (id: string, title: string, extra: Partial<Task> = {}): Task => ({
     ...fakeTask(id),
     title,
-    priority,
+    priority: 'Medium',
+    duration: 60,
+    inferred_fields: [],
+    ...extra,
   });
-  const ADJUSTED_HEADER = '因後面階段比前面優先序高，已自動調整優先序：';
-
-  it('issue-32 AC10：被調低、被調高的階段各寫一行，用階段標題與中文優先序，說明文字分行顯示', async () => {
-    const ctx = useTaskForm();
+  // 共用的建立階段任務回應 R1（issue-117）
+  const r1Subtasks = () => [
+    stage('s1', '蒐集資料', {
+      priority: 'High',
+      duration: 60,
+      inferred_fields: ['priority', 'duration'],
+      inference_reason: '資料量大',
+    }),
+    stage('s2', '寫初稿', { duration: 120 }),
+    stage('s3', '排版', {
+      duration: 30,
+      inferred_fields: ['duration'],
+      inference_reason: '排版通常很快',
+    }),
+  ];
+  const createStaged = async (
+    ctx: ReturnType<typeof useTaskForm>,
+    subtasks: Task[],
+    priority_adjustments: object[] = [],
+  ) => {
     fillStagedForm(ctx);
-    fetchSpy.mockResolvedValueOnce({
-      id: 'p1',
-      is_parent: true,
-      subtasks: [
-        stage('s1', '蒐集資料', 'High'),
-        stage('s2', '寫初稿', 'Medium'),
-        stage('s3', '排版', 'Medium'),
-      ],
-      priority_adjustments: [
-        {
-          subtask_id: 's1',
-          from_priority: 'Low',
-          to_priority: 'Medium',
-          compared_subtask_id: 's2',
-        },
-        {
-          subtask_id: 's3',
-          from_priority: 'High',
-          to_priority: 'Medium',
-          compared_subtask_id: 's2',
-        },
-      ],
-    });
-
+    fetchSpy.mockResolvedValueOnce({ id: 'p1', is_parent: true, subtasks, priority_adjustments });
     await submitAndFlushTimers(() => ctx.onSubmit(submitEvent(ctx.state)));
+    return toastSpy.add.mock.calls[0]![0];
+  };
+  const adj = (subtask_id: string, from: string, to: string, compared: string) => ({
+    subtask_id,
+    from_priority: from,
+    to_priority: to,
+    compared_subtask_id: compared,
+  });
+  const HEADER_OLD = '因後面階段比前面優先序高，已自動調整優先序：';
 
-    const toast = toastSpy.add.mock.calls[0]![0];
-    expect(toast.title).toBe('已建立主任務和 3 個階段');
-    // 「比較的階段的值」用清單裡調整後的值，不讀比較的階段目前的值（s2 目前是中，調整後的值也是中）
+  it('issue-117 AC1、AC2、AC5、AC4：建立階段任務時標題寫補值的階段數，說明文字依序列出有補值的階段，用 AI 樣式顯示 10 秒', async () => {
+    const toast = await createStaged(useTaskForm(), r1Subtasks());
+
+    expect(toast.title).toBe('已建立主任務和 3 個階段，AI 幫 2 個階段補上欄位');
     expect(toast.description.split('\n')).toEqual([
-      ADJUSTED_HEADER,
-      '「蒐集資料」：AI 判斷為「低」，但後面的階段「寫初稿」是「中」，已改成「中」',
-      '「排版」：AI 判斷為「高」，但前一個階段「寫初稿」是「中」，已改成「中」',
+      '「蒐集資料」：優先權：高、預估時長：60 分鐘',
+      'AI 的理由：資料量大',
+      '「排版」：預估時長：30 分鐘',
+      'AI 的理由：排版通常很快',
     ]);
+    expect(toast).toMatchObject({
+      color: 'info',
+      icon: 'i-lucide-sparkles',
+      duration: 10000,
+    });
     expect(toast.ui?.description).toContain('whitespace-pre-line');
   });
 
-  it('issue-32 AC10：比較的階段的值用清單裡調整後的值，不用它目前的值', async () => {
-    const ctx = useTaskForm();
-    fillStagedForm(ctx);
-    // 重送前在別的分頁把比較的階段改成高；提示仍說它當時是中
-    fetchSpy.mockResolvedValueOnce({
-      id: 'p1',
-      is_parent: true,
-      subtasks: [stage('s1', '蒐集資料', 'High'), stage('s2', '寫初稿', 'Medium')],
-      priority_adjustments: [
-        {
-          subtask_id: 's2',
-          from_priority: 'High',
-          to_priority: 'Medium',
-          compared_subtask_id: 's1',
-        },
-      ],
-    });
+  it('issue-117 AC3：所有階段都是使用者填齊時，標題沒有 AI 字樣、沒有說明文字，用成功樣式、不指定顯示時間', async () => {
+    const subtasks = r1Subtasks().map((s) => ({ ...s, inferred_fields: [] }));
+    const toast = await createStaged(useTaskForm(), subtasks);
 
-    await submitAndFlushTimers(() => ctx.onSubmit(submitEvent(ctx.state)));
+    expect(toast.title).toBe('已建立主任務和 3 個階段');
+    expect(toast.description).toBeUndefined();
+    expect(toast).toMatchObject({ color: 'success', icon: 'i-lucide-check' });
+    expect(toast.duration).toBeUndefined();
+  });
 
-    expect(toastSpy.add.mock.calls[0]![0].description).toContain(
-      '前一個階段「蒐集資料」是「中」，已改成「中」',
+  it('issue-117 AC6：inference_reason 是空字串或 null 時，那一段只有第一行', async () => {
+    const subtasks = r1Subtasks();
+    subtasks[0]!.inference_reason = '';
+    subtasks[2]!.inference_reason = null;
+    const toast = await createStaged(useTaskForm(), subtasks);
+
+    expect(toast.description.split('\n')).toEqual([
+      '「蒐集資料」：優先權：高、預估時長：60 分鐘',
+      '「排版」：預估時長：30 分鐘',
+    ]);
+  });
+
+  const adjustedPair = () => [
+    stage('s1', '蒐集資料'),
+    stage('s2', '寫初稿', {
+      duration: 120,
+      inferred_fields: ['priority', 'duration'],
+      inference_reason: '期限很近',
+    }),
+  ];
+
+  it('issue-117 AC7、AC9：比較的階段在前面時括號寫「前一個階段」，也不再出現舊的調整標題', async () => {
+    const toast = await createStaged(useTaskForm(), adjustedPair(), [
+      adj('s2', 'High', 'Medium', 's1'),
+    ]);
+
+    expect(toast.description.split('\n')).toEqual([
+      '「寫初稿」：優先權：中（AI 判斷為「高」，但前一個階段「蒐集資料」是「中」，已改成「中」）、預估時長：120 分鐘',
+      'AI 的理由：期限很近',
+    ]);
+    expect(toast.description).not.toContain(HEADER_OLD);
+  });
+
+  it('issue-117 AC8：比較的階段在後面時括號寫「後面的階段」', async () => {
+    const subtasks = [
+      stage('s1', '蒐集資料', {
+        inferred_fields: ['priority'],
+        inference_reason: '可以慢慢來',
+      }),
+      stage('s2', '寫初稿'),
+    ];
+    const toast = await createStaged(useTaskForm(), subtasks, [adj('s1', 'Low', 'Medium', 's2')]);
+
+    expect(toast.description.split('\n')).toEqual([
+      '「蒐集資料」：優先權：中（AI 判斷為「低」，但後面的階段「寫初稿」是「中」，已改成「中」）',
+      'AI 的理由：可以慢慢來',
+    ]);
+  });
+
+  it('issue-117 AC10：比較的階段不在回應的 subtasks 裡時，括號只寫自動調整', async () => {
+    const toast = await createStaged(useTaskForm(), adjustedPair(), [
+      adj('s2', 'High', 'Medium', 'gone'),
+    ]);
+
+    expect(toast.description.split('\n')[0]).toBe(
+      '「寫初稿」：優先權：中（AI 判斷為「高」，已自動調整為「中」）、預估時長：120 分鐘',
     );
   });
 
-  it('issue-32 AC12：沒有階段被調整時，提示不出現調整說明', async () => {
-    const ctx = useTaskForm();
-    fillStagedForm(ctx);
-    fetchSpy.mockResolvedValueOnce({
-      id: 'p1',
-      is_parent: true,
-      subtasks: [stage('s1', '蒐集資料', 'High'), stage('s2', '寫初稿', 'Low')],
-      priority_adjustments: [],
-    });
+  it('issue-117 AC11：階段目前的優先權不等於 to_priority 時，不寫括號', async () => {
+    const subtasks = adjustedPair();
+    subtasks[1]!.priority = 'High';
+    const toast = await createStaged(useTaskForm(), subtasks, [adj('s2', 'High', 'Medium', 's1')]);
 
-    await submitAndFlushTimers(() => ctx.onSubmit(submitEvent(ctx.state)));
-
-    const toast = toastSpy.add.mock.calls[0]![0];
-    expect(toast.title).toBe('已建立主任務和 2 個階段');
-    expect(toast.description).toBeUndefined();
+    expect(toast.description.split('\n')[0]).toBe('「寫初稿」：優先權：高、預估時長：120 分鐘');
   });
 
-  it('issue-32 AC15：被調整或被比較的階段不在回應的 subtasks 裡時那一行不顯示；全部不顯示時沒有調整說明', async () => {
+  // 編輯主任務 p1（已載入階段 a、b），在位置 2 新增
+  const addStageAt2 = async (response: { subtasks: Task[]; adjustments?: object[] }) => {
     const ctx = useTaskForm();
-    fillStagedForm(ctx);
-    const subtasks = [stage('s1', '蒐集資料', 'High'), stage('s2', '寫初稿', 'High')];
-    fetchSpy.mockResolvedValueOnce({
-      id: 'p1',
-      is_parent: true,
-      subtasks,
-      priority_adjustments: [
-        {
-          subtask_id: 'gone',
-          from_priority: 'High',
-          to_priority: 'Medium',
-          compared_subtask_id: 's1',
-        },
-        {
-          subtask_id: 's2',
-          from_priority: 'Low',
-          to_priority: 'High',
-          compared_subtask_id: 'gone',
-        },
-        { subtask_id: 's1', from_priority: 'Low', to_priority: 'High', compared_subtask_id: 's2' },
-      ],
-    });
-    fetchSpy.mockResolvedValueOnce([]);
-    fetchSpy.mockResolvedValueOnce({
-      id: 'p1',
-      is_parent: true,
-      subtasks,
-      priority_adjustments: [
-        {
-          subtask_id: 'gone',
-          from_priority: 'High',
-          to_priority: 'Medium',
-          compared_subtask_id: 's1',
-        },
-      ],
-    });
-
-    await submitAndFlushTimers(() => ctx.onSubmit(submitEvent(ctx.state)));
-    fillStagedForm(ctx);
-    await submitAndFlushTimers(() => ctx.onSubmit(submitEvent(ctx.state)));
-
-    expect(toastSpy.add.mock.calls[0]![0].description.split('\n')).toEqual([
-      ADJUSTED_HEADER,
-      '「蒐集資料」：AI 判斷為「低」，但後面的階段「寫初稿」是「高」，已改成「高」',
-    ]);
-    expect(toastSpy.add.mock.calls[1]![0].description).toBeUndefined();
-  });
-
-  it('issue-32 AC11：新增單一階段被調整時，提示照同樣的格式說明', async () => {
-    const ctx = useTaskForm();
-    ctx.all_tasks.value = [parentTask(), subtaskOf('p1', 1), subtaskOf('p1', 2)];
+    ctx.all_tasks.value = [
+      parentTask(),
+      { ...subtaskOf('p1', 1), id: 'a' },
+      { ...subtaskOf('p1', 2), id: 'b' },
+    ];
     ctx.startEditTask(ctx.all_tasks.value[0]!);
     ctx.startAddSubtask(2);
     ctx.subtaskDraft.title = '插入的階段';
     fetchSpy.mockResolvedValueOnce({
       id: 'p1',
       is_parent: true,
-      subtasks: [
-        stage('a', '階段一', 'Medium'),
-        stage('new', '插入的階段', 'Medium'),
-        stage('b', '階段二', 'Low'),
-      ],
-      priority_adjustments: [
-        {
-          subtask_id: 'new',
-          from_priority: 'High',
-          to_priority: 'Medium',
-          compared_subtask_id: 'a',
-        },
-      ],
+      subtasks: response.subtasks,
+      priority_adjustments: response.adjustments ?? [],
     });
     fetchSpy.mockResolvedValueOnce([parentTask(3)]);
+    await ctx.onAddSubtask();
+    return toastSpy.add.mock.calls[0]![0];
+  };
+  const addedSubtasks = (newExtra: Partial<Task> = {}, aExtra: Partial<Task> = {}) => [
+    stage('a', '階段一', {
+      inferred_fields: ['priority'],
+      inference_reason: '舊理由',
+      ...aExtra,
+    }),
+    stage('new', '插入的階段', {
+      duration: 45,
+      inferred_fields: ['duration'],
+      inference_reason: '中等份量',
+      ...newExtra,
+    }),
+    stage('b', '階段二'),
+  ];
+
+  it('issue-117 AC12、AC13：新增單一階段、新階段有補值時，只列新階段，用 AI 樣式顯示 10 秒', async () => {
+    const toast = await addStageAt2({ subtasks: addedSubtasks() });
+
+    expect(toast.title).toBe('已新增階段，AI 幫你補上欄位');
+    expect(toast.description.split('\n')).toEqual([
+      '「插入的階段」：預估時長：45 分鐘',
+      'AI 的理由：中等份量',
+    ]);
+    expect(toast).toMatchObject({ color: 'info', icon: 'i-lucide-sparkles', duration: 10000 });
+  });
+
+  it('issue-117 AC14：新增單一階段、新階段是使用者填齊時，標題是「已新增階段」，沒有說明文字，用成功樣式', async () => {
+    const toast = await addStageAt2({ subtasks: addedSubtasks({ inferred_fields: [] }) });
+
+    expect(toast.title).toBe('已新增階段');
+    expect(toast.description).toBeUndefined();
+    expect(toast).toMatchObject({ color: 'success', icon: 'i-lucide-check' });
+    expect(toast.duration).toBeUndefined();
+  });
+
+  const adjustedNew = { inferred_fields: ['priority', 'duration'] };
+
+  it('issue-117 AC15：新增單一階段、新階段的優先序被調整時，調整說明在新階段那一段', async () => {
+    const toast = await addStageAt2({
+      subtasks: addedSubtasks(adjustedNew, { priority: 'Medium' }),
+      adjustments: [adj('new', 'High', 'Medium', 'a')],
+    });
+
+    expect(toast.description.split('\n')[0]).toBe(
+      '「插入的階段」：優先權：中（AI 判斷為「高」，但前一個階段「階段一」是「中」，已改成「中」）、預估時長：45 分鐘',
+    );
+  });
+
+  it('issue-117 AC16：一般任務新增第 1 個階段時，列出新階段', async () => {
+    const ctx = useTaskForm();
+    ctx.all_tasks.value = [fakeTask('t1')];
+    ctx.startEditTask(ctx.all_tasks.value[0]!);
+    ctx.startAddSubtask();
+    ctx.subtaskDraft.title = '第一步';
+    fetchSpy.mockResolvedValueOnce({
+      id: 't1',
+      is_parent: true,
+      subtasks: [
+        stage('new', '第一步', {
+          priority: 'Low',
+          inferred_fields: ['priority'],
+          inference_reason: '不急',
+        }),
+      ],
+      priority_adjustments: [],
+    });
+    fetchSpy.mockResolvedValueOnce([parentTask(1)]);
 
     await ctx.onAddSubtask();
 
     const toast = toastSpy.add.mock.calls[0]![0];
+    expect(toast.title).toBe('已新增階段，AI 幫你補上欄位');
+    expect(toast.description.split('\n')).toEqual(['「第一步」：優先權：低', 'AI 的理由：不急']);
+  });
+
+  it('issue-117 AC17：回應裡有 2 個送出前沒有的階段、沒有調整時，找不到新階段，不說明 AI 補了什麼', async () => {
+    const toast = await addStageAt2({
+      subtasks: [
+        ...addedSubtasks(),
+        stage('other', '別的分頁新增', { inferred_fields: ['duration'] }),
+      ],
+    });
+
     expect(toast.title).toBe('已新增階段');
+    expect(toast.description).toBeUndefined();
+    expect(toast).toMatchObject({ color: 'success', icon: 'i-lucide-check' });
+    expect(toast.duration).toBeUndefined();
+  });
+
+  it('issue-117 AC18：回應裡有 2 個送出前沒有的階段、調整指向其中一個時，列出那一個', async () => {
+    const toast = await addStageAt2({
+      subtasks: [
+        ...addedSubtasks(adjustedNew, { priority: 'Medium' }),
+        stage('other', '別的分頁新增', { inferred_fields: ['duration'] }),
+      ],
+      adjustments: [adj('new', 'High', 'Medium', 'a')],
+    });
+
     expect(toast.description.split('\n')).toEqual([
-      ADJUSTED_HEADER,
-      '「插入的階段」：AI 判斷為「高」，但前一個階段「階段一」是「中」，已改成「中」',
+      '「插入的階段」：優先權：中（AI 判斷為「高」，但前一個階段「階段一」是「中」，已改成「中」）、預估時長：45 分鐘',
+      'AI 的理由：中等份量',
     ]);
-    expect(toast.ui?.description).toContain('whitespace-pre-line');
   });
 
   it('AC4：一次建立失敗時保留整份表單（含子任務），並顯示後端說明的原因', async () => {

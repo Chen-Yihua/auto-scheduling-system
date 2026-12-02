@@ -1,6 +1,6 @@
 # 重送時保留優先序自動調整的說明，並寫出調整內容
 
-- 狀態：已核准
+- 狀態：部分被 [issue-117 規格](issue-117-staged-inference-toast.md) 取代（AC10、AC11、AC15）
 - 等級：一般（改的是回應格式與提示文字，另外新增一個選填欄位；舊資料沒有這個欄位照常讀得出來，重送不改任務資料的保證不變）
 - issue：[#32](https://github.com/Chen-Yihua/auto-scheduling-system/issues/32)、[#39](https://github.com/Chen-Yihua/auto-scheduling-system/issues/39)
 - PR：#119

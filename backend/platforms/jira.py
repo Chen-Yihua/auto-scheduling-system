@@ -164,7 +164,7 @@ class JiraPlatform(PlatformAdapter):
         try:
             return [transform_jira_item(issue) for issue in raw_issues]
         except (KeyError, TypeError, AttributeError, ValueError) as e:
-            raise InvalidResponseError(f"Jira 回應缺少欄位: {e!r}") from e
+            raise InvalidResponseError(f"Jira 回應缺少欄位或格式錯誤: {e!r}") from e
 
     def is_done(self, item):
         return item.get("status_category") == "done"

@@ -223,17 +223,18 @@ ADR：`docs/decisions/0006-platform-field-prefix.md`（草稿：`.drafts/issue-5
 11. `frontend/types/github.ts`、`jira.ts`、`moodle.ts`、`schedulableTask.ts` 跟著改。
 12. 三個平台頁的元件改用新欄位名稱；GitHub、Jira 拿掉「更新於」；Moodle 顯示轉換後的截止日。
 13. `frontend/composables/useScheduleWizard.ts`：記下打開精靈時每個任務的 `due_date`，以及每次成功送出排序後每個任務的欄；「完成」只送改過的 `due_date`（假設 2）；排序只對換欄的任務送 `priority`（假設 3）。
-14. `frontend/pages/schedule.vue`：第 2 步需求 19–21 的小字，優先度用 `frontend/utils/labels.ts` 的 `priorityLabel`。
+14. `frontend/components/dashboard/TodayTasks.vue` 的外部平台項目表單：記下打開時的截止日，只送改過的 `due_date`（需求 22a）。
+15. `frontend/pages/schedule.vue`：第 2 步需求 19–21 的小字，優先度用 `frontend/utils/labels.ts` 的 `priorityLabel`。
 
 **舊規格的狀態**
 
-15. `docs/specs/issue-16-utc-datetimes-in-responses.md` 改成「部分被取代（AC1、AC2、AC8）」：AC1、AC2 的平台回應時間欄位被需求 3、5 改名或移除；AC8 的前提「精靈把回應的 `due_date` 原樣送回」被需求 22 改掉。
-16. `docs/specs/productivity-analytics.md` 改成「部分被取代（AC19）」：AC19 的時間欄位與舊字串相容被需求 3、5 與實作計畫 2 改掉。它的假設 3「平台沒給完成時間時用標記當下的時間」被這份規格的需求 29 取代：平台完成但沒給時間時，用同步第一次看到完成的時間。它的假設 14（前端遇到 `updated_at` 是 null 時不顯示「更新於」）被需求 34 取代：「更新於」整個拿掉。另外，同步時資料庫裡沒有、平台上已完成的項目不會匯入（需求 13），所以不會進入統計。
-17. `docs/specs/issue-13-scheduled-sync.md` 的 AC49、`docs/specs/staged-tasks.md` 的 AC20 仍然成立，不改。
+16. `docs/specs/issue-16-utc-datetimes-in-responses.md` 改成「部分被取代（AC1、AC2、AC8）」：AC1、AC2 的平台回應時間欄位被需求 3、5 改名或移除；AC8 的前提「精靈把回應的 `due_date` 原樣送回」被需求 22 改掉。
+17. `docs/specs/productivity-analytics.md` 改成「部分被取代（AC19）」：AC19 的時間欄位與舊字串相容被需求 3、5 與實作計畫 2 改掉。它的假設 3「平台沒給完成時間時用標記當下的時間」被這份規格的需求 29 取代：平台完成但沒給時間時，用同步第一次看到完成的時間。它的假設 14（前端遇到 `updated_at` 是 null 時不顯示「更新於」）被需求 34 取代：「更新於」整個拿掉。另外，同步時資料庫裡沒有、平台上已完成的項目不會匯入（需求 13），所以不會進入統計。
+18. `docs/specs/issue-13-scheduled-sync.md` 的 AC49、`docs/specs/staged-tasks.md` 的 AC20 仍然成立，不改。
 
 **合併前**
 
-18. 請開發者用查詢確認 `github_issues`、`jira_issues`、`moodle_assignments` 三個 collection 沒有文件（沒有舊欄位名稱的資料）。
+19. 請開發者用查詢確認 `github_issues`、`jira_issues`、`moodle_assignments` 三個 collection 沒有文件（沒有舊欄位名稱的資料）。
 
 **考慮過、沒選的做法**
 

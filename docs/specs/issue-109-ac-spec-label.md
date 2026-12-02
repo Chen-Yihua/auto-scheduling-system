@@ -23,10 +23,10 @@ issue：[#109](https://github.com/Chen-Yihua/auto-scheduling-system/issues/109)
 ## 需求
 1. 測試名稱、docstring、測試檔裡的註解寫到 AC 編號時，每個編號前面都寫所屬規格的名稱（簡稱「規格名」）。
 2. 規格名的寫法：
-   1. 由 `/issue` 開發的（完整規格或快速路徑），寫 `issue-<N>`，例如 `issue-178 AC3`。
-   2. 由 `/feature` 開發、有規格檔的，寫規格檔名去掉 `.md`，例如 `fit-viewport-layout AC2`。
-   3. 由 `/feature` 開發、走快速路徑的，寫分支名稱。
-3. 同一份規格的編號連續出現時，規格名只寫一次，例如 `issue-77 AC20、AC5`；換到另一份規格時再寫一次規格名，例如 `google-calendar-reauth AC5、issue-104 AC16`。
+   1. 有規格檔的（`/issue` 或 `/feature`）：寫規格檔名去掉 `.md`，例如 `issue-47-prettier-check AC1`、`fit-viewport-layout AC2`。同一個 issue 可能有好幾份規格（例如 issue #47 有 `issue-47-prettier-semi.md` 與 `issue-47-prettier-check.md`），所以 `/issue` 也寫完整檔名。
+   2. 沒有規格檔、由 `/issue` 走快速路徑的：寫 `issue-<N>`，例如 `issue-178 AC3`。
+   3. 沒有規格檔、由 `/feature` 走快速路徑的：寫分支名稱。
+3. 同一份規格的編號連續出現時，規格名只寫一次，例如 `issue-77-error-codes AC20、AC5`；換到另一份規格時再寫一次規格名，例如 `google-calendar-reauth AC5、issue-104-calendar-card-states AC16`。
 4. 規則只套用在之後新寫或修改的測試；既有測試的 AC 編號不追改。
 5. 文件寫出怎麼查沒寫規格名的舊編號：用 `git blame` 找到加入那一行的 commit，再找那個 commit 所屬的 PR，看 PR 的規格。
 6. 完整規則寫在 `docs/specs/README.md`。
@@ -40,13 +40,13 @@ issue：[#109](https://github.com/Chen-Yihua/auto-scheduling-system/issues/109)
 ## 假設
 1. 規則放在 `docs/specs/README.md`「測試對應」之後，新開一節，例如「測試裡的 AC 編號」，因為 AC 編號是這份文件定義的。
 2. `/feature` 快速路徑寫分支名稱，是因為短版規格只在 PR 描述裡，用 `gh pr list --head <分支> --state all --json number` 找得到 PR。
-3. 查舊編號的方法用 `git blame` 加 `gh pr list --search <commit> --state merged`；只需寫出這兩步，不寫腳本。
+3. 查舊編號的方法：用 `git blame` 加 `gh pr list --search <commit> --state merged` 找到 PR，再用 `gh pr view <號碼> --json files` 看 PR 改了哪個 `docs/specs/` 的檔案；沒有規格檔時看 PR 描述。不靠分支名稱對檔名，因為分支名稱和規格檔名常對不上（例如 PR #22 分支 `fix/google-calendar-reauth`、規格 `google-calendar-reauth.md`）。不寫腳本。
 
 ## 驗收條件
 | # | 需求 | 條件 |
 |---|---|---|
 | AC1 | 1、6 | `docs/specs/README.md` 寫明：測試名稱、docstring、測試檔註解裡的每個 AC 編號前面都寫規格名 |
-| AC2 | 2、6 | `docs/specs/README.md` 寫明 `/issue`、`/feature` 有規格檔、`/feature` 快速路徑三種情況的規格名寫法，各附一個例子 |
+| AC2 | 2、6 | `docs/specs/README.md` 寫明有規格檔、`/issue` 快速路徑、`/feature` 快速路徑三種情況的規格名寫法，各附一個例子；有規格檔的例子包含一個 `/issue` 開發的完整檔名 |
 | AC3 | 3、6 | `docs/specs/README.md` 寫明同一份規格連續出現與換規格時的寫法，附一個混用兩份規格的例子 |
 | AC4 | 4、6 | `docs/specs/README.md` 寫明規則只套用在新寫或修改的測試，既有的不追改 |
 | AC5 | 5、6 | `docs/specs/README.md` 寫出查舊編號的步驟，照著做能從 `useSchedule.test.ts` 的 `AC7`（`failed 裡有一筆 REAUTH_REQUIRED`）找到 `issue-82-status-codes-phase2.md` |
@@ -73,6 +73,7 @@ issue：[#109](https://github.com/Chen-Yihua/auto-scheduling-system/issues/109)
 ## 修改紀錄
 | 日期 | 修改 | 原因 | 確認者 |
 |---|---|---|---|
+| 2026-12-03 | AC2：有規格檔時一律寫檔名去掉 `.md`（`/issue` 也是），只有快速路徑寫 `issue-<N>` 或分支名稱 | 實作審查第 1 輪 #2：同一個 issue 有多份規格時 `issue-<N>` 分不出是哪一份，開發者選 B → 需求 2、3（例子）、AC2；檢查過 AC1、AC3～AC8 不用改，AC3 的例子跟著需求 3 換 | 開發者 |
 
 ## 請你決定
 無

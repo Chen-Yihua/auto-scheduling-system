@@ -91,7 +91,7 @@ async def test_moodle_linked_account_rejects_wrong_password_and_leaves_nothing_b
 
     # 原函式是同步的（透過 run_in_threadpool 呼叫），mock 也要是同步的
     def mock_verify_login_fails(username, password):
-        raise NonRetryableError(f"Moodle 登入失敗，使用者：{username}")
+        raise NonRetryableError("Moodle 登入失敗")
 
     monkeypatch.setattr(moodle_platform, "verify_moodle_login", mock_verify_login_fails)
 

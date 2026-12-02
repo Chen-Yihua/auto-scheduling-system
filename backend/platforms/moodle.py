@@ -94,9 +94,11 @@ def _login_to_moodle(username, password):
         current_url = driver.current_url
         if current_url != MOODLE_HOME_URL:
             if _is_sso_login_page(current_url):
-                raise NonRetryableError(f"Moodle 登入失敗，使用者：{username}", error_code="REAUTH_REQUIRED")
+                raise NonRetryableError("Moodle 登入失敗", error_code="REAUTH_REQUIRED")
+            parsed = urlparse(current_url)
+            location = f"{parsed.hostname or ''}{parsed.path}"
             raise NonRetryableError(
-                f"Moodle 登入後導向非預期的頁面，使用者：{username}，網址：{current_url}", error_code="UPSTREAM_ERROR",
+                f"Moodle 登入後導向非預期的頁面：{location}", error_code="UPSTREAM_ERROR",
             )
 
         return driver

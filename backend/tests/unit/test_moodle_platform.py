@@ -402,6 +402,27 @@ def test_login_to_moodle_only_login_page_counts_as_wrong_credentials(monkeypatch
     driver.quit.assert_called_once()
 
 
+def test_login_to_moodle_redirect_message_keeps_only_host_and_path(monkeypatch):
+    """AC8：導向其他頁面的例外訊息只帶網址的 host 與 path，不帶 query 與 fragment。"""
+    _mock_chrome(monkeypatch, "https://i.nccu.edu.tw/sso_app/Error.aspx?id=stu-secret-name#frag")
+
+    with pytest.raises(NonRetryableError) as exc_info:
+        moodle_crud._login_to_moodle("stu-secret-name", "pw")
+
+    assert str(exc_info.value) == "Moodle 登入後導向非預期的頁面：i.nccu.edu.tw/sso_app/Error.aspx"
+    assert exc_info.value.error_code == "UPSTREAM_ERROR"
+
+
+def test_login_to_moodle_redirect_message_without_host_uses_path_only(monkeypatch):
+    """AC9：網址沒有 host（about:blank）時只記 path。"""
+    _mock_chrome(monkeypatch, "about:blank")
+
+    with pytest.raises(NonRetryableError) as exc_info:
+        moodle_crud._login_to_moodle("stu-secret-name", "pw")
+
+    assert str(exc_info.value) == "Moodle 登入後導向非預期的頁面：blank"
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("error, error_code", [
     ("timeout", "UPSTREAM_TIMEOUT"),

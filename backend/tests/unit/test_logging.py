@@ -106,6 +106,24 @@ def test_setup_logging_respects_log_level_env_var(monkeypatch):
     logging_config.setup_logging()
 
 
+def test_setup_logging_keeps_selenium_loggers_at_info_but_not_others(monkeypatch, capsys):
+    """AC10、AC11：LOG_LEVEL=DEBUG 時 selenium 底下的 logger 不輸出 DEBUG（會帶帳密），其他 logger 照常輸出。"""
+    monkeypatch.setenv("LOG_LEVEL", "DEBUG")
+    logging_config.setup_logging()
+    try:
+        logging.getLogger("selenium.webdriver.remote.remote_connection").debug("remote-debug-marker")
+        logging.getLogger("selenium.webdriver.common.service").debug("service-debug-marker")
+        logging.getLogger("platforms.sync").debug("other-debug-marker")
+        stderr = capsys.readouterr().err
+    finally:
+        monkeypatch.setenv("LOG_LEVEL", "INFO")
+        logging_config.setup_logging()
+
+    assert "remote-debug-marker" not in stderr
+    assert "service-debug-marker" not in stderr
+    assert "other-debug-marker" in stderr
+
+
 # ========== 沒有殘留 print() ==========
 
 def test_no_print_left_in_converted_modules():

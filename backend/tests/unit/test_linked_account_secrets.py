@@ -20,7 +20,7 @@ pytestmark = pytest.mark.usefixtures("no_sync_after_link")
 async def test_create_moodle_account_rejects_wrong_credentials(monkeypatch):
     """Moodle 帳密驗證失敗 → INVALID_CREDENTIALS，而且完全不能寫進資料庫。"""
     def fake_verify(username, password):
-        raise NonRetryableError("Moodle 登入失敗，使用者：stu123")
+        raise NonRetryableError("Moodle 登入失敗")
 
     monkeypatch.setattr(moodle_platform, "verify_moodle_login", fake_verify)
 

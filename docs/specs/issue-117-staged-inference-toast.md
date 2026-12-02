@@ -4,7 +4,7 @@
 - 等級：一般（只改前端成功提示的文字、樣式與顯示時間；後端、API、資料都不動）
 - 規格審查：有
 - issue：[#117](https://github.com/Chen-Yihua/auto-scheduling-system/issues/117)
-- PR：
+- PR：#205
 
 ## 簡短說明
 

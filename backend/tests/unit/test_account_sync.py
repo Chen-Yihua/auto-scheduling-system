@@ -55,12 +55,12 @@ async def _run_alone(fetch: ControlledFetch, result):
 async def test_success_writes_items_and_sync_result(fetch):
     """抓取成功 → 寫入項目、記下成功時間、清掉之前的錯誤，並釋放鎖。"""
     await link_github(last_sync_error_code="REAUTH_REQUIRED")
-    await db.github_issues.insert_one({"id": 9, "title": "平台上已刪除", "user_id": USER})
+    await db.github_issues.insert_one({"id": 9, "platform_title": "平台上已刪除", "user_id": USER})
 
     result = await _run_alone(fetch, [item(1, "a")])
 
     assert result.outcome is SyncOutcome.SUCCEEDED
-    assert [i["title"] for i in result.items] == ["a"]
+    assert [i["platform_title"] for i in result.items] == ["a"]
     assert await items_by_id() == {1: "a"}
     doc = await account()
     assert doc is not None
@@ -73,7 +73,7 @@ async def test_success_writes_items_and_sync_result(fetch):
 async def test_fetch_failure_records_error_code_and_keeps_items(fetch):
     """AC9：重試後仍失敗 → 項目維持原樣，只記下 error_code，last_synced_at 不變。"""
     await link_github(last_synced_at=PAST)
-    await db.github_issues.insert_one({"id": 9, "title": "舊資料", "user_id": USER})
+    await db.github_issues.insert_one({"id": 9, "platform_title": "舊資料", "user_id": USER})
 
     result = await _run_alone(fetch, NonRetryableError("401", error_code="REAUTH_REQUIRED"))
 
@@ -248,7 +248,7 @@ async def test_sync_releases_only_its_own_lock(fetch, pausing_items):
 async def test_earlier_sync_taking_expired_lock_of_later_sync_is_superseded(fetch, pausing_items):
     """AC68：後開始的同步拿著鎖寫入、鎖過期後被先開始的同步拿到 → 先開始的同步回傳被取代，不寫項目也不寫同步結果。"""
     await link_github(last_synced_at=PAST)
-    await db.github_issues.insert_one({"id": 9, "title": "既有", "user_id": USER})
+    await db.github_issues.insert_one({"id": 9, "platform_title": "既有", "user_id": USER})
     b_reached, b_release = pausing_items.pause_on("B1")
     a_entered, a_gate = fetch.plan([item(1, "A1")])
     a = asyncio.create_task(sync_account(GITHUB, USER))
@@ -296,7 +296,7 @@ async def test_account_deleted_during_fetch_writes_nothing(fetch):
 async def test_relinked_during_fetch_writes_nothing(fetch, original_link_id):
     """AC55：抓資料期間重新連結或更新憑證（link_id 換掉）→ 項目與同步結果都不變；上線前建立、沒有 link_id 的帳號也一樣。"""
     await link_github(link_id=original_link_id, last_synced_at=PAST)
-    await db.github_issues.insert_one({"id": 9, "title": "舊", "user_id": USER})
+    await db.github_issues.insert_one({"id": 9, "platform_title": "舊", "user_id": USER})
     entered, gate = fetch.plan([item(1, "新")])
     task = asyncio.create_task(sync_account(GITHUB, USER))
     await entered.wait()
@@ -316,7 +316,7 @@ async def test_relinked_during_fetch_writes_nothing(fetch, original_link_id):
 async def test_relinked_while_writing_items_cannot_delete_or_record(fetch, pausing_items):
     """AC69：寫入項目期間更新憑證 → 這次同步不刪項目，也不寫同步結果。"""
     await link_github(last_synced_at=PAST)
-    await db.github_issues.insert_one({"id": 9, "title": "這次抓不到", "user_id": USER})
+    await db.github_issues.insert_one({"id": 9, "platform_title": "這次抓不到", "user_id": USER})
     reached, release = pausing_items.pause_on("A1")
     entered, gate = fetch.plan([item(1, "A1")])
     gate.set()
@@ -338,7 +338,7 @@ async def test_relinked_while_writing_items_cannot_delete_or_record(fetch, pausi
 async def test_account_deleted_while_writing_items_is_account_changed(fetch, pausing_items):
     """AC66：寫入項目期間帳號被刪除 → 回傳帳號已變更（不是鎖被拿走），不刪項目，也不會重新建出帳號文件。"""
     await link_github(last_synced_at=PAST)
-    await db.github_issues.insert_one({"id": 9, "title": "這次抓不到", "user_id": USER})
+    await db.github_issues.insert_one({"id": 9, "platform_title": "這次抓不到", "user_id": USER})
     reached, release = pausing_items.pause_on("A1")
     _, gate = fetch.plan([item(1, "A1")])
     gate.set()
@@ -357,7 +357,7 @@ async def test_account_deleted_while_writing_items_is_account_changed(fetch, pau
 async def test_lock_taken_while_writing_items_is_lock_lost(fetch, pausing_items):
     """寫入項目期間鎖被換成別人的 → 回傳鎖被拿走，不刪項目、不寫同步結果。"""
     await link_github(last_synced_at=PAST)
-    await db.github_issues.insert_one({"id": 9, "title": "這次抓不到", "user_id": USER})
+    await db.github_issues.insert_one({"id": 9, "platform_title": "這次抓不到", "user_id": USER})
     reached, release = pausing_items.pause_on("A1")
     _, gate = fetch.plan([item(1, "A1")])
     gate.set()

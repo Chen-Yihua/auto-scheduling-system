@@ -2,6 +2,8 @@
 情境測試：透過 HTTP 標記任務完成後查詢工作效率統計，確認完成時間真的寫入、統計讀得到。
 clerk_id 用這個檔案獨有的值，避免和其他測試共用的資料庫互相影響。
 """
+from datetime import datetime, timezone
+
 import pytest
 from fastapi import status
 from httpx import AsyncClient
@@ -39,3 +41,20 @@ async def test_marking_task_done_shows_up_in_this_weeks_completions():
         summary = (await ac.get("/analytics/productivity", params={"timezone": "Asia/Taipei"})).json()
         assert summary["done"] == 0
         assert summary["weekly"][-1]["completed"] == 0
+
+
+@pytest.mark.asyncio
+async def test_issue53_ac25_overdue_includes_jira_item_with_only_platform_due_date():
+    """AC25：使用者沒設截止日、平台截止日已過的未完成 Jira 項目，overdue 包含它。"""
+    await db.jira_issues.insert_one({
+        "id": "100", "user_id": USER_ID, "platform_title": "平台期限已過", "platform_status": "待辦",
+        "status_category": "new", "platform_due_date": datetime(2020, 1, 1, tzinfo=timezone.utc),
+    })
+    await db.jira_issues.insert_one({
+        "id": "101", "user_id": USER_ID, "platform_title": "沒有期限", "platform_status": "待辦", "status_category": "new",
+    })
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        summary = (await ac.get("/analytics/productivity", params={"timezone": "Asia/Taipei"})).json()
+
+    assert summary["overdue"] == 1

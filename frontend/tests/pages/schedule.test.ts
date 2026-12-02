@@ -9,6 +9,7 @@ import {
 } from 'vue';
 
 import SchedulePage from '~/pages/schedule.vue';
+import { formatDateTime } from '~/utils/format';
 import type { SchedulableTask } from '~/types/schedulableTask';
 import type { RemovedCalendarEvent } from '~/types/schedule';
 
@@ -399,6 +400,63 @@ describe('pages/schedule.vue', () => {
     const dateInput = wrapper.find('input[type="datetime-local"]');
     await dateInput.setValue('2026-10-05T10:00');
     expect(updateDueDateSpy).toHaveBeenCalledWith('a', new Date('2026-10-05T10:00').toISOString());
+  });
+
+  describe('issue-53：第 2 步提示平台上的值', () => {
+    const PLATFORM_DUE = '2026-10-20T15:59:00Z';
+
+    async function renderStep2(task: Partial<SchedulableTask>) {
+      stepRef.value = 2;
+      columnsRef.Medium = [fakeTask({ id: 'jira:1', source: 'jira', ...task })];
+      return render();
+    }
+
+    it('AC27：平台截止日和目前顯示的截止日不同時，在截止日輸入框下方顯示「<平台名稱>：<平台的截止日>」', async () => {
+      const wrapper = await renderStep2({
+        due_date: '2026-10-01T09:00:00Z',
+        platform_due_date: PLATFORM_DUE,
+      });
+
+      expect(wrapper.text()).toContain(`Jira：${formatDateTime(PLATFORM_DUE)}`);
+    });
+
+    it('AC27：截止日和平台相同（同一個時間點，字串寫法不同也算）、或平台沒有截止日時，不顯示', async () => {
+      const same = await renderStep2({
+        due_date: '2026-10-20T15:59:00.000Z',
+        platform_due_date: PLATFORM_DUE,
+      });
+      expect(same.text()).not.toContain('Jira：');
+
+      const noPlatform = await renderStep2({
+        due_date: '2026-10-01T09:00:00Z',
+        platform_due_date: null,
+      });
+      expect(noPlatform.text()).not.toContain('Jira：');
+    });
+
+    it('AC27：使用者在輸入框改了截止日後，和平台不同就顯示平台的截止日', async () => {
+      const wrapper = await renderStep2({
+        due_date: PLATFORM_DUE,
+        platform_due_date: PLATFORM_DUE,
+      });
+      expect(wrapper.text()).not.toContain('Jira：');
+
+      columnsRef.Medium[0]!.due_date = '2026-10-25T00:00:00Z';
+      await flushMicrotasks();
+
+      expect(wrapper.text()).toContain(`Jira：${formatDateTime(PLATFORM_DUE)}`);
+    });
+
+    it('AC28：優先度和平台優先度不同時，顯示「Jira：高／中／低」；相同或平台沒有優先度時不顯示', async () => {
+      const different = await renderStep2({ priority: 'Low', platform_priority: 'High' });
+      expect(different.text()).toContain('Jira：高');
+
+      const same = await renderStep2({ priority: 'High', platform_priority: 'High' });
+      expect(same.text()).not.toContain('Jira：');
+
+      const noPlatform = await renderStep2({ priority: 'High', platform_priority: null });
+      expect(noPlatform.text()).not.toContain('Jira：');
+    });
   });
 
   it('step 2、issue-178 AC33：按「上一步」呼叫 backToStep1；按「確認並產生排程建議」完成後抓排程建議，同一頁進到第 3 步', async () => {

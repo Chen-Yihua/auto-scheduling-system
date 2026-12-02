@@ -22,40 +22,40 @@ USER_ID = "test_user_123"  # conftest 的 logged_in_user
 pytestmark = pytest.mark.usefixtures("logged_in_user")
 
 # UTC 20:00 在 +8 時區已經是隔天，前端把它當成當地時間時日期會錯
-CREATED_AT = datetime(2024, 1, 1, 20, 0, tzinfo=timezone.utc)
-UPDATED_AT = datetime(2024, 1, 2, 18, 30, tzinfo=timezone.utc)
 CLOSED_AT = datetime(2024, 1, 3, 23, 15, tzinfo=timezone.utc)
+DUE_AT = datetime(2030, 1, 10, 15, 59, tzinfo=timezone.utc)
 
 PLATFORM_CASES = {
     "github": {
         "platform": GITHUB,
         "account": {"apiKey": encrypt_secret("token")},
         "item": {
-            "id": 1, "number": 1, "title": "Fix bug", "status": "closed",
-            "created_at": CREATED_AT, "updated_at": UPDATED_AT, "closed_at": CLOSED_AT,
-            "url": "https://github.com/u/r/issues/1", "isPR": False,
+            "id": 1, "number": 1, "platform_title": "Fix bug", "platform_status": "closed",
+            "platform_completed_at": CLOSED_AT,
+            "platform_url": "https://github.com/u/r/issues/1", "isPR": False,
             "author": {"username": "u", "avatar": ""}, "labels": [], "comments": 0,
         },
-        "times": {"created_at": CREATED_AT, "updated_at": UPDATED_AT, "closed_at": CLOSED_AT},
+        "times": {"platform_completed_at": CLOSED_AT},
     },
     "jira": {
         "platform": JIRA,
         "account": {"apiKey": encrypt_secret("key"), "domain": "example.atlassian.net"},
         "item": {
-            "id": "10001", "key": "J-1", "title": "Jira issue", "status": "完成", "status_category": "done",
-            "updated_at": UPDATED_AT, "resolved_at": CLOSED_AT,
+            "id": "10001", "key": "J-1", "platform_title": "Jira issue", "platform_status": "完成",
+            "status_category": "done", "platform_completed_at": CLOSED_AT, "platform_priority": "High",
+            "platform_due_date": DUE_AT,
             "assignee": "u", "avatar": "", "type": "Task", "iconUrl": "",
         },
-        "times": {"updated_at": UPDATED_AT, "resolved_at": CLOSED_AT},
+        "times": {"platform_completed_at": CLOSED_AT, "platform_due_date": DUE_AT},
     },
     "moodle": {
         "platform": MOODLE,
         "account": {"username": "student", "password": encrypt_secret("pw")},
         "item": {
-            "id": "https://moodle.example/assign?id=1", "course_name": "課程", "title": "作業",
-            "url": "https://moodle.example/assign?id=1", "due_date": "2030年1月10日",
+            "id": "https://moodle.example/assign?id=1", "course_name": "課程", "platform_title": "作業",
+            "platform_url": "https://moodle.example/assign?id=1", "platform_due_date": DUE_AT,
         },
-        "times": {},
+        "times": {"platform_due_date": DUE_AT},
     },
 }
 
@@ -82,6 +82,10 @@ async def _sync_then_fail(ac: AsyncClient, case: dict, monkeypatch):
         "_id": f"{user_id}_{platform.name}", "clerk_id": user_id, "platform": platform.name, **case["account"],
     })
 
+    # 已完成的項目只有資料庫裡原本就有才會寫入，先放一筆還沒完成的
+    await platform.collection.insert_one({**case["item"], "user_id": user_id, "platform_status": "open",
+                                          "status_category": "new", "platform_completed_at": None})
+
     async def fetch_ok(credentials):
         return [dict(case["item"])]
 
@@ -101,15 +105,13 @@ async def _sync_then_fail(ac: AsyncClient, case: dict, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_github_stale_fallback_returns_issue_times_in_utc(monkeypatch):
-    """AC1：GitHub 連不上、退回資料庫的舊資料 → created_at、updated_at、closed_at 帶 UTC 時區，時間值和存的相同。"""
+    """AC1：GitHub 連不上、退回資料庫的舊資料 → platform_completed_at 帶 UTC 時區，時間值和存的相同。"""
     case = PLATFORM_CASES["github"]
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
         _, stale = await _sync_then_fail(ac, case, monkeypatch)
 
     [issue] = stale.json()
-    assert_utc_string(issue["created_at"], CREATED_AT)
-    assert_utc_string(issue["updated_at"], UPDATED_AT)
-    assert_utc_string(issue["closed_at"], CLOSED_AT)
+    assert_utc_string(issue["platform_completed_at"], CLOSED_AT)
 
 
 @pytest.mark.asyncio

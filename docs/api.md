@@ -47,6 +47,7 @@
   - 等不到寫入鎖（同一個帳號的另一次同步正在寫入）時同樣退回舊資料；沒有舊資料回 503 `SERVICE_UNAVAILABLE`。
   - 被比較晚開始的同步取代時，回資料庫目前的項目。
 - 這三個 header 跨來源也讀得到。
+- 回應的每筆項目只含平台來的欄位（`platform_` 開頭，或沒有對應系統欄位的平台原名），不含使用者設定的 `priority`、`duration`、`due_date`、`sort_order`、`calendar_event_id`、`done`、`completed_at`、`scheduled_start`、`scheduled_end`；使用者設定的值由 `/schedule/tasks` 提供（[ADR 0006](decisions/0006-platform-field-prefix.md)）。立即同步成功時，回應的值和這次寫進資料庫的相同。
 
 | 方法 | 路徑 | 登入 | Response | 限流 |
 |---|---|---|---|---|
@@ -74,8 +75,8 @@
 
 | 方法 | 路徑 | 登入 | Request | Response | 說明 |
 |---|---|---|---|---|---|
-| GET | `/schedule/tasks` | ✅ | — | `list[SchedulableTaskOut]` | 手動任務和外部平台項目的統一清單；每筆帶 `scheduled_start`、`scheduled_end`（確認排程時存下的事件時段，使用者在 Google 上拖動事件不會更新；沒存過是 `null`） |
-| PUT | `/schedule/reorder` | ✅ | `ScheduleReorderInput` | `list[SchedulableTaskOut]` | 拖拉排序的結果；任何一項不合法時整批回 400、什麼都不寫入：id 不存在或不屬於自己、組合 id 格式錯誤或來源前綴不認得、主任務、讓後面階段的優先序高於前面階段 |
+| GET | `/schedule/tasks` | ✅ | — | `list[SchedulableTaskOut]` | 手動任務和外部平台項目的統一清單；外部平台項目的 `priority`、`due_date` 是使用者設定的值，沒設時用平台的值，平台的值另外放在 `platform_priority`、`platform_due_date`（手動任務是 `null`）；每筆帶 `scheduled_start`、`scheduled_end`（確認排程時存下的事件時段，使用者在 Google 上拖動事件不會更新；沒存過是 `null`） |
+| PUT | `/schedule/reorder` | ✅ | `ScheduleReorderInput` | `list[SchedulableTaskOut]` | 拖拉排序的結果；`priority` 選填，沒送的項目只寫 `sort_order`、不動優先度，檢查階段優先序時用資料庫裡的值；任何一項不合法時整批回 400、什麼都不寫入：id 不存在或不屬於自己、組合 id 格式錯誤或來源前綴不認得、主任務、讓後面階段的優先序高於前面階段 |
 | PATCH | `/schedule/tasks/fields` | ✅ | `ScheduleTaskFieldsUpdate` | — | 截止日期、所需時長；子任務違反階段之間的截止日限制回 400；任務不存在或不屬於自己（包括外部來源）回 404；組合 id 格式錯誤或來源前綴不認得回 400；沒帶任何欄位時同樣檢查 id，合法才回 200、不寫入 |
 | PATCH | `/schedule/tasks/done` | ✅ | `ScheduleTaskDoneUpdate` | — | 標記完成或取消完成；主任務回 400；任務不存在或不屬於自己（包括外部來源）回 404；組合 id 格式錯誤或來源前綴不認得回 400 |
 | POST | `/schedule/suggest` | ✅ | `SchedulePreferences` | `ScheduleSuggestion` | 產生建議並存成快照，不寫入行事曆；限流 10/分 |

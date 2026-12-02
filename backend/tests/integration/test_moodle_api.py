@@ -1,4 +1,6 @@
 # 透過 HTTP 確認路由、登入驗證、回應格式和錯誤狀態碼；細部邏輯由 unit 測試負責
+from datetime import datetime, timezone
+
 import pytest
 from fastapi import status
 from httpx import AsyncClient
@@ -19,9 +21,9 @@ class EmptyLinkedAccounts:
 ASSIGNMENT = {
     "id": "https://moodle.nccu.edu.tw/mod/assign/view.php?id=1",
     "course_name": "資料結構",
-    "title": "HW1",
-    "url": "https://moodle.nccu.edu.tw/mod/assign/view.php?id=1",
-    "due_date": "2026-09-10",
+    "platform_title": "HW1",
+    "platform_url": "https://moodle.nccu.edu.tw/mod/assign/view.php?id=1",
+    "platform_due_date": datetime(2026, 9, 10, 15, 59, tzinfo=timezone.utc),
 }
 
 
@@ -42,8 +44,10 @@ async def test_sync_moodle_assignments(monkeypatch, logged_in_user):
     assert res.status_code == status.HTTP_200_OK
     body = res.json()
     assert len(body) == 1
-    for key, value in ASSIGNMENT.items():
-        assert body[0][key] == value
+    assert {k: v for k, v in body[0].items() if k != "platform_due_date"} == {
+        k: v for k, v in ASSIGNMENT.items() if k != "platform_due_date"
+    }
+    assert body[0]["platform_due_date"] == "2026-09-10T15:59:00Z"
     assert res.headers["X-Data-Stale"] == "false"
     assert "X-Synced-At" in res.headers
 
@@ -102,7 +106,8 @@ import platforms.moodle as moodle_platform
 from tests.integration.platform_http_fakes import link_account, reset_items, skip_retry_delay
 
 OLD_MOODLE_ITEM = {"id": "https://moodle.nccu.edu.tw/mod/assign/view.php?id=9", "course_name": "課",
-                   "title": "舊作業", "url": "https://moodle.nccu.edu.tw/mod/assign/view.php?id=9", "due_date": "無截止日期"}
+                   "platform_title": "舊作業", "platform_url": "https://moodle.nccu.edu.tw/mod/assign/view.php?id=9",
+                   "platform_due_date": None}
 
 
 def _fake_browser(monkeypatch, final_url=None, error=None):

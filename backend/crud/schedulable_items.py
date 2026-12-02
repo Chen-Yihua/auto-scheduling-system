@@ -83,16 +83,19 @@ def _normalize_external(source: str, doc: dict) -> dict:
     return {
         "id": make_composite_id(source, doc["id"]),
         "source": source,
-        "title": doc.get("title") or "",
+        "title": doc.get("platform_title") or "",
         "status": "Done" if done else "To Do",
-        "priority": doc.get("priority"),
+        # 使用者設定的值優先，沒設才用平台的值（ADR 0006）
+        "priority": doc.get("priority") or doc.get("platform_priority"),
+        "platform_priority": doc.get("platform_priority"),
         "duration": doc.get("duration"),
-        "due_date": doc.get("scheduling_due_date"),
+        "due_date": doc.get("due_date") or doc.get("platform_due_date"),
+        "platform_due_date": doc.get("platform_due_date"),
         "sort_order": doc.get("sort_order"),
         "calendar_event_id": doc.get("calendar_event_id"),
         "scheduled_start": doc.get("scheduled_start"),
         "scheduled_end": doc.get("scheduled_end"),
-        "url": doc.get("url"),
+        "url": doc.get("platform_url"),
         "completed_at": completed_at,
     }
 
@@ -104,7 +107,10 @@ async def get_all_schedulable_items(user_id: str) -> list[dict]:
     stage_counts = Counter(t["parent_id"] for t in manual_tasks if t.get("parent_id"))
     items = []
     for t in manual_tasks:
-        item = {**t, "source": SOURCE_MANUAL, "id": make_composite_id(SOURCE_MANUAL, t["id"]), "url": None}
+        item = {
+            **t, "source": SOURCE_MANUAL, "id": make_composite_id(SOURCE_MANUAL, t["id"]), "url": None,
+            "platform_priority": None, "platform_due_date": None,
+        }
         if t.get("parent_id"):
             item["parent_id"] = make_composite_id(SOURCE_MANUAL, t["parent_id"])
             item["parent_title"] = titles.get(t["parent_id"])
@@ -121,7 +127,7 @@ async def get_all_schedulable_items(user_id: str) -> list[dict]:
 async def reorder_schedulable_items(user_id: str, items: list[dict]):
     """
     處理使用者拖拉任務後的排序結果，將排序資訊寫入對應的項目。
-    items 是拖拉排序後的完整順序，可混合不同來源。
+    items 是拖拉排序後的完整順序，可混合不同來源；priority 沒送的項目只寫順序，不動優先度。
     sort_order 用整份清單的索引，不分來源各自編號，否則同一欄內交錯的順序會被打散。
 
     所有會回 400 的檢查都在寫入任何項目之前完成，任何一項不合法時整批都不寫。
@@ -131,11 +137,11 @@ async def reorder_schedulable_items(user_id: str, items: list[dict]):
     for index, item in enumerate(items):
         source, raw_id = parse_composite_id(item["task_id"])
         if source == SOURCE_MANUAL:
-            manual_items.append({"task_id": raw_id, "priority": item["priority"], "sort_order": index, "composite_id": item["task_id"]})
+            manual_items.append({"task_id": raw_id, "priority": item.get("priority"), "sort_order": index, "composite_id": item["task_id"]})
         else:
             platform = _external_platform(source)
             external_items.append({
-                "platform": platform, "id": _external_id(platform, raw_id), "priority": item["priority"],
+                "platform": platform, "id": _external_id(platform, raw_id), "priority": item.get("priority"),
                 "sort_order": index, "composite_id": item["task_id"],
             })
 
@@ -152,10 +158,11 @@ async def reorder_schedulable_items(user_id: str, items: list[dict]):
     validate_reordered_stages(own_manual_tasks, manual_items)
 
     for item in external_items:
-        await item["platform"].collection.update_one(
-            {"id": item["id"], "user_id": user_id},
-            {"$set": {"sort_order": item["sort_order"], "priority": item["priority"]}},
-        )
+        # 沒送 priority 的只寫順序：寫入 None 會把使用者沒設的優先度變成「使用者設了空值」，之後不再跟著平台
+        fields = {"sort_order": item["sort_order"]}
+        if item["priority"] is not None:
+            fields["priority"] = item["priority"]
+        await item["platform"].collection.update_one({"id": item["id"], "user_id": user_id}, {"$set": fields})
     await write_manual_task_order(user_id, manual_items)
 
 

@@ -30,7 +30,7 @@ from tests.unit.sync_fakes import (
 )
 
 SYNCED_AT = datetime(2026, 9, 1, tzinfo=timezone.utc)
-ITEM = {"id": "item-1", "title": "項目"}
+ITEM = {"id": "item-1", "platform_title": "項目"}
 
 
 def _sync_returning(result: SyncResult, calls: list | None = None):
@@ -133,13 +133,13 @@ async def test_temporary_failure_without_old_data(monkeypatch, error, error_code
 async def test_failure_with_old_data_returns_stale_items(monkeypatch, error_code, auth_error):
     """AC27：抓取失敗但有舊資料 → 回舊資料，帶 X-Data-Stale: true；只有憑證失效另外帶 X-Auth-Error。"""
     await link_github(last_synced_at=SYNCED_AT)
-    await db.github_issues.insert_one({"id": 1, "title": "舊資料", "user_id": USER})
+    await db.github_issues.insert_one({"id": 1, "platform_title": "舊資料", "user_id": USER})
     monkeypatch.setattr(platform_router, "sync_account", _sync_returning(_failed(NonRetryableError("x", error_code=error_code), error_code)))
 
     response = Response()
     result = await platform_router.sync_platform_items_now(GITHUB, USER, response)
 
-    assert [i["title"] for i in result] == ["舊資料"]
+    assert [i["platform_title"] for i in result] == ["舊資料"]
     assert response.headers["X-Data-Stale"] == "true"
     assert response.headers["X-Synced-At"] == SYNCED_AT.isoformat()
     assert ("X-Auth-Error" in response.headers) is auth_error
@@ -203,13 +203,13 @@ async def test_database_error_during_sync(monkeypatch, error, error_code):
 async def test_results_replaced_by_another_sync_return_db_items(monkeypatch, outcome):
     """AC57、AC63、AC65：被取代、鎖被拿走、換成另一次連結 → 回資料庫目前的項目與資料庫裡的同步時間、授權狀態。"""
     await link_github(last_synced_at=SYNCED_AT, last_sync_error_code="REAUTH_REQUIRED")
-    await db.github_issues.insert_one({"id": 1, "title": "資料庫", "user_id": USER})
+    await db.github_issues.insert_one({"id": 1, "platform_title": "資料庫", "user_id": USER})
     monkeypatch.setattr(platform_router, "sync_account", _sync_returning(SyncResult(outcome)))
 
     response = Response()
     result = await platform_router.sync_platform_items_now(GITHUB, USER, response)
 
-    assert [i["title"] for i in result] == ["資料庫"]
+    assert [i["platform_title"] for i in result] == ["資料庫"]
     assert response.headers["X-Synced-At"] == SYNCED_AT.isoformat()
     assert response.headers["X-Auth-Error"] == "true"
 
@@ -231,7 +231,7 @@ async def test_lock_timeout(monkeypatch, has_old_data):
     """AC58、AC59：等不到鎖 → 有舊資料回舊資料與 X-Data-Stale；沒有就 SERVICE_UNAVAILABLE。"""
     await link_github()
     if has_old_data:
-        await db.github_issues.insert_one({"id": 1, "title": "舊資料", "user_id": USER})
+        await db.github_issues.insert_one({"id": 1, "platform_title": "舊資料", "user_id": USER})
     monkeypatch.setattr(platform_router, "sync_account", _sync_returning(
         SyncResult(SyncOutcome.LOCK_TIMEOUT, error_code="SERVICE_UNAVAILABLE"),
     ))
@@ -239,7 +239,7 @@ async def test_lock_timeout(monkeypatch, has_old_data):
     response = Response()
     if has_old_data:
         result = await platform_router.sync_platform_items_now(GITHUB, USER, response)
-        assert [i["title"] for i in result] == ["舊資料"]
+        assert [i["platform_title"] for i in result] == ["舊資料"]
         assert response.headers["X-Data-Stale"] == "true"
     else:
         with pytest.raises(AppError) as exc_info:
@@ -267,7 +267,7 @@ async def test_lock_taken_while_writing_returns_db_items(paused_write):
     """AC63：寫入途中發現鎖已經不是自己的 → 回資料庫目前的項目（含這次抓不到的那筆）與資料庫的 X-Synced-At，同步結果不變。"""
     reached, release = paused_write
     await link_github(last_synced_at=PAST)
-    await db.github_issues.insert_one({"id": 9, "title": "這次抓不到", "user_id": USER})
+    await db.github_issues.insert_one({"id": 9, "platform_title": "這次抓不到", "user_id": USER})
 
     response = Response()
     task = asyncio.create_task(platform_router.sync_platform_items_now(GITHUB, USER, response))
@@ -276,7 +276,7 @@ async def test_lock_taken_while_writing_returns_db_items(paused_write):
     release.set()
     result = await task
 
-    assert "這次抓不到" in [i["title"] for i in result]
+    assert "這次抓不到" in [i["platform_title"] for i in result]
     assert response.headers["X-Synced-At"] == PAST.isoformat()
     doc = await account()
     assert doc is not None
@@ -306,7 +306,7 @@ async def test_account_deleted_while_writing_is_not_linked(paused_write):
 async def test_get_does_not_decrypt_or_fetch(monkeypatch):
     """AC16：GET 只讀資料庫：憑證壞掉也照樣回項目，不抓資料。"""
     await link_github(apiKey="not-actually-encrypted")
-    await db.github_issues.insert_one({"id": 1, "title": "資料庫", "user_id": USER})
+    await db.github_issues.insert_one({"id": 1, "platform_title": "資料庫", "user_id": USER})
 
     async def fail(*args, **kwargs):
         raise AssertionError("GET 不能同步")
@@ -316,7 +316,7 @@ async def test_get_does_not_decrypt_or_fetch(monkeypatch):
     response = Response()
     result = await platform_router.get_platform_items(GITHUB, USER, response)
 
-    assert [i["title"] for i in result] == ["資料庫"]
+    assert [i["platform_title"] for i in result] == ["資料庫"]
 
 
 @pytest.mark.asyncio

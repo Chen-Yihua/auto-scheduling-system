@@ -1,6 +1,6 @@
 # API 回應的時間沒有時區，前端顯示的時間會差 8 小時
 
-- 狀態：已核准
+- 狀態：部分被 [issue-53-platform-response-fields](issue-53-platform-response-fields.md) 取代（AC1、AC2、AC8）
 - issue：[#16](https://github.com/Chen-Yihua/auto-scheduling-system/issues/16)
 - PR：[#54](https://github.com/Chen-Yihua/auto-scheduling-system/pull/54)
 

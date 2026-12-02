@@ -41,6 +41,10 @@ function useScheduleWizardImpl() {
 
   const step = ref<1 | 2 | 3>(1);
   const saving = ref(false);
+  // 打開精靈時每個任務的截止日，「完成」時用來判斷使用者有沒有改過
+  let initialDueDates = new Map<string, string | null>();
+  // 每個任務上一次成功送出排序後所在的欄；還沒送出過時是打開精靈時的欄。只有換欄的任務才送 priority
+  let sentColumns = new Map<string, PriorityKey>();
   // 依 priority 分三欄，拖到別欄即改變 priority
   const columns = reactive<Record<PriorityKey, SchedulableTask[]>>({
     Low: [],
@@ -109,6 +113,8 @@ function useScheduleWizardImpl() {
         .filter((t) => t.priority === p)
         .sort(defaultOrderWithinColumn);
     }
+    initialDueDates = new Map(pending.map((t) => [t.id, t.due_date ?? null]));
+    sentColumns = new Map(withDefaultPriority.map((t) => [t.id, t.priority]));
     step.value = 1;
   }
 
@@ -173,7 +179,8 @@ function useScheduleWizardImpl() {
     target.splice(clampedIndex, 0, moved);
   }
 
-  // 三欄直接串接送出即可：sort_order 只在同 priority 內比較
+  // 三欄直接串接送出即可：sort_order 只在同 priority 內比較。
+  // 只有換欄的任務送 priority：沒換欄卻送出，會把平台的優先度變成使用者設的，之後不再跟著平台更新
   async function confirmOrder() {
     saving.value = true;
     try {
@@ -181,13 +188,16 @@ function useScheduleWizardImpl() {
       if (!token) throw new Error('找不到 JWT');
 
       const items = PRIORITIES.flatMap((p) =>
-        columns[p].map((t) => ({ task_id: t.id, priority: p })),
+        columns[p].map((t) =>
+          sentColumns.get(t.id) === p ? { task_id: t.id } : { task_id: t.id, priority: p },
+        ),
       );
       await $fetch(`${BASE_URL}/schedule/reorder`, {
         method: 'PUT',
         body: { items },
         headers: { Authorization: `Bearer ${token}` },
       });
+      sentColumns = new Map(PRIORITIES.flatMap((p) => columns[p].map((t) => [t.id, p] as const)));
       step.value = 2;
     } catch (err) {
       toast.add({
@@ -215,7 +225,15 @@ function useScheduleWizardImpl() {
     if (task) task.duration = duration;
   }
 
-  // task_id 放 body：Moodle 的 id 是網址，放路徑會被誤判
+  // 使用者有沒有改過截止日：比時間點，不比字串（輸入框把 ...:00Z 寫成 ...:00.000Z 不算改過）
+  function dueDateChanged(task: SchedulableTask): boolean {
+    if (!task.due_date) return false;
+    const initial = initialDueDates.get(task.id);
+    return !initial || new Date(initial).getTime() !== new Date(task.due_date).getTime();
+  }
+
+  // task_id 放 body：Moodle 的 id 是網址，放路徑會被誤判。
+  // 只送改過的 due_date：送沒改過的平台截止日，會把它變成使用者設的，之後不再跟著平台更新
   async function finish(onDone: () => void | Promise<void>) {
     saving.value = true;
     try {
@@ -225,7 +243,7 @@ function useScheduleWizardImpl() {
       await Promise.all(
         allTasks().map((task) => {
           const body: Record<string, unknown> = { task_id: task.id };
-          if (task.due_date) body.due_date = task.due_date;
+          if (dueDateChanged(task)) body.due_date = task.due_date;
           if (task.duration != null) body.duration = task.duration;
           return $fetch(`${BASE_URL}/schedule/tasks/fields`, {
             method: 'PATCH',

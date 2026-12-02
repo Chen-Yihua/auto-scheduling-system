@@ -2,6 +2,7 @@
 import NoticeBox from '~/components/NoticeBox.vue';
 import CardTitle from '~/components/CardTitle.vue';
 import { computed } from 'vue';
+import { formatDateTime } from '~/utils/format';
 import type { MoodleAssignment } from '~/types/moodle';
 import StaleDataBanner from './StaleDataBanner.vue';
 import SyncStatus from './SyncStatus.vue';
@@ -73,18 +74,21 @@ const openAssignment = (url: string) => {
     <div v-else class="grid grid-cols-1 gap-4">
       <UCard
         v-for="item in displayedAssignments"
-        :key="item.url"
+        :key="item.platform_url"
         class="rounded-lg bg-default ring ring-default divide-y divide-default cursor-pointer hover:shadow-lg transition-transform duration-300 ease-in-out transform scale-100 hover:scale-105"
-        @click="openAssignment(item.url)"
+        @click="openAssignment(item.platform_url)"
       >
         <template #header>
           <div class="text-sm font-semibold">課程名稱 : {{ item.course_name }}</div>
         </template>
 
-        <div class="font-medium mb-2">作業標題 : {{ item.title }}</div>
+        <div class="font-medium mb-2">作業標題 : {{ item.platform_title }}</div>
 
         <template #footer>
-          <div class="text-sm text-muted">截止日期 : {{ item.due_date }}</div>
+          <div class="text-sm text-muted">
+            截止日期 :
+            {{ item.platform_due_date ? formatDateTime(item.platform_due_date) : '無截止日期' }}
+          </div>
         </template>
       </UCard>
     </div>

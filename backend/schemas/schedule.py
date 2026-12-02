@@ -53,9 +53,13 @@ class SchedulableTaskOut(BaseModel):
     # 只有手動任務有值
     description: Optional[str] = None
     status: str
+    # 外部平台項目：使用者設定的值，沒設時用平台的值；手動任務只有使用者的值
     priority: Optional[PriorityEnum] = None
+    # 外部平台項目才有；手動任務是 None
+    platform_priority: Optional[PriorityEnum] = None
     duration: Optional[int] = None
     due_date: Optional[datetime] = None
+    platform_due_date: Optional[datetime] = None
     sort_order: Optional[int] = None
     calendar_event_id: Optional[str] = None
     # 確認排程時存下的事件時段；使用者在 Google 上拖動事件不會更新
@@ -110,7 +114,8 @@ class RescheduleTasksResult(ResolveRemovedEventsResult):
 
 class ScheduleReorderItem(BaseModel):
     task_id: str  # 組合 id
-    priority: PriorityEnum
+    # 沒送時只寫 sort_order，不動使用者的優先度
+    priority: Optional[PriorityEnum] = None
 
 
 class ScheduleReorderInput(BaseModel):

@@ -690,7 +690,7 @@ async def test_issue42_ac1_ac2_removed_events_lists_items_whose_event_was_delete
     await _manual("gone", "ev-gone")
     await _manual("alive", "ev-alive")
     await db.github_issues.insert_one({
-        "id": 4201, "user_id": REMOVED_USER["sub"], "title": "外部項目", "status": "open", "calendar_event_id": "ev-gh",
+        "id": 4201, "user_id": REMOVED_USER["sub"], "platform_title": "外部項目", "platform_status": "open", "calendar_event_id": "ev-gh",
     })
     removed_google["gone"] = {"ev-gone", "ev-gh"}
 
@@ -734,7 +734,7 @@ async def test_issue42_ac10_rescheduled_items_lose_their_calendar_event_id(remov
     """AC10：勾選重新排程 → 手動任務和外部項目的 Google 日曆事件編號都清掉。"""
     await _manual("t", "ev-t")
     await db.github_issues.insert_one({
-        "id": 4202, "user_id": REMOVED_USER["sub"], "title": "外部項目", "status": "open", "calendar_event_id": "ev-gh",
+        "id": 4202, "user_id": REMOVED_USER["sub"], "platform_title": "外部項目", "platform_status": "open", "calendar_event_id": "ev-gh",
     })
     removed_google["gone"] = {"ev-t", "ev-gh"}
 
@@ -863,7 +863,7 @@ async def test_issue42_ac16_own_event_id_replaced_meanwhile_fails_and_is_not_cle
 async def test_issue42_ac16_external_event_id_replaced_meanwhile_fails_and_is_not_cleared(removed_google):
     """AC16：外部項目確認事件不存在之後，編號被換成別的（另一個分頁剛排入）→ 不清除，這一項失敗。"""
     await db.github_issues.insert_one({
-        "id": 4204, "user_id": REMOVED_USER["sub"], "title": "外部項目", "status": "open", "calendar_event_id": "ev-gh",
+        "id": 4204, "user_id": REMOVED_USER["sub"], "platform_title": "外部項目", "platform_status": "open", "calendar_event_id": "ev-gh",
     })
     removed_google["gone"] = {"ev-gh"}
 
@@ -907,7 +907,7 @@ async def test_issue42_ac17_google_error_stops_and_keeps_items_already_done(remo
 async def test_issue42_ac18_deleting_external_item_is_rejected_and_other_items_continue(removed_google):
     """AC18：要求刪除外部項目 → 這一項失敗、外部項目不變；其他項目照常處理。"""
     await db.github_issues.insert_one({
-        "id": 4203, "user_id": REMOVED_USER["sub"], "title": "外部項目", "status": "open", "calendar_event_id": "ev-gh",
+        "id": 4203, "user_id": REMOVED_USER["sub"], "platform_title": "外部項目", "platform_status": "open", "calendar_event_id": "ev-gh",
     })
     await _manual("t", "ev-t")
     removed_google["gone"] = {"ev-gh", "ev-t"}
@@ -984,7 +984,7 @@ async def test_reschedule_deletes_event_and_clears_event_id_and_times(removed_go
 async def test_reschedule_external_item_clears_event_id_and_times(removed_google):
     """AC38：外部平台任務同樣刪除事件並清掉三個欄位。"""
     await db.github_issues.insert_one({
-        "id": 4301, "user_id": REMOVED_USER["sub"], "title": "外部", "status": "open",
+        "id": 4301, "user_id": REMOVED_USER["sub"], "platform_title": "外部", "platform_status": "open",
         "calendar_event_id": "ev-gh", "scheduled_start": SCHEDULED_AT, "scheduled_end": SCHEDULED_AT,
     })
 

@@ -1,5 +1,8 @@
 """Jira：指派給使用者的 issue。用 API Token（email:token 的 Base64）加上站台網域驗證。"""
 import logging
+from datetime import date, datetime, time, timezone
+from typing import Optional
+from zoneinfo import ZoneInfo
 
 import httpx
 from core.crypto import SecretDecryptError, encrypt_secret, decrypt_secret
@@ -21,7 +24,19 @@ DOMAIN_GONE_DETAIL = "Jira 網域可能已失效，請到設定確認或重新�
 JIRA_MAX_PAGES = 10
 
 # /search/jql 預設只回 id，要明確列出欄位；和 transform_jira_item 用到的欄位一致
-JIRA_ISSUE_FIELDS = "summary,status,updated,assignee,issuetype,resolutiondate"
+JIRA_ISSUE_FIELDS = "summary,status,assignee,issuetype,resolutiondate,priority,duedate"
+
+# Jira 的優先度名稱對應到系統的三級；沒列出的名稱視為沒有優先度
+JIRA_PRIORITY_MAP = {"Highest": "High", "High": "High", "Medium": "Medium", "Low": "Low", "Lowest": "Low"}
+
+TAIWAN_TZ = ZoneInfo("Asia/Taipei")
+
+
+def _due_date_end_of_day(duedate: Optional[str]) -> Optional[datetime]:
+    """Jira 的 duedate 只有日期；存成那天 23:59（台灣時間）。"""
+    if not duedate:
+        return None
+    return datetime.combine(date.fromisoformat(duedate), time(23, 59), tzinfo=TAIWAN_TZ).astimezone(timezone.utc)
 
 
 def _base_url(domain: str) -> str:
@@ -80,12 +95,13 @@ def transform_jira_item(raw: dict) -> dict:
     return {
         "id": raw["id"],
         "key": raw["key"],
-        "title": fields.get("summary") or "",
-        "status": status.get("name") or "",
+        "platform_title": fields.get("summary") or "",
+        "platform_status": status.get("name") or "",
         # 用 statusCategory 判斷完成：status.name 是各專案自訂的字串
         "status_category": status_category.get("key") or "",
-        "updated_at": to_utc_datetime(fields.get("updated")),
-        "resolved_at": to_utc_datetime(fields.get("resolutiondate")),
+        "platform_completed_at": to_utc_datetime(fields.get("resolutiondate")),
+        "platform_priority": JIRA_PRIORITY_MAP.get((fields.get("priority") or {}).get("name") or ""),
+        "platform_due_date": _due_date_end_of_day(fields.get("duedate")),
         "assignee": assignee.get("displayName") or "",
         "avatar": avatar_urls.get("48x48") or "",
         "type": issuetype.get("name") or "",
@@ -154,8 +170,7 @@ class JiraPlatform(PlatformAdapter):
         return item.get("status_category") == "done"
 
     def completed_at(self, item):
-        # 資料庫裡可能還是舊的字串，下次同步才會換成 datetime
-        return to_utc_datetime(item.get("resolved_at"))
+        return to_utc_datetime(item.get("platform_completed_at"))
 
     async def verify_new_account(self, account):
         info = await fetch_jira_userinfo(account["apiKey"], account["domain"])

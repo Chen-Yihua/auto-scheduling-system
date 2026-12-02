@@ -38,14 +38,14 @@ crud、services、platforms 丟 `core/errors.py` 的例外，由 `core/exception
 | `users` | 使用者（由 Clerk webhook 與 `POST /users/` 建立）；選填的 `schedule_preferences` 存排程精靈上次填的偏好 | Clerk user id |
 | `linkedAccounts` | 外部平台帳號，憑證加密儲存；另存最近一次的同步結果（成功時間、失敗的 `error_code`）、同步用的寫入鎖與開始時間，以及每次連結產生的 `link_id` | `{clerk_id}_{platform}` |
 | `manual_tasks` | 手動建立的任務；主任務（`is_parent`，階段順序存在 `subtask_ids`，見 ADR 0001）和子任務（`parent_id`）也存在這裡 | uuid |
-| `github_issues`、`jira_issues`、`moodle_assignments` | 外部平台項目的同步快取，加上使用者設定的排程欄位 | `(user_id, id)` |
+| `github_issues`、`jira_issues`、`moodle_assignments` | 外部平台項目的同步快取，加上使用者設定的排程欄位。平台來的值存在 `platform_` 開頭的欄位（`platform_title`、`platform_status`、`platform_url`、`platform_completed_at`，Jira 另有 `platform_priority`、`platform_due_date`，Moodle 另有 `platform_due_date`），使用者設定的值用系統欄位名稱（`priority`、`due_date`、`done`、`completed_at` 等），見 [ADR 0006](decisions/0006-platform-field-prefix.md) | `(user_id, id)` |
 | `googleCalendarTokens` | Google OAuth token | Clerk user id |
 
 ## 主要資料流
 
-**外部平台同步**：GitHub Actions 每天台灣時間 12:00 呼叫一次定時同步，依序處理所有帳號；使用者按「立即同步」、連結帳號或更新憑證時也會同步。打開頁面只讀資料庫，不向平台抓資料。同步共用 `platforms/account_sync.py`：抓到的資料 upsert 進對應的 collection，平台上已不存在的項目會刪除，並在 `linkedAccounts` 記下同步結果。抓取失敗時不動項目，只記下失敗的原因；立即同步失敗時退回資料庫的舊資料，並以 `X-Data-Stale` / `X-Auth-Error` header 告訴前端。同一個帳號同時有兩次同步時，以比較晚開始抓資料的那次為準：寫入前先拿 `linkedAccounts` 上的鎖，再比對開始時間。同步只 `$set` 平台回傳的欄位，所以使用者設定的排程欄位（priority、duration、done、completed_at 等）不會被覆蓋。
+**外部平台同步**：GitHub Actions 每天台灣時間 12:00 呼叫一次定時同步，依序處理所有帳號；使用者按「立即同步」、連結帳號或更新憑證時也會同步。打開頁面只讀資料庫，不向平台抓資料。同步共用 `platforms/account_sync.py`：抓到的資料 upsert 進對應的 collection，平台上已不存在的項目會刪除，並在 `linkedAccounts` 記下同步結果。抓取失敗時不動項目，只記下失敗的原因；立即同步失敗時退回資料庫的舊資料，並以 `X-Data-Stale` / `X-Auth-Error` header 告訴前端。同一個帳號同時有兩次同步時，以比較晚開始抓資料的那次為準：寫入前先拿 `linkedAccounts` 上的鎖，再比對開始時間。同步只 `$set` 平台回傳的欄位，所以使用者設定的欄位（priority、duration、due_date、done、completed_at 等）不會被覆蓋。資料庫裡沒有、平台上已經完成的項目不寫入；平台完成但沒給完成時間時，`platform_completed_at` 保留資料庫已有的值，沒有就記這次同步的時間；平台未完成時是 `null`。
 
-**可排程項目**：`crud/schedulable_items.py` 把手動任務和三個平台的項目統一成同一種格式，id 加上來源前綴（例如 `github:42`）。排程精靈、標記完成和工作效率統計都用這份清單。
+**可排程項目**：`crud/schedulable_items.py` 把手動任務和三個平台的項目統一成同一種格式，id 加上來源前綴（例如 `github:42`）。外部平台項目的 `priority`、`due_date` 是使用者設定的值，沒設時用平台的值（`platform_priority`、`platform_due_date`，另外一併回傳）；平台回報完成或使用者手動標記完成，任一成立就是完成。排程精靈、標記完成和工作效率統計都用這份清單。沒有優先度的項目，排程演算法當成 `Medium`。
 
 **排程建議與確認**：`POST /schedule/suggest` 以 Google Calendar 空檔扣掉不工作時段後計算建議，並把結果存成快照（存在快取，不存 MongoDB）；`POST /schedule/confirm` 只寫入快照內容，不重新計算，同一份快照只能確認一次。
 

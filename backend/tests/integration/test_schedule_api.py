@@ -276,9 +276,9 @@ async def _seed_reorder_data():
         {"_id": "s2", "user_id": USER, "title": "階段二", "parent_id": "p1", "status": "To Do", "priority": "Low", "sort_order": 7},
         {"_id": "other", "user_id": "someone-else", "title": "別人的", "status": "To Do", "priority": "Low", "sort_order": 8},
     ])
-    await db.github_issues.insert_one({"id": 1, "user_id": USER, "title": "G", "status": "open", "priority": "Low", "sort_order": 9})
-    await db.jira_issues.insert_one({"id": "100", "user_id": USER, "title": "J", "status": "To Do", "priority": "Low", "sort_order": 10})
-    await db.github_issues.insert_one({"id": 2, "user_id": "someone-else", "title": "別人的 G", "status": "open", "sort_order": 11})
+    await db.github_issues.insert_one({"id": 1, "user_id": USER, "platform_title": "G", "platform_status": "open", "priority": "Low", "sort_order": 9})
+    await db.jira_issues.insert_one({"id": "100", "user_id": USER, "platform_title": "J", "platform_status": "To Do", "priority": "Low", "sort_order": 10})
+    await db.github_issues.insert_one({"id": 2, "user_id": "someone-else", "platform_title": "別人的 G", "platform_status": "open", "sort_order": 11})
 
 
 async def _snapshot_order():
@@ -713,3 +713,96 @@ async def test_issue182_ac25_suggest_accepts_more_than_50_recurring_rules(monkey
         res = await ac.post("/schedule/suggest", json={"blocked_recurring": rules})
 
     assert res.status_code == status.HTTP_200_OK
+
+
+# ---------- issue-53：外部平台項目的優先度可以空著 ----------
+
+@pytest.mark.asyncio
+async def test_issue53_ac26_suggest_includes_external_item_without_priority_as_medium(monkeypatch, logged_in_user):
+    """AC26：使用者和平台都沒有優先度的 GitHub 項目，POST /schedule/suggest 回 200，它出現在 scheduled，priority 是 Medium。"""
+    await db.github_issues.insert_one({
+        "id": 1, "user_id": USER, "platform_title": "沒有優先度", "platform_status": "open",
+    })
+
+    async def mock_get_free_slots(user_id):
+        return [{"start": "2026-09-10T09:00:00Z", "end": "2026-09-10T10:00:00Z"}]
+
+    monkeypatch.setattr(schedule_router, "get_free_slots_for_user", mock_get_free_slots)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        res = await ac.post("/schedule/suggest", json={})
+
+    assert res.status_code == status.HTTP_200_OK
+    body = res.json()
+    placed = [t for t in body["scheduled"] + body["unscheduled"] if t["task_id"] == "github:1"]
+    assert [t["priority"] for t in placed] == ["Medium"]
+
+
+@pytest.mark.asyncio
+async def test_issue53_ac34_reorder_without_priority_only_updates_sort_order(logged_in_user):
+    """AC34：排序 API 收到沒有 priority 的項目時，只更新 sort_order，使用者的優先度不變（外部平台與手動任務都一樣）。"""
+    await _seed_reorder_data()
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        res = await ac.put("/schedule/reorder", json={"items": [{"task_id": "jira:100"}, {"task_id": "manual:t1"}]})
+
+    assert res.status_code == status.HTTP_200_OK, res.text
+    jira = await db.jira_issues.find_one({"id": "100"})
+    manual = await db.manual_tasks.find_one({"_id": "t1"})
+    assert (jira["sort_order"], jira["priority"]) == (0, "Low")
+    assert (manual["sort_order"], manual["priority"]) == (1, "Low")
+
+
+@pytest.mark.asyncio
+async def test_issue53_ac34_reorder_without_priority_does_not_create_user_priority(logged_in_user):
+    """AC34：資料庫項目本來沒有使用者的優先度時，沒送 priority 也不會寫入 priority 欄位。"""
+    await db.jira_issues.insert_one({"id": "100", "user_id": USER, "platform_title": "J", "platform_priority": "High"})
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        res = await ac.put("/schedule/reorder", json={"items": [{"task_id": "jira:100"}]})
+
+    assert res.status_code == status.HTTP_200_OK, res.text
+    jira = await db.jira_issues.find_one({"id": "100"})
+    assert jira["sort_order"] == 0
+    assert "priority" not in jira
+
+
+@pytest.mark.asyncio
+async def test_issue53_ac35_reorder_with_priority_updates_priority_and_sort_order(logged_in_user):
+    """AC35：排序 API 收到有 priority 的項目時，更新使用者的優先度與 sort_order。"""
+    await _seed_reorder_data()
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        res = await ac.put("/schedule/reorder", json={"items": [{"task_id": "jira:100", "priority": "High"}]})
+
+    assert res.status_code == status.HTTP_200_OK, res.text
+    jira = await db.jira_issues.find_one({"id": "100"})
+    assert (jira["sort_order"], jira["priority"]) == (0, "High")
+
+
+@pytest.mark.asyncio
+async def test_issue53_ac37_stage_check_uses_database_priority_for_stage_without_priority(logged_in_user):
+    """AC37：階段 1 送 Low，沒送 priority 的階段 2 在資料庫是 Low 時，排序 API 回 200。"""
+    await _seed_reorder_data()  # s1 是 Medium、s2 是 Low
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        res = await ac.put("/schedule/reorder", json={"items": [
+            {"task_id": "manual:s1", "priority": "Low"}, {"task_id": "manual:s2"},
+        ]})
+
+    assert res.status_code == status.HTTP_200_OK, res.text
+    assert (await db.manual_tasks.find_one({"_id": "s1"}))["priority"] == "Low"
+
+
+@pytest.mark.asyncio
+async def test_issue53_ac38_stage_check_rejects_and_writes_nothing(logged_in_user):
+    """AC38：沒送 priority 的階段 1 在資料庫是 Low，階段 2 送 Medium → 400，什麼都不寫入。"""
+    await _seed_reorder_data()
+    await db.manual_tasks.update_one({"_id": "s1"}, {"$set": {"priority": "Low"}})
+    before = await _snapshot_order()
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        res = await ac.put("/schedule/reorder", json={"items": [
+            {"task_id": "github:1", "priority": "High"}, {"task_id": "manual:s1"}, {"task_id": "manual:s2", "priority": "Medium"},
+        ]})
+
+    assert res.status_code == status.HTTP_400_BAD_REQUEST
+    assert res.json()["error_code"] == "INVALID_REQUEST"
+    assert await _snapshot_order() == before

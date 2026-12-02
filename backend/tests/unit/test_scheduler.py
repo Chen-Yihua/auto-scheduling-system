@@ -249,19 +249,67 @@ def test_task_without_duration_falls_back_to_default():
     assert result["scheduled"][0]["end"] - result["scheduled"][0]["start"] == timedelta(minutes=60)
 
 
-def test_task_missing_required_field_is_skipped_not_crashed():
-    """缺必要欄位的任務 → 跳過，不讓整個請求失敗。"""
+def test_task_without_priority_is_scheduled_as_medium():
+    """AC26：沒有優先度的任務當成 Medium 排程，建議裡它的 priority 是 Medium，不跳過。"""
     tasks = [
-        {"id": "t1", "title": "缺 priority", "priority": None, "status": "To Do"},
+        {"id": "t1", "title": "沒有優先度", "priority": None, "status": "To Do"},
+        {"id": "t2", "title": "沒有 priority 欄位", "status": "To Do"},
+    ]
+    free_slots = [_slot("2026-09-10T09:00:00Z", "2026-09-10T10:00:00Z")]
+
+    result = build_schedule_suggestion(tasks, free_slots, task_duration_minutes=30)
+
+    assert [(t["task_id"], t["priority"]) for t in result["scheduled"]] == [("t1", "Medium"), ("t2", "Medium")]
+
+
+def test_task_without_priority_is_unscheduled_with_medium_priority_when_no_slot_fits():
+    """AC26：沒有優先度的任務放不進空檔時，列在 unscheduled，priority 也是 Medium。"""
+    tasks = [{"id": "t1", "title": "沒有優先度", "priority": None, "status": "To Do"}]
+
+    result = build_schedule_suggestion(tasks, [])
+
+    assert [(t["task_id"], t["priority"]) for t in result["unscheduled"]] == [("t1", "Medium")]
+
+
+def test_task_without_priority_ranks_equal_to_medium():
+    """AC26a：沒有優先度的任務排序時和 Medium 同等級（依 sort_order），在 High 之後、Low 之前。"""
+    tasks = [
+        _task("low", "低", "Low", sort_order=0),
+        {**_task("none", "沒有優先度", "Medium", sort_order=2), "priority": None},
+        _task("medium", "中", "Medium", sort_order=1),
+        _task("high", "高", "High", sort_order=3),
+    ]
+    free_slots = [_slot("2026-09-10T09:00:00Z", "2026-09-10T18:00:00Z")]
+
+    result = build_schedule_suggestion(tasks, free_slots, task_duration_minutes=30)
+
+    assert [t["task_id"] for t in result["scheduled"]] == ["high", "medium", "none", "low"]
+
+
+def test_task_missing_other_required_field_is_still_skipped():
+    """缺 id 或標題的壞資料仍然跳過，不讓整個請求失敗。"""
+    tasks = [
+        {"id": "t1", "title": "", "priority": "High", "status": "To Do"},
         _task("t2", "正常任務", "High"),
     ]
     free_slots = [_slot("2026-09-10T09:00:00Z", "2026-09-10T10:00:00Z")]
 
     result = build_schedule_suggestion(tasks, free_slots)
 
-    assert len(result["scheduled"]) == 1
-    assert result["scheduled"][0]["task_id"] == "t2"
+    assert [t["task_id"] for t in result["scheduled"]] == ["t2"]
     assert result["unscheduled"] == []
+
+
+def test_deadline_set_by_user_is_used_as_deadline():
+    """AC19：任務的 due_date（使用者在排程精靈設的截止日）就是排程的截止時間，來不及時列入 unscheduled。"""
+    due = datetime(2026, 9, 10, 9, 30, tzinfo=timezone.utc)
+    tasks = [_task("t1", "任務", "High", due_date=due, duration=60)]
+    free_slots = [_slot("2026-09-10T09:00:00Z", "2026-09-10T18:00:00Z")]
+
+    result = build_schedule_suggestion(tasks, free_slots, now=datetime(2026, 9, 1, tzinfo=timezone.utc))
+
+    assert result["scheduled"] == []
+    assert result["unscheduled"][0]["task_id"] == "t1"
 
 
 def test_sortable_due_date_puts_missing_due_date_last():

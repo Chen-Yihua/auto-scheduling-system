@@ -11,7 +11,7 @@ PAST = datetime(2020, 1, 1, tzinfo=timezone.utc)
 
 
 def item(item_id: int, title: str) -> dict:
-    return {"id": item_id, "title": title}
+    return {"id": item_id, "platform_title": title}
 
 
 class ControlledFetch:
@@ -50,7 +50,7 @@ class PausingCollection:
         return getattr(self._inner, name)
 
     async def update_one(self, filter, update, *args, **kwargs):
-        title = update.get("$set", {}).get("title")
+        title = update.get("$set", {}).get("platform_title")
         if title in self._pauses:
             reached, release = self._pauses.pop(title)
             reached.set()
@@ -74,7 +74,7 @@ async def account() -> dict | None:
 
 
 async def items_by_id() -> dict:
-    return {d["id"]: d["title"] async for d in db.github_issues.find({"user_id": USER})}
+    return {d["id"]: d["platform_title"] async for d in db.github_issues.find({"user_id": USER})}
 
 
 async def expire_lock() -> None:

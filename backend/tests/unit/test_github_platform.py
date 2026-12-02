@@ -81,11 +81,9 @@ def test_transform_github_item_issue():
 
     assert result["id"] == 9000123
     assert result["number"] == 123
-    assert result["title"] == "Test issue"
-    assert result["status"] == "open"
-    assert result["created_at"] == datetime(2024, 1, 1, tzinfo=timezone.utc)
-    assert result["updated_at"] == datetime(2024, 1, 2, tzinfo=timezone.utc)
-    assert result["url"] == "https://github.com/example/repo/issues/123"
+    assert result["platform_title"] == "Test issue"
+    assert result["platform_status"] == "open"
+    assert result["platform_url"] == "https://github.com/example/repo/issues/123"
     assert result["isPR"] is False
     assert result["author"]["username"] == "alice"
     assert result["author"]["avatar"] == "https://avatar"
@@ -118,7 +116,7 @@ def test_transform_github_item_pr():
 
 
 def test_transform_github_item_tolerates_missing_optional_fields():
-    """只帶必要欄位時也不能出錯：選填欄位（updated_at、user、labels、comments）缺了就退回 None 或空清單。"""
+    """只帶必要欄位時也不能出錯：選填欄位（user、labels、comments）缺了就退回 None 或空清單。"""
     raw = {
         "id": 9000789,
         "number": 789,
@@ -132,7 +130,6 @@ def test_transform_github_item_tolerates_missing_optional_fields():
 
     assert result["id"] == 9000789
     assert result["number"] == 789
-    assert result["updated_at"] is None
     assert result["author"] == {"username": None, "avatar": None}
     assert result["labels"] == []
     assert result["comments"] is None
@@ -157,11 +154,11 @@ async def test_github_fetch_items_uses_token_and_returns_transformed_items(monke
 
     assert calls == ["gh-token"]
     assert items[0]["id"] == 9000001
-    assert items[0]["url"] == "https://github.com/a/repo/issues/1"
+    assert items[0]["platform_url"] == "https://github.com/a/repo/issues/1"
 
 
-def test_transform_github_item_keeps_closed_at_for_completion_time():
-    """closed_at 是統計完成時間的依據；還開著的 issue 是 None。"""
+def test_transform_github_item_keeps_closed_at_as_platform_completed_at():
+    """closed_at 存成 platform_completed_at，是統計完成時間的依據；還開著的 issue 是 None。"""
     base = {"id": 1, "number": 1, "title": "t", "created_at": "2024-01-01T00:00:00Z", "html_url": "u"}
 
     closed = github_mod.transform_github_item({**base, "state": "closed", "closed_at": "2024-01-03T00:00:00Z"})
@@ -171,32 +168,31 @@ def test_transform_github_item_keeps_closed_at_for_completion_time():
     assert github_mod.GITHUB.completed_at(still_open) is None
 
 
-def test_transform_github_item_converts_all_times_to_utc_datetime():
-    """AC19：created_at、updated_at、closed_at 都轉成 UTC datetime 再存，缺值存 None。"""
-    base = {"id": 1, "number": 1, "title": "t", "state": "closed", "html_url": "u"}
+def test_transform_github_item_converts_closed_at_to_utc_datetime_and_drops_other_times():
+    """AC5：closed_at 轉成 UTC datetime 存成 platform_completed_at，缺值存 None；不再抓 created_at、updated_at。"""
+    base = {"id": 1, "number": 1, "title": "t", "state": "closed", "html_url": "u", "created_at": "2026-10-01T08:00:00Z"}
 
     full = github_mod.transform_github_item({
-        **base,
-        "created_at": "2026-10-01T08:00:00Z",
-        "updated_at": "2026-10-02T10:00:00+08:00",
-        "closed_at": "2026-10-03T00:30:00Z",
+        **base, "updated_at": "2026-10-02T10:00:00+08:00", "closed_at": "2026-10-03T08:30:00+08:00",
     })
-    missing = github_mod.transform_github_item({**base, "created_at": "2026-10-01T08:00:00Z"})
+    missing = github_mod.transform_github_item(base)
 
-    assert full["created_at"] == datetime(2026, 10, 1, 8, 0, tzinfo=timezone.utc)
-    assert full["updated_at"] == datetime(2026, 10, 2, 2, 0, tzinfo=timezone.utc)
-    assert full["closed_at"] == datetime(2026, 10, 3, 0, 30, tzinfo=timezone.utc)
-    assert full["updated_at"].utcoffset().total_seconds() == 0
-    assert missing["updated_at"] is None
-    assert missing["closed_at"] is None
+    assert full["platform_completed_at"] == datetime(2026, 10, 3, 0, 30, tzinfo=timezone.utc)
+    assert missing["platform_completed_at"] is None
+    assert not {"created_at", "updated_at", "closed_at"} & full.keys()
 
 
-def test_github_completed_at_accepts_stored_datetime_and_old_string():
-    """AC19：資料庫讀出的 closed_at 可能是新格式（datetime）或舊的字串，都要算出同一個 UTC 時間；不帶時區的 datetime 視為 UTC。"""
+def test_github_completed_at_reads_platform_completed_at_and_treats_naive_datetime_as_utc():
+    """資料庫讀出的 platform_completed_at 不帶時區（MongoDB 只存 UTC），視為 UTC。"""
     expected = datetime(2026, 10, 3, 0, 30, tzinfo=timezone.utc)
 
-    assert github_mod.GITHUB.completed_at({"closed_at": datetime(2026, 10, 3, 0, 30)}) == expected
-    assert github_mod.GITHUB.completed_at({"closed_at": "2026-10-03T00:30:00Z"}) == expected
+    assert github_mod.GITHUB.completed_at({"platform_completed_at": datetime(2026, 10, 3, 0, 30)}) == expected
+
+
+def test_github_is_done_reads_platform_status():
+    """AC39：平台狀態是 closed 才算完成。"""
+    assert github_mod.GITHUB.is_done({"platform_status": "closed"}) is True
+    assert github_mod.GITHUB.is_done({"platform_status": "open"}) is False
 
 
 @pytest.mark.asyncio

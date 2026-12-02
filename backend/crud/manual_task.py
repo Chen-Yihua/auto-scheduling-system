@@ -417,19 +417,21 @@ async def write_manual_task_order(user_id: str, items: list[dict]) -> None:
     """
     now = datetime.now(timezone.utc)
     for item in items:
-        await database.get_db().manual_tasks.update_one(
-            {"_id": item["task_id"], "user_id": user_id},
-            {"$set": {"sort_order": item["sort_order"], "priority": item["priority"], "updated": now}},
-        )
+        fields = {"sort_order": item["sort_order"], "updated": now}
+        if item["priority"] is not None:  # 沒送 priority 的只寫順序
+            fields["priority"] = item["priority"]
+        await database.get_db().manual_tasks.update_one({"_id": item["task_id"], "user_id": user_id}, {"$set": fields})
 
 
 def validate_reordered_stages(own_tasks: dict[str, dict], items: list[dict]) -> None:
     """套用拖拉後的優先序再檢查每個受影響的主任務；items 的 id 都要在 own_tasks 裡。"""
-    new_priority = {item["task_id"]: item["priority"] for item in items}
-    if any(own_tasks[task_id].get("is_parent") for task_id in new_priority):
+    # 沒送 priority 的項目用資料庫裡的值
+    new_priority = {item["task_id"]: item["priority"] for item in items if item["priority"] is not None}
+    task_ids = [item["task_id"] for item in items]
+    if any(own_tasks[task_id].get("is_parent") for task_id in task_ids):
         raise InvalidRequestError("主任務沒有優先序，不能排序")
 
-    affected_parents = {own_tasks[task_id]["parent_id"] for task_id in new_priority if own_tasks[task_id].get("parent_id")}
+    affected_parents = {own_tasks[task_id]["parent_id"] for task_id in task_ids if own_tasks[task_id].get("parent_id")}
     for parent_id in affected_parents:
         stages = sorted(
             (t for t in own_tasks.values() if t.get("parent_id") == parent_id),

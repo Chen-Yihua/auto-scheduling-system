@@ -134,6 +134,7 @@ AI 推斷的優先序和前後階段衝突時會被自動調整（`backend/crud/
 | AC4 | 同 AC1 | `color: 'info'`、`icon: 'i-lucide-sparkles'`、`duration: 10000` |
 | AC6 | 回應 R1，s1 的 `inference_reason: ''`、s3 的 `inference_reason: null` | 說明文字 `['「蒐集資料」：優先權：高、預估時長：60 分鐘', '「排版」：預估時長：30 分鐘']` |
 | AC7、AC9 | 回應 2 個階段：s1「蒐集資料」`priority: 'Medium'`、`inferred_fields: []`；s2「寫初稿」`priority: 'Medium'`、`duration: 120`、`inferred_fields: ['priority', 'duration']`、`inference_reason: '期限很近'`；調整 s2 from High to Medium、比較 s1 | 說明文字 `['「寫初稿」：優先權：中（AI 判斷為「高」，但前一個階段「蒐集資料」是「中」，已改成「中」）、預估時長：120 分鐘', 'AI 的理由：期限很近']` |
+| AC7 | AC7 的回應，但 s1「蒐集資料」的 `priority: 'High'`（重送前在別的分頁改過） | 第一行仍是「「寫初稿」：優先權：中（AI 判斷為「高」，但前一個階段「蒐集資料」是「中」，已改成「中」）、預估時長：120 分鐘」：比較的階段的值用 `to_priority` |
 | AC8 | 回應 2 個階段：s1「蒐集資料」`priority: 'Medium'`、`inferred_fields: ['priority']`、`inference_reason: '可以慢慢來'`；s2「寫初稿」`priority: 'Medium'`、`inferred_fields: []`；調整 s1 from Low to Medium、比較 s2 | 說明文字 `['「蒐集資料」：優先權：中（AI 判斷為「低」，但後面的階段「寫初稿」是「中」，已改成「中」）', 'AI 的理由：可以慢慢來']` |
 | AC10 | AC7 的回應，但調整的 `compared_subtask_id` 是 `'gone'` | 第一行「「寫初稿」：優先權：中（AI 判斷為「高」，已自動調整為「中」）、預估時長：120 分鐘」 |
 | AC11 | AC7 的回應，但 s2 的 `priority: 'High'` | 第一行「「寫初稿」：優先權：高、預估時長：120 分鐘」 |

@@ -782,6 +782,16 @@ describe('useTaskForm', () => {
     expect(toast.description).not.toContain(HEADER_OLD);
   });
 
+  it('issue-117 AC7：比較的階段目前的優先權被改過時，括號裡仍寫 to_priority', async () => {
+    const subtasks = adjustedPair();
+    subtasks[0]!.priority = 'High';
+    const toast = await createStaged(useTaskForm(), subtasks, [adj('s2', 'High', 'Medium', 's1')]);
+
+    expect(toast.description.split('\n')[0]).toBe(
+      '「寫初稿」：優先權：中（AI 判斷為「高」，但前一個階段「蒐集資料」是「中」，已改成「中」）、預估時長：120 分鐘',
+    );
+  });
+
   it('issue-117 AC8：比較的階段在後面時括號寫「後面的階段」', async () => {
     const subtasks = [
       stage('s1', '蒐集資料', {

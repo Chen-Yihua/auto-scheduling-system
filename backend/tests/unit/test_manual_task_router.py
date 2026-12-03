@@ -1,6 +1,6 @@
 # 直接呼叫 router 函式，測試 LLM 推斷、任務擁有者、保留原值、只能操作自己的任務等規則
 import pytest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock
 from uuid import UUID
 from core.errors import InvalidRequestError, NotFoundError
@@ -1232,8 +1232,6 @@ async def test_issue32_ac14_add_without_adjustment_never_returns_parents_stored_
 
 # ---------- issue-36：新增子任務失敗留下的殘留文件，超過 5 分鐘後同一個 key 可以重送 ----------
 
-from datetime import timedelta
-
 ISSUE36_NOW = datetime(2026, 12, 1, 12, 0, 0, tzinfo=timezone.utc)
 ISSUE36_STALE = timedelta(minutes=5)
 
@@ -1246,6 +1244,16 @@ def frozen_now(monkeypatch):
             return ISSUE36_NOW
 
     monkeypatch.setattr(manual_task_router, "datetime", FrozenDatetime)
+
+
+@pytest_asyncio.fixture
+async def key_unique_index(stage_db):
+    """正式環境靠這個唯一索引擋下第二個重送的寫入；測試用的資料庫不會自動建，用完移除以免影響其他測試。"""
+    name = await stage_db.create_index(
+        [("user_id", 1), ("idempotency_key", 1)], unique=True, partialFilterExpression={"idempotency_key": {"$type": "string"}},
+    )
+    yield
+    await stage_db.drop_index(name)
 
 
 async def _fail(*args, **kwargs):
@@ -1373,8 +1381,6 @@ async def test_issue36_ac11_stale_residue_deleted_even_when_new_request_is_rejec
 @pytest.mark.asyncio
 async def test_issue36_ac6_residue_under_five_minutes_still_in_progress(stage_db, subtask_infer_calls, frozen_now):
     """issue-36 AC6：殘留文件的 created 是 4 分 59 秒以前 → 409 REQUEST_IN_PROGRESS；文件還在，subtask_ids 不變。"""
-    from core.errors import ConflictError
-
     parent = await _three_stage_parent(subtask_infer_calls)
     before = await _parent_ids(stage_db, parent["id"])
     await _insert_residue(stage_db, "i36-ac6-r", parent["id"], "i36-ac6", ISSUE36_NOW - ISSUE36_STALE + timedelta(seconds=1))
@@ -1388,12 +1394,8 @@ async def test_issue36_ac6_residue_under_five_minutes_still_in_progress(stage_db
 
 
 @pytest.mark.asyncio
-async def test_issue36_ac7_second_resend_does_not_delete_or_add_after_first_resend_finished(stage_db, subtask_infer_calls, frozen_now, monkeypatch):
+async def test_issue36_ac7_second_resend_does_not_delete_or_add_after_first_resend_finished(stage_db, key_unique_index, subtask_infer_calls, frozen_now, monkeypatch):
     """issue-36 AC7：兩個同 key 的重送都讀到同一筆過期殘留文件，第一個完成後第二個才刪 → 新子任務還在，只多一個，第二個不再新增。"""
-    # 正式環境靠這個唯一索引擋下第二個重送的寫入
-    await stage_db.create_index(
-        [("user_id", 1), ("idempotency_key", 1)], unique=True, partialFilterExpression={"idempotency_key": {"$type": "string"}},
-    )
     parent = await _three_stage_parent(subtask_infer_calls)
     await _insert_residue(stage_db, "i36-ac7-r", parent["id"], "i36-ac7", ISSUE36_NOW - ISSUE36_STALE)
     crud = manual_task_router.manual_task_crud
@@ -1440,8 +1442,6 @@ async def test_issue36_ac9_subtask_already_in_parent_returns_first_result_untouc
 @pytest.mark.asyncio
 async def test_issue36_ac10_stale_residue_of_another_parent_still_reports_key_reused(stage_db, subtask_infer_calls, frozen_now):
     """issue-36 AC10：殘留文件屬於另一個主任務、超過 5 分鐘 → 409 IDEMPOTENCY_KEY_REUSED；文件還在。"""
-    from core.errors import ConflictError
-
     parent = await _three_stage_parent(subtask_infer_calls)
     other = await _three_stage_parent(subtask_infer_calls)
     await _insert_residue(stage_db, "i36-ac10-r", other["id"], "i36-ac10", ISSUE36_NOW - timedelta(minutes=30))

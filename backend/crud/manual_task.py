@@ -347,7 +347,7 @@ async def delete_stale_subtask_document(subtask: dict) -> bool:
     參數：
     - subtask：當初讀到的文件，至少要有 id、user_id、idempotency_key、created。
 
-    filter 帶 idempotency_key 與 created：文件被同一個 key 的另一筆新文件換掉時，不會刪到新的。
+    每筆子任務文件的 _id 都是新的 uuid，所以文件被同一個 key 的另一筆新文件換掉時，用舊的 _id 刪不到新的；idempotency_key 與 created 是額外的確認。
     """
     result = await database.get_db().manual_tasks.delete_one({
         "_id": subtask["id"], "user_id": subtask["user_id"],

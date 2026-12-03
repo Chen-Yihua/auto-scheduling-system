@@ -1,6 +1,6 @@
 # 直接呼叫 router 函式，測試 LLM 推斷、任務擁有者、保留原值、只能操作自己的任務等規則
 import pytest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock
 from uuid import UUID
 from core.errors import InvalidRequestError, NotFoundError
@@ -1227,3 +1227,227 @@ async def test_issue32_ac14_add_without_adjustment_never_returns_parents_stored_
 
     assert first["priority_adjustments"] == []
     assert retry["priority_adjustments"] == []
+
+
+
+# ---------- issue-36：新增子任務失敗留下的殘留文件，超過 5 分鐘後同一個 key 可以重送 ----------
+
+ISSUE36_NOW = datetime(2026, 12, 1, 12, 0, 0, tzinfo=timezone.utc)
+ISSUE36_STALE = timedelta(minutes=5)
+
+
+@pytest.fixture
+def frozen_now(monkeypatch):
+    class FrozenDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return ISSUE36_NOW
+
+    monkeypatch.setattr(manual_task_router, "datetime", FrozenDatetime)
+
+
+@pytest_asyncio.fixture
+async def key_unique_index(stage_db):
+    """正式環境靠這個唯一索引擋下第二個重送的寫入；測試用的資料庫不會自動建，用完移除以免影響其他測試。"""
+    name = await stage_db.create_index(
+        [("user_id", 1), ("idempotency_key", 1)], unique=True, partialFilterExpression={"idempotency_key": {"$type": "string"}},
+    )
+    yield
+    await stage_db.drop_index(name)
+
+
+async def _fail(*args, **kwargs):
+    raise PyMongoError("db down")
+
+
+async def _leave_residue_by_failed_add(monkeypatch, stage_db, task_id, key, **fields):
+    """更新主任務與刪除子任務都丟 PyMongoError：和原請求連續兩次寫入失敗一樣，子任務文件留下。"""
+    with monkeypatch.context() as m:
+        m.setattr(stage_db, "update_one", _fail)
+        m.setattr(stage_db, "delete_one", _fail)
+        with pytest.raises(PyMongoError):
+            await _add(task_id, idempotency_key=key, **fields)
+    residue = await stage_db.find_one({"idempotency_key": key})
+    assert residue is not None
+    return residue
+
+
+async def _set_created(stage_db, doc_id, created):
+    await stage_db.update_one({"_id": doc_id}, {"$set": {"created": created}})
+
+
+async def _parent_ids(stage_db, parent_id):
+    return (await stage_db.find_one({"_id": parent_id}))["subtask_ids"]
+
+
+async def _insert_residue(stage_db, doc_id, parent_id, key, created):
+    await stage_db.insert_one({
+        "_id": doc_id, "user_id": STAGE_USER["sub"], "parent_id": parent_id, "title": "殘留",
+        "idempotency_key": key, "created": created,
+    })
+
+
+@pytest.mark.asyncio
+async def test_issue36_ac1_ac2_retry_after_failed_add_replaces_stale_document(stage_db, subtask_infer_calls, monkeypatch):
+    """issue-36 AC1、AC2：新增時連續兩次寫入失敗留下殘留文件，超過 5 分鐘後同一個 key 重送 → 201、在 position 多一個新子任務；殘留文件已刪、只多一個 id。"""
+    parent = await _three_stage_parent(subtask_infer_calls)
+    before = await _parent_ids(stage_db, parent["id"])
+    residue = await _leave_residue_by_failed_add(
+        monkeypatch, stage_db, parent["id"], "i36-ac1", title="新階段", priority="Medium", duration=30, position=2,
+    )
+    await _set_created(stage_db, residue["_id"], datetime.now(timezone.utc) - timedelta(minutes=6))
+
+    result = await _add(parent["id"], idempotency_key="i36-ac1", title="新階段", priority="Medium", duration=30, position=2)
+
+    after = await _parent_ids(stage_db, parent["id"])
+    new_id = result["subtasks"][1]["id"]
+    assert [i for i in after if i not in before] == [new_id]
+    assert len(after) == len(before) + 1
+    assert after[1] == new_id
+    assert new_id != residue["_id"]
+    assert (await stage_db.find_one({"_id": new_id}))["idempotency_key"] == "i36-ac1"
+    assert await stage_db.find_one({"_id": residue["_id"]}) is None
+
+
+@pytest.mark.asyncio
+async def test_issue36_ac3_retry_converts_plain_task_to_parent(stage_db, subtask_infer_calls, monkeypatch):
+    """issue-36 AC3：一般任務新增第 1 個子任務失敗留下殘留文件，超過 5 分鐘後重送 → 201、任務變成主任務且只有 1 個子任務。"""
+    plain = await manual_task_router.create_manual_task(
+        request=MagicMock(), taskInput=_task_input(), clerk_user=STAGE_USER, idempotency_key=None,
+    )
+    residue = await _leave_residue_by_failed_add(
+        monkeypatch, stage_db, plain["id"], "i36-ac3", title="階段", priority="Low", duration=30,
+    )
+    assert not (await stage_db.find_one({"_id": plain["id"]})).get("is_parent")
+    await _set_created(stage_db, residue["_id"], datetime.now(timezone.utc) - timedelta(minutes=6))
+
+    result = await _add(plain["id"], idempotency_key="i36-ac3", title="階段", priority="Low", duration=30)
+
+    parent = await stage_db.find_one({"_id": plain["id"]})
+    assert parent["is_parent"] is True
+    assert len(parent["subtask_ids"]) == 1
+    assert parent["subtask_ids"][0] != residue["_id"]
+    assert len(result["subtasks"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_issue36_ac4_retry_after_failed_subtask_delete_adds_subtask(stage_db, subtask_infer_calls, monkeypatch):
+    """issue-36 AC4：刪除子任務時移出清單成功、刪文件失敗留下殘留文件，超過 5 分鐘後用建立時的 key 重送 → 201、多一個新子任務。"""
+    parent = await _three_stage_parent(subtask_infer_calls)
+    added = await _add(parent["id"], idempotency_key="i36-ac4", title="會被刪", priority="Low", duration=30)
+    sub = added["subtasks"][-1]
+    with monkeypatch.context() as m:
+        m.setattr(stage_db, "delete_one", _fail)
+        with pytest.raises(PyMongoError):
+            await manual_task_router.manual_task_crud.delete_subtask({**sub, "user_id": STAGE_USER["sub"]})
+    assert sub["id"] not in await _parent_ids(stage_db, parent["id"])
+    assert await stage_db.find_one({"_id": sub["id"]}) is not None
+    await _set_created(stage_db, sub["id"], datetime.now(timezone.utc) - timedelta(minutes=6))
+
+    result = await _add(parent["id"], idempotency_key="i36-ac4", title="會被刪", priority="Low", duration=30)
+
+    ids = await _parent_ids(stage_db, parent["id"])
+    assert len(ids) == 4
+    assert sub["id"] not in ids
+    assert result["subtasks"][-1]["id"] in ids
+
+
+@pytest.mark.asyncio
+async def test_issue36_ac5_exactly_five_minutes_old_residue_is_replaced(stage_db, subtask_infer_calls, frozen_now):
+    """issue-36 AC5：殘留文件的 created 剛好是 5 分鐘以前 → 重送回 201。"""
+    parent = await _three_stage_parent(subtask_infer_calls)
+    await _insert_residue(stage_db, "i36-ac5-r", parent["id"], "i36-ac5", ISSUE36_NOW - ISSUE36_STALE)
+
+    result = await _add(parent["id"], idempotency_key="i36-ac5", title="新", priority="Low", duration=30)
+
+    assert len(result["subtasks"]) == 4
+    assert await stage_db.find_one({"_id": "i36-ac5-r"}) is None
+
+
+@pytest.mark.asyncio
+async def test_issue36_ac11_stale_residue_deleted_even_when_new_request_is_rejected(stage_db, subtask_infer_calls, frozen_now):
+    """issue-36 AC11：主任務已有 10 個子任務、殘留文件超過 5 分鐘 → 重送回 400；殘留文件已刪，subtask_ids 不變。"""
+    parent = await _create_staged([_sub(f"階段{i}", priority="Low", duration=30) for i in range(10)])
+    before = await _parent_ids(stage_db, parent["id"])
+    await _insert_residue(stage_db, "i36-ac11-r", parent["id"], "i36-ac11", ISSUE36_NOW - ISSUE36_STALE)
+
+    with pytest.raises(InvalidRequestError):
+        await _add(parent["id"], idempotency_key="i36-ac11", title="新", priority="Low", duration=30)
+
+    assert await stage_db.find_one({"_id": "i36-ac11-r"}) is None
+    assert await _parent_ids(stage_db, parent["id"]) == before
+
+
+@pytest.mark.asyncio
+async def test_issue36_ac6_residue_under_five_minutes_still_in_progress(stage_db, subtask_infer_calls, frozen_now):
+    """issue-36 AC6：殘留文件的 created 是 4 分 59 秒以前 → 409 REQUEST_IN_PROGRESS；文件還在，subtask_ids 不變。"""
+    parent = await _three_stage_parent(subtask_infer_calls)
+    before = await _parent_ids(stage_db, parent["id"])
+    await _insert_residue(stage_db, "i36-ac6-r", parent["id"], "i36-ac6", ISSUE36_NOW - ISSUE36_STALE + timedelta(seconds=1))
+
+    with pytest.raises(ConflictError) as exc_info:
+        await _add(parent["id"], idempotency_key="i36-ac6", title="新", priority="Low", duration=30)
+
+    assert exc_info.value.error_code == "REQUEST_IN_PROGRESS"
+    assert await stage_db.find_one({"_id": "i36-ac6-r"}) is not None
+    assert await _parent_ids(stage_db, parent["id"]) == before
+
+
+@pytest.mark.asyncio
+async def test_issue36_ac7_second_resend_does_not_delete_or_add_after_first_resend_finished(stage_db, key_unique_index, subtask_infer_calls, frozen_now, monkeypatch):
+    """issue-36 AC7：兩個同 key 的重送都讀到同一筆過期殘留文件，第一個完成後第二個才刪 → 新子任務還在，只多一個，第二個不再新增。"""
+    parent = await _three_stage_parent(subtask_infer_calls)
+    await _insert_residue(stage_db, "i36-ac7-r", parent["id"], "i36-ac7", ISSUE36_NOW - ISSUE36_STALE)
+    crud = manual_task_router.manual_task_crud
+    real_lookup = crud.get_manual_task_by_idempotency_key
+    state = {"outer_done": False}
+    results = {}
+    fields = dict(title="新", priority="Low", duration=30)
+
+    async def lookup(user_id, key):
+        found = await real_lookup(user_id, key)
+        if not state["outer_done"]:
+            # 第二個重送已經讀到殘留文件；第一個重送在它刪除之前完成
+            state["outer_done"] = True
+            results["first"] = await _add(parent["id"], idempotency_key="i36-ac7", **fields)
+        return found
+
+    monkeypatch.setattr(crud, "get_manual_task_by_idempotency_key", lookup)
+
+    results["second"] = await _add(parent["id"], idempotency_key="i36-ac7", **fields)
+
+    ids = await _parent_ids(stage_db, parent["id"])
+    new_id = results["first"]["subtasks"][-1]["id"]
+    assert len(ids) == 4
+    assert new_id in ids
+    assert await stage_db.find_one({"_id": new_id}) is not None
+    assert await stage_db.count_documents({"idempotency_key": "i36-ac7"}) == 1
+    assert [s["id"] for s in results["second"]["subtasks"]] == ids
+
+
+@pytest.mark.asyncio
+async def test_issue36_ac9_subtask_already_in_parent_returns_first_result_untouched(stage_db, subtask_infer_calls, frozen_now):
+    """issue-36 AC9：同一個 key 的子任務已經在主任務裡、created 是 5 分鐘以前 → 回傳第一次的結果，不刪文件、不新增。"""
+    parent = await _three_stage_parent(subtask_infer_calls)
+    first = await _add(parent["id"], idempotency_key="i36-ac9", title="新", priority="Low", duration=30)
+    await _set_created(stage_db, first["subtasks"][-1]["id"], ISSUE36_NOW - timedelta(minutes=30))
+    docs_before = await stage_db.count_documents({})
+
+    retry = await _add(parent["id"], idempotency_key="i36-ac9", title="新", priority="Low", duration=30)
+
+    assert [s["id"] for s in retry["subtasks"]] == [s["id"] for s in first["subtasks"]]
+    assert await stage_db.count_documents({}) == docs_before
+
+
+@pytest.mark.asyncio
+async def test_issue36_ac10_stale_residue_of_another_parent_still_reports_key_reused(stage_db, subtask_infer_calls, frozen_now):
+    """issue-36 AC10：殘留文件屬於另一個主任務、超過 5 分鐘 → 409 IDEMPOTENCY_KEY_REUSED；文件還在。"""
+    parent = await _three_stage_parent(subtask_infer_calls)
+    other = await _three_stage_parent(subtask_infer_calls)
+    await _insert_residue(stage_db, "i36-ac10-r", other["id"], "i36-ac10", ISSUE36_NOW - timedelta(minutes=30))
+
+    with pytest.raises(ConflictError) as exc_info:
+        await _add(parent["id"], idempotency_key="i36-ac10", title="新", priority="Low", duration=30)
+
+    assert exc_info.value.error_code == "IDEMPOTENCY_KEY_REUSED"
+    assert await stage_db.find_one({"_id": "i36-ac10-r"}) is not None

@@ -729,3 +729,21 @@ async def test_ac39_subtask_not_in_parent_order_is_hidden_everywhere():
     assert (await manual_task_crud.get_manual_task_by_id("ac39g-p", "alice"))["progress"] == {"done": 0, "total": 1}
     with pytest.raises(NotFoundError):
         await manual_task_crud.get_manual_task_by_id("ac39g-stray", "alice")
+
+
+# ---------- issue-36：刪殘留子任務文件只刪當初讀到的那一筆 ----------
+
+@pytest.mark.asyncio
+async def test_issue36_ac8_delete_stale_subtask_document_skips_replaced_document():
+    """issue-36 AC8：讀到舊文件之後、刪除之前，同一個 key 的文件被換成 created 是現在的另一筆 → 回傳沒刪到，新文件還在。"""
+    collection = manual_task_crud.database.db.manual_tasks
+    old = {
+        "id": "i36-old", "user_id": "alice", "idempotency_key": "k",
+        "created": datetime(2026, 12, 1, 11, 0, tzinfo=timezone.utc),
+    }
+    await collection.insert_one({
+        "_id": "i36-new", "user_id": "alice", "idempotency_key": "k", "created": datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc),
+    })
+
+    assert await manual_task_crud.delete_stale_subtask_document(old) is False
+    assert await collection.find_one({"_id": "i36-new"}) is not None

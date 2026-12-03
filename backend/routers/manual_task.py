@@ -15,7 +15,7 @@ from schemas.manual_task import (
     SubtaskInput,
 )
 from core.security import get_current_clerk_user
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 from core.rate_limit import consume_hourly_quota, limiter
 
@@ -29,6 +29,8 @@ SUBTASK_DELETE_CONFLICT_DETAIL = "另一個請求正在改動這個主任務的�
 # 建立任務與新增階段共用的 Gemini 次數（每小時）
 GEMINI_QUOTA_SCOPE = "gemini-task"
 GEMINI_REQUESTS_PER_HOUR = 10
+# 帶 key 的子任務文件沒放進主任務超過這段時間，視為失敗留下的殘留文件（Cloud Run 的請求時間上限）
+STALE_SUBTASK_AFTER = timedelta(minutes=5)
 
 
 def _adjustments_with_ids(adjustments: list[dict], stage_ids: list[str]) -> list[dict]:
@@ -198,7 +200,7 @@ async def add_subtask(
     user_id = clerk_user["sub"]
     task = await manual_task_crud.get_manual_task_by_id(task_id, user_id)
     if idempotency_key:
-        existing = await _subtask_result_for_key(task_id, user_id, idempotency_key)
+        existing = await _subtask_result_for_key(task_id, user_id, idempotency_key, delete_stale=True)
         if existing:
             return existing
     if task.get("parent_id"):
@@ -243,7 +245,14 @@ async def add_subtask(
     return {**await _with_subtasks(parent), "priority_adjustments": adjustments}
 
 
-async def _subtask_result_for_key(task_id: str, user_id: str, idempotency_key: str) -> dict | None:
+async def _subtask_result_for_key(
+    task_id: str, user_id: str, idempotency_key: str, delete_stale: bool = False,
+) -> dict | None:
+    """
+    用 key 找第一次新增的結果；找不到、或刪掉了殘留文件時回 None，呼叫端照新請求處理。
+
+    delete_stale 只有一開始的 key 檢查才傳 True：insert_subtask 撞到重複 key 之後找到的文件，是另一個請求剛寫入的。
+    """
     existing = await manual_task_crud.get_manual_task_by_idempotency_key(user_id, idempotency_key)
     if existing is None:
         return None
@@ -253,6 +262,12 @@ async def _subtask_result_for_key(task_id: str, user_id: str, idempotency_key: s
     result = await _with_subtasks(parent)
     # 子任務寫入了但還沒放進主任務的順序：同一個 key 的另一個請求還在處理
     if existing["id"] not in {s["id"] for s in result.get("subtasks", [])}:
+        created = existing.get("created")
+        # 沒有 created 時保守地不刪
+        if delete_stale and created and created <= datetime.now(timezone.utc) - STALE_SUBTASK_AFTER:
+            # 沒刪到代表另一個重送已經刪了；之後 insert_subtask 撞到重複 key 會走既有流程
+            await manual_task_crud.delete_stale_subtask_document(existing)
+            return None
         raise ConflictError("同一個請求還在處理中，請稍後再試", error_code="REQUEST_IN_PROGRESS")
     # 用這個階段存的清單，蓋掉主任務文件上一次建立時存的
     return {**result, "priority_adjustments": existing.get("priority_adjustments") or []}

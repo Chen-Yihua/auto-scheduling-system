@@ -132,7 +132,7 @@ issue 的「建議的驗收條件」也照這裡寫。
 規格名的寫法，照下面三種情況判斷：
 
 1. 有規格檔的（`/issue` 或 `/feature`）：寫規格檔名去掉 `.md`，例如 `issue-47-prettier-check AC1`、`fit-viewport-layout AC2`。`/issue` 也寫完整檔名，因為同一個 issue 可能有好幾份規格。
-2. `/issue` 走快速路徑的（短版規格在 PR 描述，沒有規格檔）：寫 `issue-<N>`，例如 `issue-178 AC3`。
+2. `/issue` 走快速路徑的（短版規格在 PR 描述，沒有規格檔）：寫 `issue-<N>`，例如 issue #210 走快速路徑時寫 `issue-210 AC1`（#210 是假設的編號）。
 3. `/feature` 走快速路徑的（短版規格在 PR 描述，沒有規格檔）：寫分支名稱，例如 `fix-toast-overlap AC1`。
 
 同一份規格的編號連續出現時，規格名只寫一次，例如 `issue-77-error-codes AC20、AC5`。換到另一份規格時再寫一次規格名，例如 `google-calendar-reauth AC5、issue-104-calendar-card-states AC16`。
@@ -141,10 +141,11 @@ issue 的「建議的驗收條件」也照這裡寫。
 
 ### 查沒寫規格名的舊編號
 
-1. `git blame -L <行號>,<行號> <測試檔>`，找到加入那一行的 commit。
+1. `git log -L <行號>,<行號>:<測試檔> --format='%h %s' -s`，輸出由新到舊，取最後一個（最早出現那個 AC 編號的 commit）。不用 `git blame`：它給的是最後改那一行的 commit，測試名稱後來被別的 PR 改過時會查到錯的規格。
 2. `gh pr list --search <commit> --state merged --json number`，找到那個 commit 所屬的 PR。
-3. `gh pr view <號碼> --json files --jq '.files[].path' | grep docs/specs/`，列出的規格檔就是那個 PR 的規格。列出多份時，開頭「PR」寫這個 PR 號碼的那份才是；其他份是這個 PR 順便修改的（例如把舊規格標成「已被取代」）。
-4. 沒有列出規格檔時，規格是 PR 描述裡的短版規格：`gh pr view <號碼> --json body`。
+3. `gh pr view <號碼> --json files --jq '.files[].path' | grep docs/specs/`，列出那個 PR 改的規格檔。
+4. 列出多份時，看每份規格開頭的「PR」欄位，寫這個 PR 號碼的那份才是；其他份是這個 PR 順便修改的（例如把舊規格標成「已被取代」）。
+5. 沒有列出規格檔時，規格是 PR 描述裡的短版規格：`gh pr view <號碼> --json body`。
 
 ## 核准後
 

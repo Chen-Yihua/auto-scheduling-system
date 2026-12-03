@@ -24,11 +24,11 @@ issue：[#109](https://github.com/Chen-Yihua/auto-scheduling-system/issues/109)
 1. 測試名稱、docstring、測試檔裡的註解寫到 AC 編號時，每個編號前面都寫所屬規格的名稱（簡稱「規格名」）。
 2. 規格名的寫法：
    1. 有規格檔的（`/issue` 或 `/feature`）：寫規格檔名去掉 `.md`，例如 `issue-47-prettier-check AC1`、`fit-viewport-layout AC2`。同一個 issue 可能有好幾份規格（例如 issue #47 有 `issue-47-prettier-semi.md` 與 `issue-47-prettier-check.md`），所以 `/issue` 也寫完整檔名。
-   2. 沒有規格檔、由 `/issue` 走快速路徑的：寫 `issue-<N>`，例如 `issue-178 AC3`。
+   2. 沒有規格檔、由 `/issue` 走快速路徑的：寫 `issue-<N>`，例如 issue #210 走快速路徑時寫 `issue-210 AC1`（#210 是假設的編號）。
    3. 沒有規格檔、由 `/feature` 走快速路徑的：寫分支名稱。
 3. 同一份規格的編號連續出現時，規格名只寫一次，例如 `issue-77-error-codes AC20、AC5`；換到另一份規格時再寫一次規格名，例如 `google-calendar-reauth AC5、issue-104-calendar-card-states AC16`。
 4. 規則只套用在之後新寫或修改的測試；既有測試的 AC 編號不追改。
-5. 文件寫出怎麼查沒寫規格名的舊編號：用 `git blame` 找到加入那一行的 commit，再找那個 commit 所屬的 PR，看 PR 的規格。
+5. 文件寫出怎麼查沒寫規格名的舊編號：找到加入那個 AC 編號的 commit，再找那個 commit 所屬的 PR，看 PR 的規格。
 6. 完整規則寫在 `docs/specs/README.md`。
 7. `backend/tests/README.md`「每個測試的說明寫法」與 `frontend/README.md`「測試」各加一句，連到 `docs/specs/README.md` 的規則。
 8. `.claude/agents/feature-implementer.md` 步驟 2 改成：測試名稱或 docstring 要寫出規格名與 AC 編號，連到 `docs/specs/README.md` 的規則。
@@ -40,7 +40,7 @@ issue：[#109](https://github.com/Chen-Yihua/auto-scheduling-system/issues/109)
 ## 假設
 1. 規則放在 `docs/specs/README.md`「測試對應」之後，新開一節，例如「測試裡的 AC 編號」，因為 AC 編號是這份文件定義的。
 2. `/feature` 快速路徑寫分支名稱，是因為短版規格只在 PR 描述裡，用 `gh pr list --head <分支> --state all --json number` 找得到 PR。
-3. 查舊編號的方法：用 `git blame` 加 `gh pr list --search <commit> --state merged` 找到 PR，再用 `gh pr view <號碼> --json files` 看 PR 改了哪個 `docs/specs/` 的檔案；沒有規格檔時看 PR 描述。不靠分支名稱對檔名，因為分支名稱和規格檔名常對不上（例如 PR #22 分支 `fix/google-calendar-reauth`、規格 `google-calendar-reauth.md`）。不寫腳本。
+3. 查舊編號的方法：用 `git log -L <行號>,<行號>:<測試檔>` 列出改過那一行的 commit，取最早出現那個 AC 編號的 commit（不用 `git blame`：它給的是最後改那一行的 commit，測試名稱後來被別的 PR 改過時會查到錯的規格）；再用 `gh pr list --search <commit> --state merged` 找到 PR，再用 `gh pr view <號碼> --json files` 看 PR 改了哪個 `docs/specs/` 的檔案；沒有規格檔時看 PR 描述。不靠分支名稱對檔名，因為分支名稱和規格檔名常對不上（例如 PR #22 分支 `fix/google-calendar-reauth`、規格 `google-calendar-reauth.md`）。不寫腳本。
 
 ## 驗收條件
 | # | 需求 | 條件 |
@@ -74,6 +74,7 @@ issue：[#109](https://github.com/Chen-Yihua/auto-scheduling-system/issues/109)
 | 日期 | 修改 | 原因 | 確認者 |
 |---|---|---|---|
 | 2026-12-03 | AC2：有規格檔時一律寫檔名去掉 `.md`（`/issue` 也是），只有快速路徑寫 `issue-<N>` 或分支名稱 | 實作審查第 1 輪 #2：同一個 issue 有多份規格時 `issue-<N>` 分不出是哪一份，開發者選 B → 需求 2、3（例子）、AC2；檢查過 AC1、AC3～AC8 不用改，AC3 的例子跟著需求 3 換 | 開發者 |
+| 2026-12-03 | 需求 2 第 2 點的例子 `issue-178 AC3` 改成假設的 `issue-210 AC1`；需求 5 不再指定 `git blame` | 實作審查第 2 輪：#2 issue #178 有規格檔，例子和第 1 點矛盾，開發者確認改成寫明是假設的編號；#1 `git blame` 會查到最後改那一行的 PR，改用 `git log -L`（假設 3），需求 5 的意思不變 → 需求 2、5、假設 3；檢查過 AC1～AC8 的條件不用改 | 開發者 |
 
 ## 請你決定
 無

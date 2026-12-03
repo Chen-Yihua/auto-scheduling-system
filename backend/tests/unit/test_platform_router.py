@@ -132,7 +132,8 @@ async def test_temporary_failure_without_old_data(monkeypatch, error, error_code
 @pytest.mark.parametrize("error_code, auth_error", [("REAUTH_REQUIRED", True), ("UPSTREAM_ERROR", False)])
 async def test_failure_with_old_data_returns_stale_items(monkeypatch, error_code, auth_error):
     """AC27：抓取失敗但有舊資料 → 回舊資料，帶 X-Data-Stale: true；只有憑證失效另外帶 X-Auth-Error。"""
-    await link_github(last_synced_at=SYNCED_AT)
+    # 真實流程在回傳失敗前已把 error_code 寫進資料庫，這裡的假 sync_account 不寫，所以預先放好
+    await link_github(last_synced_at=SYNCED_AT, last_sync_error_code=error_code)
     await db.github_issues.insert_one({"id": 1, "platform_title": "舊資料", "user_id": USER})
     monkeypatch.setattr(platform_router, "sync_account", _sync_returning(_failed(NonRetryableError("x", error_code=error_code), error_code)))
 

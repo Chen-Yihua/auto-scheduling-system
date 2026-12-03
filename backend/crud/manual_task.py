@@ -340,6 +340,22 @@ async def delete_subtask_document(subtask: dict) -> None:
     await database.get_db().manual_tasks.delete_one({"_id": subtask["id"], "user_id": subtask["user_id"]})
 
 
+async def delete_stale_subtask_document(subtask: dict) -> bool:
+    """
+    刪掉帶著 Idempotency-Key 的殘留子任務文件（不在主任務 subtask_ids 裡）；回傳有沒有刪到。
+
+    參數：
+    - subtask：當初讀到的文件，至少要有 id、user_id、idempotency_key、created。
+
+    filter 帶 idempotency_key 與 created：文件被同一個 key 的另一筆新文件換掉時，不會刪到新的。
+    """
+    result = await database.get_db().manual_tasks.delete_one({
+        "_id": subtask["id"], "user_id": subtask["user_id"],
+        "idempotency_key": subtask["idempotency_key"], "created": subtask["created"],
+    })
+    return result.deleted_count > 0
+
+
 async def delete_parent_with_subtasks(parent_id: str, user_id: str) -> None:
     """
     刪掉主任務，以及 parent_id 是這個主任務的所有子任務文件。

@@ -31,6 +31,7 @@ GEMINI_QUOTA_SCOPE = "gemini-task"
 GEMINI_REQUESTS_PER_HOUR = 10
 # 帶 key 的子任務文件沒放進主任務超過這段時間，視為失敗留下的殘留文件（Cloud Run 的請求時間上限）
 STALE_SUBTASK_AFTER = timedelta(minutes=5)
+KEY_REUSED_MESSAGE = "這個 Idempotency-Key 已經用在其他請求"
 
 
 def _adjustments_with_ids(adjustments: list[dict], stage_ids: list[str]) -> list[dict]:
@@ -118,7 +119,16 @@ async def _create_with_subtasks(task_input: ManualTaskInput, user_id: str, idemp
     subtask_docs = [{**_subtask_doc(s, user_id, now), "parent_id": parent_id} for s in subtasks]
     parent["priority_adjustments"] = _adjustments_with_ids(adjusted, [doc["_id"] for doc in subtask_docs])
     # 撞上同一個 key 時 crud 回傳的是先寫入的那筆，清單也是那筆存的，不能用這次算的蓋掉
-    return await manual_task_crud.create_manual_task_with_subtasks(parent, subtask_docs, idempotency_key)
+    return _reject_stage_result(
+        await manual_task_crud.create_manual_task_with_subtasks(parent, subtask_docs, idempotency_key)
+    )
+
+
+def _reject_stage_result(task: dict) -> dict:
+    """用 key 找到的文件有 parent_id，代表這個 key 是新增階段用的，不是建立任務。"""
+    if task.get("parent_id"):
+        raise ConflictError(KEY_REUSED_MESSAGE, error_code="IDEMPOTENCY_KEY_REUSED")
+    return task
 
 
 async def _with_subtasks(task: dict) -> dict:
@@ -144,7 +154,7 @@ async def create_manual_task(
     if idempotency_key:
         existing = await manual_task_crud.get_manual_task_by_idempotency_key(clerk_user["sub"], idempotency_key)
         if existing:
-            return await _with_subtasks(existing)
+            return await _with_subtasks(_reject_stage_result(existing))
 
     if taskInput.subtasks is not None:
         return await _create_with_subtasks(taskInput, clerk_user["sub"], idempotency_key)
@@ -179,8 +189,7 @@ async def create_manual_task(
     )
 
     logger.debug("Creating manual task: %s (inferred_fields=%s)", task.title, inferred_fields)
-    new_task = await manual_task_crud.create_manual_task(task, idempotency_key)
-    return new_task
+    return _reject_stage_result(await manual_task_crud.create_manual_task(task, idempotency_key))
 
 
 @router.post("/{task_id}/subtasks", response_model=ManualTaskWithSubtasksOut, status_code=201)
@@ -257,7 +266,7 @@ async def _subtask_result_for_key(
     if existing is None:
         return None
     if existing.get("parent_id") != task_id:
-        raise ConflictError("這個 Idempotency-Key 已經用在其他請求", error_code="IDEMPOTENCY_KEY_REUSED")
+        raise ConflictError(KEY_REUSED_MESSAGE, error_code="IDEMPOTENCY_KEY_REUSED")
     parent = await manual_task_crud.get_manual_task_by_id(task_id, user_id)
     result = await _with_subtasks(parent)
     # 子任務寫入了但還沒放進主任務的順序：同一個 key 的另一個請求還在處理

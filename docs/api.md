@@ -62,7 +62,7 @@
 
 | 方法 | 路徑 | 登入 | Request | Response | 說明 |
 |---|---|---|---|---|---|
-| POST | `/manual-tasks/` | ✅ | `ManualTaskInput`，header `Idempotency-Key`（選填） | `ManualTaskWithSubtasksOut`（201） | priority / duration 未填時由 AI 推估；帶 `subtasks`（1～10 個）時建立主任務和依序編號的子任務，整批只算一次請求；限流 20/分；另外會呼叫 AI 的請求（有 priority 或 duration 沒填，帶子任務時任何一個子任務沒填）每個使用者每小時 10 次，和新增子任務共用，超過回 429 `RATE_LIMITED`，不建立任務 |
+| POST | `/manual-tasks/` | ✅ | `ManualTaskInput`，header `Idempotency-Key`（選填） | `ManualTaskWithSubtasksOut`（201） | priority / duration 未填時由 AI 推估；帶 `subtasks`（1～10 個）時建立主任務和依序編號的子任務，整批只算一次請求；限流 20/分；另外會呼叫 AI 的請求（有 priority 或 duration 沒填，帶子任務時任何一個子任務沒填）每個使用者每小時 10 次，和新增子任務共用，超過回 429 `RATE_LIMITED`，不建立任務；相同 `Idempotency-Key` 重送回傳第一次的結果；key 已用在新增子任務回 409 `IDEMPOTENCY_KEY_REUSED` |
 | POST | `/manual-tasks/{task_id}/subtasks` | ✅ | `SubtaskCreate`，header `Idempotency-Key`（選填） | `ManualTaskWithSubtasksOut`（201） | 在 `position`（預設最後）插入子任務；對一般任務新增時它會變成主任務；相同 `Idempotency-Key` 重送回傳第一次的結果；相同 key 的子任務沒有加進主任務時回 409 `REQUEST_IN_PROGRESS`，放超過 5 分鐘後重送會重新新增；限流 20/分；新的子任務有 priority 或 duration 沒填時，和建立任務共用每小時 10 次的 AI 次數 |
 | GET | `/manual-tasks/me` | ✅ | — | `list[ManualTaskOut]` | 沒有任務回空陣列；主任務和子任務各一筆，主任務的狀態與進度依子任務計算 |
 | GET | `/manual-tasks/{task_id}` | ✅ | — | `ManualTaskOut` | 只能查自己的 |

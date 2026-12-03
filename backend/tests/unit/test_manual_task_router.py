@@ -34,7 +34,7 @@ def created_tasks(monkeypatch):
 
     async def fake_create(task, idempotency_key=None):
         saved.append(task)
-        return task
+        return task.model_dump()
 
     monkeypatch.setattr(manual_task_router.manual_task_crud, "create_manual_task", fake_create)
     return saved
@@ -1451,3 +1451,102 @@ async def test_issue36_ac10_stale_residue_of_another_parent_still_reports_key_re
 
     assert exc_info.value.error_code == "IDEMPOTENCY_KEY_REUSED"
     assert await stage_db.find_one({"_id": "i36-ac10-r"}) is not None
+
+
+# ---------- issue-118：建立任務碰到已用在新增階段的 key 回 409 ----------
+
+async def _stage_added_with_key(subtask_infer_calls, key):
+    parent = await _three_stage_parent(subtask_infer_calls)
+    await _add(parent["id"], idempotency_key=key, title="新階段", priority="Low", duration=30)
+    return parent
+
+
+async def _unique_key_index():
+    # 測試用的記憶體資料庫不會自己建 core/database.py 的唯一索引，要靠它才撞得到重複的 key
+    await db.manual_tasks.create_index(
+        [("user_id", 1), ("idempotency_key", 1)], unique=True,
+        partialFilterExpression={"idempotency_key": {"$type": "string"}},
+    )
+
+
+async def _user_doc_count_118():
+    return await db.manual_tasks.count_documents({"user_id": STAGE_USER["sub"]})
+
+
+async def _create_plain(key):
+    return await manual_task_router.create_manual_task(
+        request=MagicMock(), taskInput=_task_input(), clerk_user=STAGE_USER, idempotency_key=key,
+    )
+
+
+@pytest.mark.asyncio
+async def test_issue118_ac1_create_with_key_used_by_add_stage_returns_409(stage_db, subtask_infer_calls):
+    """issue-118 AC1：key 已經用在新增階段 → 建立任務回 409 IDEMPOTENCY_KEY_REUSED，不建立任務、不呼叫 AI。"""
+    await _stage_added_with_key(subtask_infer_calls, "k118")
+    before = await _user_doc_count_118()
+    calls_before = len(subtask_infer_calls["calls"])
+
+    with pytest.raises(ConflictError) as exc:
+        await manual_task_router.create_manual_task(
+            request=MagicMock(), taskInput=_task_input(priority=None, duration=None), clerk_user=STAGE_USER,
+            idempotency_key="k118",
+        )
+
+    assert exc.value.error_code == "IDEMPOTENCY_KEY_REUSED"
+    assert await _user_doc_count_118() == before
+    assert len(subtask_infer_calls["calls"]) == calls_before
+
+
+@pytest.mark.asyncio
+async def test_issue118_ac2_create_with_subtasks_and_key_used_by_add_stage_returns_409(stage_db, subtask_infer_calls):
+    """issue-118 AC2：帶 subtasks 一次建立時，key 已經用在新增階段 → 同 AC1。"""
+    await _stage_added_with_key(subtask_infer_calls, "k118")
+    before = await _user_doc_count_118()
+    calls_before = len(subtask_infer_calls["calls"])
+
+    with pytest.raises(ConflictError) as exc:
+        await _create_staged([_sub("一", duration=30)], idempotency_key="k118")
+
+    assert exc.value.error_code == "IDEMPOTENCY_KEY_REUSED"
+    assert await _user_doc_count_118() == before
+    assert len(subtask_infer_calls["calls"]) == calls_before
+
+
+@pytest.mark.asyncio
+async def test_issue118_ac3_same_key_resend_of_plain_create_returns_first_task(stage_db):
+    """issue-118 AC3：同一個 key 重送同一個一般建立請求 → 回傳第一次建立的任務（帶 subtasks 的情況見 test_retry_with_same_idempotency_key_returns_first_parent_with_subtasks）。"""
+    first = await _create_plain("k118-plain")
+    second = await _create_plain("k118-plain")
+
+    assert second["id"] == first["id"]
+    assert await _user_doc_count_118() == 1
+
+
+@pytest.mark.asyncio
+async def test_issue118_ac4_concurrent_plain_create_losing_to_add_stage_returns_409(stage_db, subtask_infer_calls, monkeypatch):
+    """issue-118 AC4：建立任務查 key 時找不到，寫入時撞到新增階段已用的 key → 409，不回傳那筆子任務，不留下這次的文件。"""
+    await _unique_key_index()
+    await _stage_added_with_key(subtask_infer_calls, "k118")
+    before = await _user_doc_count_118()
+    _first_key_lookup_misses(monkeypatch)
+
+    with pytest.raises(ConflictError) as exc:
+        await _create_plain("k118")
+
+    assert exc.value.error_code == "IDEMPOTENCY_KEY_REUSED"
+    assert await _user_doc_count_118() == before
+
+
+@pytest.mark.asyncio
+async def test_issue118_ac4_concurrent_create_with_subtasks_losing_to_add_stage_returns_409(stage_db, subtask_infer_calls, monkeypatch):
+    """issue-118 AC4：帶 subtasks 的一次建立同樣情況 → 409，這次寫入的主任務與子任務都被清掉。"""
+    await _unique_key_index()
+    await _stage_added_with_key(subtask_infer_calls, "k118")
+    before = await _user_doc_count_118()
+    _first_key_lookup_misses(monkeypatch)
+
+    with pytest.raises(ConflictError) as exc:
+        await _create_staged([_sub("一", duration=30)], idempotency_key="k118")
+
+    assert exc.value.error_code == "IDEMPOTENCY_KEY_REUSED"
+    assert await _user_doc_count_118() == before

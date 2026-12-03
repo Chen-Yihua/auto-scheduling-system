@@ -56,7 +56,7 @@ def fake_task_out_updated():
 @patch("crud.manual_task.create_manual_task", new_callable=AsyncMock)
 async def test_create_manual_task_success(mock_create_manual_task, mock_infer, fake_task_input, fake_task_out, logged_in_user):
     """POST /manual-tasks/：建立任務成功；priority 和 duration 都填了，就不該去問 LLM 推斷。"""
-    mock_create_manual_task.return_value = fake_task_out
+    mock_create_manual_task.return_value = fake_task_out.model_dump()
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
         response = await ac.post("/manual-tasks/", json=fake_task_input.model_dump())
@@ -71,7 +71,7 @@ async def test_create_manual_task_success(mock_create_manual_task, mock_infer, f
 @patch("crud.manual_task.create_manual_task", new_callable=AsyncMock)
 async def test_create_manual_task_ignores_client_supplied_user_id(mock_create_manual_task, fake_task_input, fake_task_out, logged_in_user):
     """建立任務時，就算請求裡帶了別人的 user_id，任務的擁有者仍是登入者本人。"""
-    mock_create_manual_task.return_value = fake_task_out
+    mock_create_manual_task.return_value = fake_task_out.model_dump()
     payload = fake_task_input.model_dump()
     payload["user_id"] = "someone_else"  # 冒充別人
 

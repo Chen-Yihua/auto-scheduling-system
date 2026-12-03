@@ -44,7 +44,7 @@
   - 成功時回傳最新的項目。
   - 失敗時有舊資料就退回舊資料，並帶 `X-Data-Stale: true`；憑證失效另外帶 `X-Auth-Error: true`。
   - 失敗時沒有舊資料，照失敗的原因回錯誤，例如尚未連結 409 `NOT_LINKED`、憑證失效或無法解密 409 `REAUTH_REQUIRED`、平台故障 502、限流 503、逾時 504。
-  - 等不到寫入鎖（同一個帳號的另一次同步正在寫入）時同樣退回舊資料；沒有舊資料回 503 `SERVICE_UNAVAILABLE`。
+  - 等不到寫入鎖（同一個帳號的另一次同步正在寫入）時同樣退回舊資料，`X-Auth-Error` 照最近一次同步結果；沒有舊資料回 503 `SERVICE_UNAVAILABLE`。
   - 被比較晚開始的同步取代時，回資料庫目前的項目。
 - 這三個 header 跨來源也讀得到。
 - 回應的每筆項目只含平台來的欄位（`platform_` 開頭，或沒有對應系統欄位的平台原名），不含使用者設定的 `priority`、`duration`、`due_date`、`sort_order`、`calendar_event_id`、`done`、`completed_at`、`scheduled_start`、`scheduled_end`；使用者設定的值由 `/schedule/tasks` 提供（[ADR 0006](decisions/0006-platform-field-prefix.md)）。立即同步成功時，回應的值和這次寫進資料庫的相同。

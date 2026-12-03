@@ -90,10 +90,8 @@ async def _stale_or_raise(platform: PlatformAdapter, user_id: str, response: Res
 
     response.headers["X-Data-Stale"] = "true"
     account = await find_linked_account(user_id, platform.name)
-    if account and account.get("last_synced_at"):
-        response.headers["X-Synced-At"] = account["last_synced_at"].isoformat()
-    if result.error_code == "REAUTH_REQUIRED":
-        response.headers["X-Auth-Error"] = "true"
+    if account:
+        _set_sync_status_headers(response, account)
     return old_items
 
 

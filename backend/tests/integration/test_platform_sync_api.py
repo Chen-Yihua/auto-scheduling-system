@@ -294,6 +294,37 @@ async def test_lock_wait_timeout(monkeypatch, logged_in_user, has_old_data):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "last_error_code, expect_auth_error",
+    [("REAUTH_REQUIRED", True), (None, False)],
+    ids=["ac1-reauth-required", "ac2-no-reauth"],
+)
+async def test_issue_101_lock_timeout_auth_error_follows_db(monkeypatch, logged_in_user, last_error_code, expect_auth_error):
+    """issue-101 AC1、AC2：等不到寫入鎖而退回舊資料時，X-Auth-Error 照資料庫記的最近一次同步結果：REAUTH_REQUIRED 才帶。"""
+    platform, fields, db_item, fetched = PLATFORM_CASES[0].values
+    monkeypatch.setattr(account_sync, "LOCK_WAIT_SECONDS", 0.05)
+    monkeypatch.setattr(account_sync, "LOCK_POLL_SECONDS", 0.01)
+    await link_account(platform.name, fields)
+    await _set_account(platform, {
+        "sync_lock_owner": "someone-else", "sync_lock_until": datetime.now(timezone.utc) + timedelta(minutes=5),
+        "last_sync_error_code": last_error_code, "last_synced_at": SYNCED_AT,
+    })
+    await reset_items(platform.collection, db_item)
+    _fetch_returns(monkeypatch, platform, [fetched])
+
+    res = await _request("POST", platform.sync_route_path)
+
+    assert res.status_code == 200
+    assert res.headers["X-Data-Stale"] == "true"
+    assert res.headers["X-Synced-At"] == SYNCED_AT.isoformat()
+    assert [i["platform_title"] for i in res.json()] == ["資料庫"]
+    if expect_auth_error:
+        assert res.headers["X-Auth-Error"] == "true"
+    else:
+        assert "X-Auth-Error" not in res.headers
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("platform, fields, _, __", PLATFORM_CASES)
 async def test_undecryptable_credentials_keep_sync_result(monkeypatch, logged_in_user, platform, fields, _, __):
     """AC60：POST 解不開憑證時回 REAUTH_REQUIRED，不改這個帳號的同步結果與 sync_started_at。"""

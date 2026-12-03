@@ -11,13 +11,14 @@ let useGoogleCalendar: (typeof import('~/composables/useGoogleCalendar'))['useGo
 const clerk = vi.hoisted(() => ({
   userId: null as unknown as Ref<string | null>,
   isLoaded: { value: true },
+  getToken: vi.fn(),
 }));
 vi.mock('@clerk/vue', async () => {
   const { ref } = await import('vue');
   clerk.userId = ref<string | null>('user_a');
   return {
     useAuth: () => ({
-      getToken: { value: vi.fn().mockResolvedValue('jwt-token') },
+      getToken: { value: (...args: unknown[]) => clerk.getToken(...args) },
       isLoaded: clerk.isLoaded,
       userId: clerk.userId,
     }),
@@ -59,6 +60,7 @@ describe('useGoogleCalendar composable', () => {
   beforeEach(async () => {
     fetchSpy = vi.fn();
     toastSpy.add.mockClear();
+    clerk.getToken = vi.fn().mockResolvedValue('jwt-token');
     vi.resetModules();
     ({ useGoogleCalendar } = await import('~/composables/useGoogleCalendar'));
     if (clerk.userId) clerk.userId.value = 'user_a';
@@ -331,6 +333,131 @@ describe('useGoogleCalendar composable', () => {
     expect(ctx.calendarIds.value).toEqual([]);
     expect(ctx.isConnected.value).toBe(false);
     expect(ctx.unavailable.value).toBe(true);
+  });
+
+  describe('issue-105-calendar-owner-switch：換使用者時不沿用前一個使用者還沒回來的查詢', () => {
+    const deferred = <T>() => {
+      let resolve!: (value: T) => void;
+      let reject!: (reason: unknown) => void;
+      const promise = new Promise<T>((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      return { promise, resolve, reject };
+    };
+    const withPrimary = [{ id: 'cal_a', summary: 'A 的行事曆', primary: true }];
+
+    // 照實際的登出再登入換人
+    const switchToB = async () => {
+      clerk.userId.value = null;
+      await nextTick();
+      clerk.userId.value = 'user_b';
+      await nextTick();
+    };
+
+    const expectNoResultYet = (ctx: ReturnType<typeof useGoogleCalendar>) => {
+      expect(ctx.awaitingFirstResult.value).toBe(true);
+      expect(ctx.calendarIds.value).toEqual([]);
+      expect(ctx.primaryCalendarId.value).toBe('');
+      expect(ctx.isConnected.value).toBe(false);
+      expect(ctx.unavailable.value).toBe(false);
+    };
+
+    type Stage = 'token' | 'status' | 'calendars';
+    // A 的查詢停在 stage；讓回傳的 d resolve 或 reject，查詢才往下走
+    const startStuckA = async (ctx: ReturnType<typeof useGoogleCalendar>, stage: Stage) => {
+      const d = deferred<unknown>();
+      if (stage === 'token') clerk.getToken.mockReturnValueOnce(d.promise);
+      if (stage === 'status') fetchSpy.mockReturnValueOnce(d.promise);
+      if (stage === 'calendars') {
+        fetchSpy.mockResolvedValueOnce({ connected: true });
+        fetchSpy.mockReturnValueOnce(d.promise);
+      }
+      const call = ctx.fetchGoogleCalendars();
+      if (stage === 'token')
+        await vi.waitFor(() => expect(clerk.getToken).toHaveBeenCalledTimes(1));
+      if (stage === 'status') await vi.waitFor(() => expect(callsTo('/oauth/status')).toBe(1));
+      if (stage === 'calendars')
+        await vi.waitFor(() => expect(callsTo('/oauth/calendars')).toBe(1));
+      return { call, d };
+    };
+
+    it('issue-105-calendar-owner-switch AC1、AC5：A 的 /oauth/calendars 還沒回來就換成 B，A 的結果回來後 B 的狀態不變，A 的呼叫拿到 unknown', async () => {
+      const ctx = useGoogleCalendar();
+      const { call, d } = await startStuckA(ctx, 'calendars');
+      await switchToB();
+
+      d.resolve({ items: withPrimary });
+
+      expect(await call).toBe('unknown');
+      expectNoResultYet(ctx);
+    });
+
+    it.each<[string, Stage, (d: ReturnType<typeof deferred<unknown>>) => void]>([
+      ['等 token，之後回空值', 'token', (d) => d.resolve('')],
+      [
+        '等 token，之後回 token 並查詢成功',
+        'token',
+        (d) => {
+          fetchSpy.mockResolvedValueOnce({ connected: true });
+          fetchSpy.mockResolvedValueOnce({ items: withPrimary });
+          d.resolve('jwt-token');
+        },
+      ],
+      [
+        '等 /oauth/status，之後回 connected 並查詢成功',
+        'status',
+        (d) => {
+          fetchSpy.mockResolvedValueOnce({ items: withPrimary });
+          d.resolve({ connected: true });
+        },
+      ],
+      ['等 /oauth/status，之後回未連接', 'status', (d) => d.resolve({ connected: false })],
+      ['等 /oauth/status，之後失敗', 'status', (d) => d.reject(new Error('網路爆炸'))],
+      ['等 /oauth/calendars，之後成功', 'calendars', (d) => d.resolve({ items: withPrimary })],
+      [
+        '等 /oauth/calendars，之後回 NOT_LINKED',
+        'calendars',
+        (d) => d.reject(apiError('NOT_LINKED')),
+      ],
+      [
+        '等 /oauth/calendars，之後回 REAUTH_REQUIRED',
+        'calendars',
+        (d) => d.reject(apiError('REAUTH_REQUIRED')),
+      ],
+      ['等 /oauth/calendars，之後回 5xx', 'calendars', (d) => d.reject(httpError(500))],
+    ])(
+      'issue-105-calendar-owner-switch AC2、AC5：A 的查詢%s，期間換成 B → B 的狀態不變，A 的呼叫拿到 unknown',
+      async (_, stage, settle) => {
+        const ctx = useGoogleCalendar();
+        const { call, d } = await startStuckA(ctx, stage);
+        await switchToB();
+
+        settle(d);
+
+        expect(await call).toBe('unknown');
+        expectNoResultYet(ctx);
+      },
+    );
+
+    it('issue-105-calendar-owner-switch AC3、AC4、AC5：A 的查詢還在進行時換成 B，B 發出自己的請求；A 比 B 晚回來也不蓋掉 B 的結果', async () => {
+      const ctx = useGoogleCalendar();
+      const { call: callA, d } = await startStuckA(ctx, 'calendars');
+      await switchToB();
+
+      fetchSpy.mockResolvedValueOnce({ connected: false });
+      const callB = ctx.fetchGoogleCalendars();
+      await vi.waitFor(() => expect(callsTo('/oauth/status')).toBe(2));
+
+      expect(await callB).toBe('not_linked');
+      d.resolve({ items: withPrimary });
+
+      expect(await callA).toBe('unknown');
+      expect(ctx.isConnected.value).toBe(false);
+      expect(ctx.calendarIds.value).toEqual([]);
+      expect(ctx.primaryCalendarId.value).toBe('');
+      expect(ctx.awaitingFirstResult.value).toBe(false);
+    });
   });
 
   describe('第一次查詢還沒有結果（awaitingFirstResult）', () => {

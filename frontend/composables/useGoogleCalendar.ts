@@ -67,7 +67,7 @@ const useGoogleCalendarImpl = () => {
     calendarReloadToken.value++;
   };
 
-  // 只有發出時的連接次數還是最新的，結果才寫回狀態：重新連接前發出的請求比較晚回來時，不能蓋掉新的結果
+  // 只有發出時的連接次數與使用者都沒變，結果才寫回狀態：重新連接前、或換使用者前發出的請求比較晚回來時，不能蓋掉新的結果
   const loadCalendars = async (isCurrent: () => boolean): Promise<GoogleConnectionCheck> => {
     try {
       if (!isLoaded.value) return 'unknown';
@@ -142,15 +142,23 @@ const useGoogleCalendarImpl = () => {
   };
 
   // 首頁和帳號設定掛載時都會呼叫；同時進行的呼叫共用一個請求，才不會重複發請求。
-  // 重新連接後（連接次數變了）要重新發請求，不能沿用連接前的
-  let inFlight: { count: number; promise: Promise<GoogleConnectionCheck> } | null = null;
+  // 重新連接後（連接次數變了）、或換了使用者，都要重新發請求，不能沿用前面的
+  let inFlight: {
+    count: number;
+    user: string | null;
+    promise: Promise<GoogleConnectionCheck>;
+  } | null = null;
   const fetchGoogleCalendars = (): Promise<GoogleConnectionCheck> => {
     const count = connectedCount.value;
-    if (inFlight?.count === count) return inFlight.promise;
+    const user = userId?.value ?? null;
+    if (inFlight?.count === count && inFlight.user === user) return inFlight.promise;
 
     const current = {
       count,
-      promise: loadCalendars(() => connectedCount.value === count).finally(() => {
+      user,
+      promise: loadCalendars(
+        () => connectedCount.value === count && (userId?.value ?? null) === user,
+      ).finally(() => {
         if (inFlight === current) inFlight = null;
       }),
     };

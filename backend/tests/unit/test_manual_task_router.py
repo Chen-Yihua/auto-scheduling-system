@@ -1480,11 +1480,10 @@ async def _create_plain(key):
 
 
 @pytest.mark.asyncio
-async def test_issue118_ac1_create_with_key_used_by_add_stage_returns_409(stage_db, subtask_infer_calls):
+async def test_issue118_ac1_create_with_key_used_by_add_stage_returns_409(stage_db, subtask_infer_calls, infer_calls):
     """issue-118 AC1：key 已經用在新增階段 → 建立任務回 409 IDEMPOTENCY_KEY_REUSED，不建立任務、不呼叫 AI。"""
     await _stage_added_with_key(subtask_infer_calls, "k118")
     before = await _user_doc_count_118()
-    calls_before = len(subtask_infer_calls["calls"])
 
     with pytest.raises(ConflictError) as exc:
         await manual_task_router.create_manual_task(
@@ -1494,7 +1493,7 @@ async def test_issue118_ac1_create_with_key_used_by_add_stage_returns_409(stage_
 
     assert exc.value.error_code == "IDEMPOTENCY_KEY_REUSED"
     assert await _user_doc_count_118() == before
-    assert len(subtask_infer_calls["calls"]) == calls_before
+    assert infer_calls == []
 
 
 @pytest.mark.asyncio

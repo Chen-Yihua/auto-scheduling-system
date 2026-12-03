@@ -160,9 +160,13 @@ function useTaskFormImpl() {
   const showSubtaskDraft = ref(false);
   const subtaskDraft = reactive({ ...emptySubtaskDraft(), position: 1 });
 
+  // 和建立任務的 idempotencyKey 分開：兩個入口共用同一個 key，後端會回 409 IDEMPOTENCY_KEY_REUSED
+  let addSubtaskKey = crypto.randomUUID();
+
   function startAddSubtask(position?: number) {
     const task = editing_task.value;
     if (!task) return;
+    addSubtaskKey = crypto.randomUUID();
     Object.assign(subtaskDraft, emptySubtaskDraft());
     subtaskDraft.position = position ?? editingSubtasks.value.length + 1;
     // 一般任務拆成階段時，原本的優先序和時長會被清空，先帶到第 1 個階段
@@ -479,7 +483,7 @@ function useTaskFormImpl() {
         {
           method: 'POST',
           body: { ...subtaskPayload(subtaskDraft), position: subtaskDraft.position },
-          headers: { Authorization: `Bearer ${token}` },
+          headers: { Authorization: `Bearer ${token}`, 'Idempotency-Key': addSubtaskKey },
         },
       );
       const added = findAddedStage(result, knownIds);

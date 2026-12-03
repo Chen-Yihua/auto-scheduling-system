@@ -536,6 +536,78 @@ describe('useTaskForm', () => {
     expect(keys[1]).not.toBe(keys[0]);
   });
 
+  describe('新增階段的 Idempotency-Key（issue-38）', () => {
+    const subtaskKeys = () =>
+      fetchSpy.mock.calls
+        .filter(([url, options]) => options?.method === 'POST' && String(url).endsWith('/subtasks'))
+        .map(([, options]) => options.headers['Idempotency-Key']);
+
+    function openDraft(ctx: ReturnType<typeof useTaskForm>) {
+      ctx.startAddSubtask();
+      ctx.subtaskDraft.title = '新階段';
+      ctx.subtaskDraft.priority = 'High';
+      ctx.subtaskDraft.duration = '30';
+    }
+
+    it('issue-38 AC1：新增階段失敗後在同一個草稿重送，兩次請求帶同一個 Idempotency-Key', async () => {
+      const ctx = useTaskForm();
+      ctx.startEditTask(parentTask(2));
+      openDraft(ctx);
+      fetchSpy.mockRejectedValueOnce(new Error('timeout'));
+      vi.spyOn(console, 'error').mockImplementationOnce(() => {});
+
+      await ctx.onAddSubtask();
+      await ctx.onAddSubtask();
+
+      const keys = subtaskKeys();
+      expect(keys).toHaveLength(2);
+      expect(keys[0]).toBeTruthy();
+      expect(keys[1]).toBe(keys[0]);
+    });
+
+    it('issue-38 AC2：新增階段成功後再打開草稿新增下一個，Idempotency-Key 不同', async () => {
+      const ctx = useTaskForm();
+      ctx.startEditTask(parentTask(2));
+      const mockAddSuccess = () => {
+        fetchSpy.mockResolvedValueOnce({
+          id: parentTask(2).id,
+          is_parent: true,
+          subtasks: [],
+          priority_adjustments: [],
+        });
+        fetchSpy.mockResolvedValueOnce([parentTask(3)]);
+      };
+      mockAddSuccess();
+      openDraft(ctx);
+      await ctx.onAddSubtask();
+      mockAddSuccess();
+      openDraft(ctx);
+      await ctx.onAddSubtask();
+
+      const keys = subtaskKeys();
+      expect(keys).toHaveLength(2);
+      expect(keys[0]).toBeTruthy();
+      expect(keys[1]).not.toBe(keys[0]);
+    });
+
+    it('issue-38 AC3：取消草稿後重新打開再送出，Idempotency-Key 和取消前的不同', async () => {
+      const ctx = useTaskForm();
+      ctx.startEditTask(parentTask(2));
+      openDraft(ctx);
+      fetchSpy.mockRejectedValueOnce(new Error('timeout'));
+      vi.spyOn(console, 'error').mockImplementationOnce(() => {});
+      await ctx.onAddSubtask();
+      ctx.cancelAddSubtask();
+      openDraft(ctx);
+      await ctx.onAddSubtask();
+
+      const keys = subtaskKeys();
+      expect(keys).toHaveLength(2);
+      expect(keys[0]).toBeTruthy();
+      expect(keys[1]).not.toBe(keys[0]);
+    });
+  });
+
   // ---------- 編輯任務：邊界情況 ----------
   it('送出期間重複呼叫 onEdit 會被擋下來，不會送出第二次請求', async () => {
     const ctx = useTaskForm();

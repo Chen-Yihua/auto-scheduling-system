@@ -364,7 +364,7 @@ describe('useGoogleCalendar composable', () => {
     };
 
     type Stage = 'token' | 'status' | 'calendars';
-    // A 的查詢停在 stage；回傳的 settle 讓它往下走
+    // A 的查詢停在 stage；讓回傳的 d resolve 或 reject，查詢才往下走
     const startStuckA = async (ctx: ReturnType<typeof useGoogleCalendar>, stage: Stage) => {
       const d = deferred<unknown>();
       if (stage === 'token') clerk.getToken.mockReturnValueOnce(d.promise);

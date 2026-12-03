@@ -568,8 +568,19 @@ describe('useTaskForm', () => {
     it('issue-38 AC2：新增階段成功後再打開草稿新增下一個，Idempotency-Key 不同', async () => {
       const ctx = useTaskForm();
       ctx.startEditTask(parentTask(2));
+      const mockAddSuccess = () => {
+        fetchSpy.mockResolvedValueOnce({
+          id: parentTask(2).id,
+          is_parent: true,
+          subtasks: [],
+          priority_adjustments: [],
+        });
+        fetchSpy.mockResolvedValueOnce([parentTask(3)]);
+      };
+      mockAddSuccess();
       openDraft(ctx);
       await ctx.onAddSubtask();
+      mockAddSuccess();
       openDraft(ctx);
       await ctx.onAddSubtask();
 

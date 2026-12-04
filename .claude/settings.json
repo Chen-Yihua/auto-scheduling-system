@@ -14,6 +14,10 @@
       "Bash(gh issue comment *)",
       "Bash(gh label list *)"
     ],
+    "ask": [
+      "Bash(gh pr comment *-R*)",
+      "Bash(gh pr comment *--repo*)"
+    ],
     "deny": [
       "Read(**/.env)",
       "Read(**/.env.local)",
@@ -31,6 +35,7 @@
       "Bash(git push * master*)",
       "Bash(gh pr merge *)",
       "Bash(gh pr comment *--edit-last*)",
+      "Bash(gh pr comment *--delete-last*)",
       "Bash(gh api *merge*)",
       "Bash(gh api *Merge*)",
       "Bash(rm -rf *)",

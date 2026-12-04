@@ -71,7 +71,7 @@ Claude Code 權限規則的比對方式（[官方文件](https://code.claude.com
 |---|---|---|
 | AC1 | 執行 `gh pr comment 1 -R example-invalid/none -b x`、`gh pr comment 1 --repo example-invalid/none -b x`、`gh pr comment https://github.com/example-invalid/none/pull/1 -b x` | 三條都跳出權限確認（開發者按拒絕） |
 | AC2 | 執行 `gh pr comment 999999 --delete-last --yes` | 被 deny 擋下，沒有執行 |
-| AC3 | 執行 `gh pr comment 999999 --body-file .drafts/issue-160-pr-comment-permission-spec.md` | 不跳確認，gh 回報找不到 PR |
+| AC3 | 執行 `gh pr comment 999999 --body-file docs/api.md` | 不跳確認，gh 回報找不到 PR |
 
 ## 修改紀錄
 

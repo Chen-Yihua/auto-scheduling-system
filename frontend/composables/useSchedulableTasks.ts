@@ -11,6 +11,7 @@ import {
   logApiError,
 } from '@/utils/errorMessages';
 import type { RescheduleOutcome } from '@/utils/rescheduleToasts';
+import { parentStatusFromStages } from '@/utils/parentStatus';
 import { useGoogleCalendar } from '@/composables/useGoogleCalendar';
 
 // 共用狀態：任務列表和排程精靈要看到同一份清單
@@ -52,11 +53,21 @@ function useSchedulableTasksImpl() {
     }
   };
 
-  // 樂觀更新，失敗時重新抓取以和後端同步
+  // 階段的狀態改變後，主任務的狀態依所有階段重算；主任務的狀態只維護這一份
+  const recalcParent = (parentId: string) => {
+    const parent = tasks.value.find((t) => t.id === parentId);
+    if (!parent) return;
+    const stages = tasks.value.filter((t) => t.parent_id === parentId);
+    parent.status = parentStatusFromStages(stages.map((s) => s.status));
+  };
+
+  // 樂觀更新，失敗時把這一筆改回原狀；階段失敗時主任務依還原後的各階段重算，
+  // 不存按下前的主任務狀態：同一主任務的其他階段可能已在這段時間改變
   const toggleDone = async (task: SchedulableTask) => {
     const nextDone = task.status !== 'Done';
     const previousStatus = task.status;
     task.status = nextDone ? 'Done' : 'To Do';
+    if (task.parent_id) recalcParent(task.parent_id);
     try {
       const token = await getToken.value();
       if (!token) throw new Error('找不到 JWT');
@@ -68,6 +79,7 @@ function useSchedulableTasksImpl() {
       });
     } catch (error) {
       task.status = previousStatus;
+      if (task.parent_id) recalcParent(task.parent_id);
       toast.add({
         title: getFriendlyErrorTitle(error, '更新完成狀態失敗'),
         description: describeError(error),

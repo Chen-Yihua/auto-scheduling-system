@@ -1,8 +1,8 @@
-// 任務管理頁的任務列表：6 欄、標籤、按鈕與同步提示；composable 的呼叫方式見 TaskForm.actions.test.ts
+// 任務管理頁的任務列表：6 欄、標籤、按鈕、同步提示與篩選與排序；composable 的呼叫方式見 TaskForm.actions.test.ts
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { shallowMount, flushPromises, enableAutoUnmount } from '@vue/test-utils';
 import { ref, defineComponent, h } from 'vue';
-import type { Component } from 'vue';
+import type { Component, ComponentPublicInstance } from 'vue';
 import type { SchedulableTask } from '~/types/schedulableTask';
 
 import TaskForm from '~/components/tasks/TaskForm.vue';
@@ -100,7 +100,21 @@ const StubBadge = defineComponent({
       h('span', attrs, slots.default?.()),
 });
 
+// 篩選與排序的控制項：測試用 setControl 送出 update:modelValue
+const StubControl = (name: string) =>
+  defineComponent({
+    name,
+    props: { modelValue: { type: [String, Boolean, Array], default: undefined } },
+    emits: ['update:modelValue'],
+    setup:
+      (props, { attrs }) =>
+      () =>
+        h('div', { ...attrs, 'data-value': JSON.stringify(props.modelValue) }),
+  });
+
 const uiStubs: Record<string, boolean | Component> = {
+  USelect: StubControl('USelect'),
+  USwitch: StubControl('USwitch'),
   UButton: StubButton,
   UCard: StubCard,
   UBadge: StubBadge,
@@ -162,6 +176,13 @@ const cell = (row: ReturnType<Wrapper['find']>, name: string) =>
 const rowOf = (wrapper: Wrapper, title: string) =>
   rows(wrapper).find((r) => r.text().includes(title))!;
 
+const setControl = async (wrapper: Wrapper, testid: string, value: unknown) => {
+  wrapper
+    .findComponent<ComponentPublicInstance>(`[data-testid="${testid}"]`)
+    .vm.$emit('update:modelValue', value);
+  await flushPromises();
+};
+
 describe('TaskForm.vue（任務管理頁的任務列表）', () => {
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ['Date'] });
@@ -220,6 +241,8 @@ describe('TaskForm.vue（任務管理頁的任務列表）', () => {
       task({ id: 'manual:b', title: 'B', status: 'In Progress' }),
       task({ id: 'manual:c', title: 'C', status: 'Done' }),
     ]);
+    // 預設只顯示未完成的項目，要看 Done 的那筆先切到「全部」
+    await setControl(wrapper, 'tasks-filter-status', 'all');
 
     expect(rows(wrapper).map((r) => cell(r, 'task-status'))).toEqual([
       '未開始',
@@ -308,6 +331,7 @@ describe('TaskForm.vue（任務管理頁的任務列表）', () => {
 
   it('issue-178 AC17：已完成的任務即使截止日已過，不顯示「已逾期」', async () => {
     const wrapper = await render([task({ status: 'Done', due_date: '2026-11-20T12:00:00+08:00' })]);
+    await setControl(wrapper, 'tasks-filter-status', 'all');
 
     expect(rows(wrapper)[0]!.find('[data-testid="task-overdue"]').exists()).toBe(false);
   });
@@ -716,5 +740,524 @@ describe('TaskForm.vue（任務管理頁的任務列表）', () => {
 
     expect(wrapper.findAll('u-skeleton-stub').length).toBe(0);
     expect(pagination(wrapper).exists()).toBe(true);
+  });
+
+  // ---------- 篩選與排序（issue-84-task-filter） ----------
+
+  const YESTERDAY = '2026-11-20T12:00:00+08:00';
+  const TOMORROW = '2026-11-22T12:00:00+08:00';
+  const NEXT_WEEK = '2026-11-28T12:00:00+08:00';
+  const statusOf = (title: string) => (wrapper: Wrapper) =>
+    cell(rowOf(wrapper, title), 'task-status');
+
+  const threeStatuses = () => [
+    task({ id: 'manual:a', title: 'A', status: 'To Do' }),
+    task({ id: 'manual:b', title: 'B', status: 'In Progress' }),
+    task({ id: 'manual:c', title: 'C', status: 'Done' }),
+  ];
+  const fourSources = () => [
+    task({ id: 'manual:m', title: '手動項' }),
+    task({ id: 'github:1', title: 'GH項', source: 'github' }),
+    task({ id: 'jira:1', title: 'JR項', source: 'jira' }),
+    task({ id: 'moodle:1', title: 'MD項', source: 'moodle' }),
+  ];
+  // 主任務與 3 個階段；狀態由呼叫端給，和後端回傳的一致
+  const parentWithStages = (
+    parentOverrides: Partial<SchedulableTask>,
+    stageOverrides: Partial<SchedulableTask>[],
+  ) => [
+    task({
+      id: 'manual:p1',
+      title: '主任務',
+      priority: null,
+      is_parent: true,
+      ...parentOverrides,
+    }),
+    ...stageOverrides.map((o, i) =>
+      task({
+        id: `manual:s${i + 1}`,
+        title: `階段${i + 1}`,
+        parent_id: 'manual:p1',
+        stage: i + 1,
+        stage_count: stageOverrides.length,
+        ...o,
+      }),
+    ),
+  ];
+  const expandAll = async (wrapper: Wrapper) => {
+    await wrapper
+      .findAll('button')
+      .find((b) => b.text().includes('展開階段'))!
+      .trigger('click');
+  };
+  const clickIn = async (wrapper: Wrapper, title: string, label: string) => {
+    await rowOf(wrapper, title)
+      .findAll('button')
+      .find((b) => b.text().includes(label))!
+      .trigger('click');
+    await flushPromises();
+  };
+  // PATCH /schedule/tasks/done 的回應由 donePatch 決定；其他請求回傳 tasks
+  const mockDone = (
+    tasks: SchedulableTask[],
+    donePatch: (taskId: string) => Promise<unknown> = async () => ({}),
+  ) => {
+    fetchSpy.mockImplementation(async (url: string, opts?: { body?: { task_id: string } }) =>
+      url.includes('/schedule/tasks/done') ? donePatch(opts!.body!.task_id) : tasks,
+    );
+  };
+  const renderWithDone = async (
+    tasks: SchedulableTask[],
+    donePatch?: (taskId: string) => Promise<unknown>,
+  ) => {
+    const wrapper = await render(tasks);
+    mockDone(tasks, donePatch);
+    return wrapper;
+  };
+
+  it('issue-84-task-filter AC1：預設只顯示 To Do 與 In Progress，完成狀態篩選是「未完成」', async () => {
+    const wrapper = await render(threeStatuses());
+
+    expect(titles(wrapper)).toEqual(['A', 'B']);
+    expect(wrapper.get('[data-testid="tasks-filter-status"]').attributes('data-value')).toBe(
+      '"active"',
+    );
+  });
+
+  it('issue-84-task-filter AC2：選「已完成」只顯示 Done', async () => {
+    const wrapper = await render(threeStatuses());
+    await setControl(wrapper, 'tasks-filter-status', 'done');
+
+    expect(titles(wrapper)).toEqual(['C']);
+  });
+
+  it('issue-84-task-filter AC3：選「全部」三筆都顯示', async () => {
+    const wrapper = await render(threeStatuses());
+    await setControl(wrapper, 'tasks-filter-status', 'all');
+
+    expect(titles(wrapper)).toEqual(['A', 'B', 'C']);
+  });
+
+  it('issue-84-task-filter AC4：3 個階段都是 Done 的主任務不顯示，只顯示 To Do 的手動任務', async () => {
+    const wrapper = await render([
+      ...parentWithStages({ status: 'Done' }, [
+        { status: 'Done' },
+        { status: 'Done' },
+        { status: 'Done' },
+      ]),
+      task({ id: 'manual:t', title: '手動' }),
+    ]);
+
+    expect(titles(wrapper)).toEqual(['手動']);
+  });
+
+  it('issue-84-task-filter AC5：來源只選 Jira，只顯示 Jira', async () => {
+    const wrapper = await render(fourSources());
+    await setControl(wrapper, 'tasks-filter-source', ['jira']);
+
+    expect(titles(wrapper)).toEqual(['JR項']);
+  });
+
+  it('issue-84-task-filter AC6：來源選 GitHub 與 Moodle，只顯示這兩筆', async () => {
+    const wrapper = await render(fourSources());
+    await setControl(wrapper, 'tasks-filter-source', ['github', 'moodle']);
+
+    expect(titles(wrapper)).toEqual(['GH項', 'MD項']);
+  });
+
+  it('issue-84-task-filter AC7：沒有選來源時四筆都顯示', async () => {
+    const wrapper = await render(fourSources());
+
+    expect(titles(wrapper)).toEqual(['手動項', 'GH項', 'JR項', 'MD項']);
+  });
+
+  it('issue-84-task-filter AC8：開啟「只看逾期」只顯示截止日是昨天的未完成任務', async () => {
+    const wrapper = await render([
+      task({ id: 'manual:a', title: '昨天', due_date: YESTERDAY }),
+      task({ id: 'manual:b', title: '明天', due_date: TOMORROW }),
+    ]);
+    expect(titles(wrapper)).toEqual(['昨天', '明天']);
+
+    await setControl(wrapper, 'tasks-filter-overdue', true);
+
+    expect(titles(wrapper)).toEqual(['昨天']);
+  });
+
+  it('issue-84-task-filter AC9：完成狀態「全部」加「只看逾期」，已完成的不算逾期', async () => {
+    const wrapper = await render([
+      task({ id: 'manual:a', title: '已完成', status: 'Done', due_date: YESTERDAY }),
+      task({ id: 'manual:b', title: '未完成', due_date: YESTERDAY }),
+    ]);
+    await setControl(wrapper, 'tasks-filter-status', 'all');
+    await setControl(wrapper, 'tasks-filter-overdue', true);
+
+    expect(titles(wrapper)).toEqual(['未完成']);
+  });
+
+  const overdueStageData = () => [
+    ...parentWithStages({ due_date: NEXT_WEEK }, [
+      { due_date: YESTERDAY },
+      { due_date: NEXT_WEEK },
+      { due_date: NEXT_WEEK },
+    ]),
+    task({ id: 'manual:t', title: '明天的任務', due_date: TOMORROW }),
+  ];
+
+  it('issue-84-task-filter AC10：有階段逾期的主任務留在「只看逾期」，展開後 3 個階段都顯示', async () => {
+    const wrapper = await render(overdueStageData());
+    await setControl(wrapper, 'tasks-filter-overdue', true);
+
+    expect(titles(wrapper)).toEqual(['主任務']);
+
+    await expandAll(wrapper);
+
+    expect(titles(wrapper)).toEqual(['主任務', '階段1', '階段2', '階段3']);
+  });
+
+  it('issue-84-task-filter AC11：逾期的階段已完成時，主任務不符合「只看逾期」', async () => {
+    const wrapper = await render(
+      parentWithStages({ due_date: NEXT_WEEK, status: 'In Progress' }, [
+        { due_date: YESTERDAY, status: 'Done' },
+        { due_date: NEXT_WEEK },
+        { due_date: NEXT_WEEK },
+      ]),
+    );
+    await setControl(wrapper, 'tasks-filter-overdue', true);
+
+    expect(titles(wrapper)).toEqual([]);
+  });
+
+  it('issue-84-task-filter AC12：「只看逾期」下把唯一逾期的階段標記完成，主任務與階段都消失', async () => {
+    const data = overdueStageData();
+    const wrapper = await renderWithDone(data);
+    await setControl(wrapper, 'tasks-filter-overdue', true);
+    await expandAll(wrapper);
+
+    await clickIn(wrapper, '階段1', '標記完成');
+
+    expect(titles(wrapper)).toEqual([]);
+  });
+
+  it('issue-84-task-filter AC13：多個條件同時成立時只顯示都符合的項目', async () => {
+    const wrapper = await render([
+      task({ id: 'jira:1', title: '未完成Jira', source: 'jira' }),
+      task({ id: 'jira:2', title: '已完成Jira', source: 'jira', status: 'Done' }),
+      task({ id: 'manual:a', title: '未完成手動' }),
+    ]);
+    await setControl(wrapper, 'tasks-filter-source', ['jira']);
+
+    expect(titles(wrapper)).toEqual(['未完成Jira']);
+  });
+
+  const dueTasks = () => [
+    task({ id: 'manual:a', title: '三天後', due_date: '2026-11-24T12:00:00+08:00' }),
+    task({ id: 'manual:b', title: '沒有截止日', due_date: null }),
+    task({ id: 'manual:c', title: '明天', due_date: TOMORROW }),
+  ];
+
+  it('issue-84-task-filter AC14：排序「預設」照後端順序', async () => {
+    const wrapper = await render(dueTasks());
+
+    expect(titles(wrapper)).toEqual(['三天後', '沒有截止日', '明天']);
+  });
+
+  it('issue-84-task-filter AC15：排序「截止日」早的在前，沒有截止日的最後', async () => {
+    const wrapper = await render(dueTasks());
+    await setControl(wrapper, 'tasks-sort', 'due');
+
+    expect(titles(wrapper)).toEqual(['明天', '三天後', '沒有截止日']);
+  });
+
+  it('issue-84-task-filter AC16：排序「優先級」高、中、低，沒有優先級的主任務最後', async () => {
+    const wrapper = await render([
+      task({ id: 'manual:l', title: '低', priority: 'Low' }),
+      task({ id: 'manual:p', title: '主任務', priority: null, is_parent: true }),
+      task({ id: 'manual:h', title: '高', priority: 'High' }),
+      task({ id: 'manual:m', title: '中', priority: 'Medium' }),
+    ]);
+    await setControl(wrapper, 'tasks-sort', 'priority');
+
+    expect(titles(wrapper)).toEqual(['高', '中', '低', '主任務']);
+  });
+
+  it('issue-84-task-filter AC17：排序值相同時照後端順序', async () => {
+    const wrapper = await render([
+      task({ id: 'manual:a', title: 'A', priority: 'High' }),
+      task({ id: 'manual:b', title: 'B', priority: 'High' }),
+    ]);
+    await setControl(wrapper, 'tasks-sort', 'priority');
+
+    expect(titles(wrapper)).toEqual(['A', 'B']);
+  });
+
+  it('issue-84-task-filter AC18：排序「截止日」時階段跟著主任務，不受排序影響', async () => {
+    const wrapper = await render([
+      ...parentWithStages({ due_date: NEXT_WEEK }, [
+        { due_date: null },
+        { due_date: '2026-11-30T12:00:00+08:00' },
+        { due_date: '2026-11-26T12:00:00+08:00' },
+      ]),
+      task({ id: 'manual:t', title: '另一筆', due_date: '2026-11-25T12:00:00+08:00' }),
+    ]);
+    await setControl(wrapper, 'tasks-sort', 'due');
+    await expandAll(wrapper);
+
+    expect(titles(wrapper)).toEqual(['另一筆', '主任務', '階段1', '階段2', '階段3']);
+  });
+
+  it('issue-84-task-filter AC19：主任務被篩掉時，它的階段（包括 Done 的）也不顯示', async () => {
+    const wrapper = await render(
+      parentWithStages({ status: 'In Progress' }, [
+        { status: 'Done' },
+        { status: 'To Do' },
+        { status: 'To Do' },
+      ]),
+    );
+    await setControl(wrapper, 'tasks-filter-status', 'done');
+
+    expect(titles(wrapper)).toEqual([]);
+    expect(wrapper.text()).not.toContain('階段1');
+  });
+
+  it('issue-84-task-filter AC20：主任務留在「未完成」時，展開後所有階段都顯示，包括 Done 的', async () => {
+    const wrapper = await render(
+      parentWithStages({ status: 'In Progress' }, [
+        { status: 'Done' },
+        { status: 'To Do' },
+        { status: 'To Do' },
+      ]),
+    );
+    await expandAll(wrapper);
+
+    expect(titles(wrapper)).toEqual(['主任務', '階段1', '階段2', '階段3']);
+  });
+
+  it('issue-84-task-filter AC21：先篩選再分頁，已完成的項目不佔每頁的 30 筆', async () => {
+    const wrapper = await render(
+      fakeSchedulableTasks(36).map((t, i) => ({ ...t, status: i < 5 ? 'Done' : 'To Do' })),
+    );
+
+    expect(rows(wrapper)).toHaveLength(30);
+    expect(pagination(wrapper).props()).toMatchObject({ total: 31, itemsPerPage: 30 });
+
+    await goToPage(wrapper, 2);
+
+    expect(titles(wrapper)).toEqual(['任務35']);
+  });
+
+  it('issue-84-task-filter AC22：30 筆未完成加 5 筆已完成，顯示 30 列、沒有分頁元件', async () => {
+    const wrapper = await render(
+      fakeSchedulableTasks(35).map((t, i) => ({ ...t, status: i < 5 ? 'Done' : 'To Do' })),
+    );
+
+    expect(rows(wrapper)).toHaveLength(30);
+    expect(pagination(wrapper).exists()).toBe(false);
+  });
+
+  it('issue-84-task-filter AC23：「未完成」下按「標記完成」送出 PATCH，那一筆消失', async () => {
+    const wrapper = await renderWithDone(fakeSchedulableTasks(1));
+
+    await clickIn(wrapper, '任務0', '標記完成');
+
+    expect(fetchSpy).toHaveBeenCalledWith(
+      'http://localhost:8000/schedule/tasks/done',
+      expect.objectContaining({ method: 'PATCH', body: { task_id: 'manual:t0', done: true } }),
+    );
+    expect(titles(wrapper)).toEqual([]);
+  });
+
+  it('issue-84-task-filter AC24：「已完成」下按「取消完成」送出 PATCH，那一筆消失', async () => {
+    const wrapper = await renderWithDone([task({ status: 'Done' })]);
+    await setControl(wrapper, 'tasks-filter-status', 'done');
+
+    await clickIn(wrapper, '任務0', '取消完成');
+
+    expect(fetchSpy).toHaveBeenCalledWith(
+      'http://localhost:8000/schedule/tasks/done',
+      expect.objectContaining({ method: 'PATCH', body: { task_id: 'manual:t0', done: false } }),
+    );
+    expect(titles(wrapper)).toEqual([]);
+  });
+
+  it('issue-84-task-filter AC25：PATCH 失敗時那一筆回到清單、狀態還原並跳通知', async () => {
+    const wrapper = await renderWithDone(fakeSchedulableTasks(1), async () => {
+      throw new Error('fail');
+    });
+
+    await clickIn(wrapper, '任務0', '標記完成');
+
+    expect(titles(wrapper)).toEqual(['任務0']);
+    expect(statusOf('任務0')(wrapper)).toBe('未開始');
+    expect(toastSpy.add).toHaveBeenCalledWith(
+      expect.objectContaining({ title: '更新完成狀態失敗' }),
+    );
+  });
+
+  const lastStageOpen = () =>
+    parentWithStages({ status: 'In Progress' }, [
+      { status: 'Done' },
+      { status: 'Done' },
+      { status: 'To Do' },
+    ]);
+
+  it('issue-84-task-filter AC26：最後一個階段標記完成後，主任務顯示「已完成」', async () => {
+    const wrapper = await renderWithDone(lastStageOpen());
+    await setControl(wrapper, 'tasks-filter-status', 'all');
+    await expandAll(wrapper);
+
+    await clickIn(wrapper, '階段3', '標記完成');
+
+    expect(statusOf('主任務')(wrapper)).toBe('已完成');
+  });
+
+  it('issue-84-task-filter AC27：「未完成」下最後一個階段標記完成，主任務與階段都消失', async () => {
+    const wrapper = await renderWithDone(lastStageOpen());
+    await expandAll(wrapper);
+
+    await clickIn(wrapper, '階段3', '標記完成');
+
+    expect(titles(wrapper)).toEqual([]);
+  });
+
+  it('issue-84-task-filter AC28：「已完成」下取消一個階段，主任務消失；改選「未完成」後顯示「進行中」', async () => {
+    const wrapper = await renderWithDone(
+      parentWithStages({ status: 'Done' }, [
+        { status: 'Done' },
+        { status: 'Done' },
+        { status: 'Done' },
+      ]),
+    );
+    await setControl(wrapper, 'tasks-filter-status', 'done');
+    await expandAll(wrapper);
+
+    await clickIn(wrapper, '階段2', '取消完成');
+
+    expect(titles(wrapper)).toEqual([]);
+
+    await setControl(wrapper, 'tasks-filter-status', 'active');
+
+    // 展開的狀態不因篩選改變，階段還在主任務下面
+    expect(titles(wrapper)[0]).toBe('主任務');
+    expect(statusOf('主任務')(wrapper)).toBe('進行中');
+  });
+
+  it('issue-84-task-filter AC29：唯一 Done 的階段取消後，主任務顯示「未開始」', async () => {
+    const wrapper = await renderWithDone(
+      parentWithStages({ status: 'In Progress' }, [{ status: 'Done' }, { status: 'To Do' }]),
+    );
+    await expandAll(wrapper);
+
+    await clickIn(wrapper, '階段1', '取消完成');
+
+    expect(statusOf('主任務')(wrapper)).toBe('未開始');
+  });
+
+  it('issue-84-task-filter AC30：PATCH 失敗時階段與主任務都回到原本的狀態', async () => {
+    const wrapper = await renderWithDone(lastStageOpen(), async () => {
+      throw new Error('fail');
+    });
+    await setControl(wrapper, 'tasks-filter-status', 'all');
+    await expandAll(wrapper);
+
+    await clickIn(wrapper, '階段3', '標記完成');
+
+    expect(statusOf('階段3')(wrapper)).toBe('未開始');
+    expect(statusOf('主任務')(wrapper)).toBe('進行中');
+  });
+
+  it('issue-84-task-filter AC31：兩個階段先後標記，一個失敗一個成功，主任務依最後的各階段計算', async () => {
+    let failStage2!: () => void;
+    const wrapper = await renderWithDone(
+      parentWithStages({ status: 'To Do' }, [
+        { status: 'To Do' },
+        { status: 'To Do' },
+        { status: 'To Do' },
+      ]),
+      (taskId) =>
+        taskId === 'manual:s2'
+          ? new Promise((_, reject) => {
+              failStage2 = () => reject(new Error('fail'));
+            })
+          : Promise.resolve({}),
+    );
+    await setControl(wrapper, 'tasks-filter-status', 'all');
+    await expandAll(wrapper);
+
+    await clickIn(wrapper, '階段2', '標記完成');
+    await clickIn(wrapper, '階段3', '標記完成');
+    failStage2();
+    await flushPromises();
+
+    expect(statusOf('階段2')(wrapper)).toBe('未開始');
+    expect(statusOf('階段3')(wrapper)).toBe('已完成');
+    expect(statusOf('主任務')(wrapper)).toBe('進行中');
+  });
+
+  it('issue-84-task-filter AC32：卸載再重新掛載，篩選與排序回到預設值', async () => {
+    // 真的 useState 依 key 共用同一個 ref；放進 useState 的狀態重新掛載後會留下來
+    const store = new Map<string, ReturnType<typeof ref>>();
+    vi.stubGlobal('useState', (key: string, init: () => unknown) => {
+      if (!store.has(key)) store.set(key, ref(init()));
+      return store.get(key)!;
+    });
+    try {
+      const data = threeStatuses();
+      const wrapper = await render(data);
+      await setControl(wrapper, 'tasks-filter-status', 'all');
+      await setControl(wrapper, 'tasks-sort', 'due');
+      wrapper.unmount();
+
+      const again = await render(data);
+
+      expect(again.get('[data-testid="tasks-filter-status"]').attributes('data-value')).toBe(
+        '"active"',
+      );
+      expect(again.get('[data-testid="tasks-sort"]').attributes('data-value')).toBe('"default"');
+    } finally {
+      vi.stubGlobal('useState', (_key: string, init: () => unknown) => ref(init()));
+    }
+  });
+
+  it('issue-84-task-filter AC33：切到第 2 頁後改完成狀態篩選，回到第 1 頁', async () => {
+    const wrapper = await render(manyTasks(31));
+    await goToPage(wrapper, 2);
+
+    await setControl(wrapper, 'tasks-filter-status', 'all');
+
+    expect(pagination(wrapper).props('page')).toBe(1);
+    expect(titles(wrapper)[0]).toBe('任務0');
+  });
+
+  it('issue-84-task-filter AC34：切到第 2 頁後改排序，回到第 1 頁', async () => {
+    const wrapper = await render(manyTasks(31));
+    await goToPage(wrapper, 2);
+
+    await setControl(wrapper, 'tasks-sort', 'due');
+
+    expect(pagination(wrapper).props('page')).toBe(1);
+    expect(titles(wrapper)[0]).toBe('任務0');
+  });
+
+  it('issue-84-task-filter AC35：有任務但都不符合篩選時顯示提示，控制項仍在', async () => {
+    const wrapper = await render([task({ status: 'Done' })]);
+
+    expect(wrapper.get('[data-testid="tasks-filter-empty"]').text()).toBe('沒有符合篩選條件的任務');
+    for (const id of [
+      'tasks-filter-status',
+      'tasks-filter-source',
+      'tasks-filter-overdue',
+      'tasks-sort',
+    ]) {
+      expect(wrapper.find(`[data-testid="${id}"]`).exists()).toBe(true);
+    }
+  });
+
+  it('issue-84-task-filter AC36：完全沒有任務時顯示原本的說明，沒有篩選與排序的控制項', async () => {
+    const wrapper = await render([]);
+
+    expect(wrapper.text()).toContain('目前沒有任務，點擊右上角的「新增任務」新增一個吧');
+    expect(wrapper.find('[data-testid="tasks-filter-status"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="tasks-sort"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="tasks-filter-empty"]').exists()).toBe(false);
   });
 });

@@ -17,7 +17,14 @@
     "ask": [
       "Bash(gh pr comment *-R*)",
       "Bash(gh pr comment *--repo*)",
-      "Bash(gh pr comment *://*)"
+      "Bash(gh pr comment *://*)",
+      "Bash(gh issue comment *-R*)",
+      "Bash(gh issue comment *--repo*)",
+      "Bash(gh issue comment *://*)",
+      "Bash(gh issue create *-R*)",
+      "Bash(gh issue create *--repo*)",
+      "Bash(gh pr create *-R*)",
+      "Bash(gh pr create *--repo*)"
     ],
     "deny": [
       "Read(**/.env)",
@@ -37,6 +44,8 @@
       "Bash(gh pr merge *)",
       "Bash(gh pr comment *--edit-last*)",
       "Bash(gh pr comment *--delete-last*)",
+      "Bash(gh issue comment *--edit-last*)",
+      "Bash(gh issue comment *--delete-last*)",
       "Bash(gh api *merge*)",
       "Bash(gh api *Merge*)",
       "Bash(rm -rf *)",

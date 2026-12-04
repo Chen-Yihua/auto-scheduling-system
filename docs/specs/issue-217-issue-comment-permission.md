@@ -38,7 +38,7 @@ Claude Code 權限規則的比對方式（[官方文件](https://code.claude.com
 ## 需求
 
 1. Claude 在別的 repo 的 issue 留言時，Claude Code 先問開發者。
-2. Claude 用 `gh issue comment` 修改或刪除 issue 留言時，Claude Code 直接擋下。寫錯時改貼一則新留言更正：編輯不會通知已讀過的人，新留言會。
+2. Claude 用 `gh issue comment` 修改或刪除 issue 留言時，Claude Code 直接擋下。
 3. Claude 在別的 repo 開 issue 或開 PR 時，Claude Code 先問開發者。
 4. Claude 在這個 repo 的 issue 留言、開 issue、開 PR，照常不用確認。
 
@@ -77,7 +77,7 @@ Claude Code 權限規則的比對方式（[官方文件](https://code.claude.com
    - `Bash(gh issue comment *-R*)`、`Bash(gh issue comment *--repo*)`、`Bash(gh issue comment *://*)`
    - `Bash(gh issue create *-R*)`、`Bash(gh issue create *--repo*)`
    - `Bash(gh pr create *-R*)`、`Bash(gh pr create *--repo*)`
-2. `deny` 新增 `Bash(gh issue comment *--edit-last*)`、`Bash(gh issue comment *--delete-last*)`。
+2. `deny` 新增 `Bash(gh issue comment *--edit-last*)`、`Bash(gh issue comment *--delete-last*)`。擋下而不是先確認：留言寫錯時改貼一則新留言更正，因為編輯不會通知已讀過的人，新留言會。
 3. allow 不變。
 
 不縮小 allow 規則：`*` 會跨空格比對，例如 `Bash(gh issue comment * --body-file *)` 仍符合 `gh issue comment 1 --body-file x -R o/r`，擋不到 `-R`。
@@ -99,6 +99,11 @@ Claude Code 權限規則的比對方式（[官方文件](https://code.claude.com
 | AC7 | 執行 `gh issue comment 999999 --body-file .claude/skills/implement-and-review/SKILL.md`（路徑含小寫 `-r`） | 不跳確認，gh 回報找不到 issue |
 | AC8 | 不實際執行（會真的開 issue）。主 session 讀 `.claude/settings.json`，對照 `gh issue create --title x --label enhancement --body-file docs/api.md` | 只有 allow 的 `Bash(gh issue create *)` 比對得到，沒有 ask、deny 規則比對得到 |
 | AC9 | 不實際執行（會真的開 PR）。主 session 讀 `.claude/settings.json`，對照 `gh pr create --title x --body-file docs/api.md` | 只有 allow 的 `Bash(gh pr create *)` 比對得到，沒有 ask、deny 規則比對得到 |
+
+## 修改紀錄
+
+| 日期 | 修改 | 原因 | 確認者 |
+|---|---|---|---|
 
 ## 請你決定
 

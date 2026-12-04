@@ -4,7 +4,7 @@
 - 等級：高風險（改變刪除任務時，資料庫寫入中途失敗後的回應與資料狀態，屬於資料一致性）
 - 規格審查：有
 - issue：[#110](https://github.com/Chen-Yihua/auto-scheduling-system/issues/110)
-- PR：（開 PR 後補）
+- PR：[#215](https://github.com/Chen-Yihua/auto-scheduling-system/pull/215)
 
 ## 簡短說明
 

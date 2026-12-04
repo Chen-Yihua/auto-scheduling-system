@@ -1,6 +1,6 @@
 # 刪除任務時一起刪除 Google Calendar 上的事件
 
-- 狀態：已核准
+- 狀態：部分被 [刪除任務時資料庫寫入做到一半失敗，當作刪除成功](issue-110-delete-partial-failure.md) 取代（AC16）
 - 等級：高風險（改變和外部系統 Google Calendar 同步的一致性、刪除中途失敗後的資料狀態，以及同時刪除時的資料狀態）
 - issue：[#30](https://github.com/Chen-Yihua/auto-scheduling-system/issues/30)
 - PR：[#111](https://github.com/Chen-Yihua/auto-scheduling-system/pull/111)

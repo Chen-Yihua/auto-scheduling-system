@@ -356,6 +356,7 @@ async def _delete_subtask_records(subtask: dict) -> None:
     2. 清單正好只有它 → 刪整個主任務。
     3. 都不成立時重新讀取：主任務不在、或它已經不在清單裡（前一次刪除已生效）→ 刪掉它剩下的文件，算成功；
        還在清單裡（另一個請求剛好新增或刪除了階段）→ 回到第 1 步。
+    第 1、2 步的第二次寫入（刪文件）和第 3 步的刪文件失敗時，只寫 warning log、當作成功。
     嘗試 SUBTASK_DELETE_ATTEMPTS 輪仍不成立丟 ConflictError（409 REQUEST_IN_PROGRESS）；
     這時子任務還在清單裡、事件已刪，重試時事件會被當作已刪除。
     """
@@ -408,6 +409,7 @@ async def delete_manual_task(
     - 一般任務：刪它和它的事件。
     刪事件失敗（要重新連接 Google 409、Google 暫時失敗 502／503／504）時任務都保留，已刪的事件不復原，
     使用者可以重試，重試時已經不存在的事件當作刪除成功。
+    資料庫的第二次寫入（刪子任務文件）失敗時，任務已經讀不到，當作刪除成功，只寫 warning log；第一次寫入失敗照舊回錯誤。
     """
     user_id = clerk_user["sub"]
     task = await manual_task_crud.get_manual_task_by_id(task_id, user_id)  # 確認是自己的任務，不存在會 404

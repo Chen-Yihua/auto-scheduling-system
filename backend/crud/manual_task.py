@@ -280,6 +280,7 @@ async def delete_subtask(subtask: dict) -> bool:
 
     「清單裡有它、而且至少 2 個」寫在同一次更新的 filter 裡（ADR 0001），同時送出的刪除也不會刪到一個都不剩。
     條件不成立（它是唯一的子任務，或已經不在清單裡）時什麼都不改，回傳 False；成功回傳 True。
+    移出清單後刪文件失敗時，只寫 warning log、當作成功（見 _delete_leftover_subtask_documents）。
     """
     result = await database.get_db().manual_tasks.update_one(
         {
@@ -290,7 +291,6 @@ async def delete_subtask(subtask: dict) -> bool:
     )
     if result.matched_count == 0:
         return False
-    # 這一步失敗時，子任務已不在順序裡，讀取時不會出現
     await delete_subtask_document(subtask)
     return True
 
@@ -304,6 +304,7 @@ async def delete_parent_if_only_subtask(subtask: dict) -> bool:
 
     「正好只有它」寫在刪除主任務的 filter 裡，用的是當下清單的內容，不是另外讀到的數量。
     條件不成立時什麼都不改，回傳 False；成功回傳 True。
+    主任務文件刪掉後刪子任務文件失敗時，只寫 warning log、當作成功（見 _delete_leftover_subtask_documents）。
     """
     result = await database.get_db().manual_tasks.delete_one({
         "_id": subtask["parent_id"], "user_id": subtask["user_id"],
@@ -311,8 +312,9 @@ async def delete_parent_if_only_subtask(subtask: dict) -> bool:
     })
     if result.deleted_count == 0:
         return False
-    # 主任務已經刪掉：之後刪子任務失敗時，留下的子任務沒有主任務，讀取時不會出現
-    await database.get_db().manual_tasks.delete_many({"user_id": subtask["user_id"], "parent_id": subtask["parent_id"]})
+    await _delete_leftover_subtask_documents(
+        {"user_id": subtask["user_id"], "parent_id": subtask["parent_id"]}, subtask["parent_id"],
+    )
     return True
 
 
@@ -330,14 +332,39 @@ async def is_subtask_listed(subtask: dict) -> bool:
     return parent is not None
 
 
+async def _delete_leftover_subtask_documents(
+    query: dict, parent_id: str, subtask_id: str | None = None,
+) -> None:
+    """
+    子任務已經讀不到之後（已移出 subtask_ids 或主任務已刪），刪掉剩下的子任務文件。
+    有 subtask_id 時只刪 query 對到的那一筆，否則依 query 刪全部。
+
+    不用 MongoDB 交易、也不把第一次寫入改回去（issue-110）：子任務已經讀不到，
+    所以這裡的資料庫錯誤只寫 warning log、當作刪除成功；其他例外照舊往外丟。
+    """
+    collection = database.get_db().manual_tasks
+    try:
+        if subtask_id is None:
+            await collection.delete_many(query)
+        else:
+            await collection.delete_one(query)
+    except PyMongoError:
+        detail = f"parent_id={parent_id}" + (f" subtask_id={subtask_id}" if subtask_id else "")
+        logger.warning("刪除任務時刪子任務文件失敗，可能留下子任務文件 %s", detail, exc_info=True)
+
+
 async def delete_subtask_document(subtask: dict) -> None:
     """
     只刪子任務本身的文件，不動主任務的 subtask_ids；給已經不在清單裡的子任務用。
 
     參數：
-    - subtask：要刪的子任務，至少要有 id、user_id。
+    - subtask：要刪的子任務，至少要有 id、parent_id、user_id。
+
+    子任務已經不在清單裡，讀取時看不到它；刪文件失敗時只寫 warning log、當作成功。
     """
-    await database.get_db().manual_tasks.delete_one({"_id": subtask["id"], "user_id": subtask["user_id"]})
+    await _delete_leftover_subtask_documents(
+        {"_id": subtask["id"], "user_id": subtask["user_id"]}, subtask["parent_id"], subtask["id"],
+    )
 
 
 async def delete_stale_subtask_document(subtask: dict) -> bool:
@@ -363,10 +390,11 @@ async def delete_parent_with_subtasks(parent_id: str, user_id: str) -> None:
     參數：
     - parent_id：要刪的主任務 id。
     - user_id：任務擁有者，只刪這個使用者的文件。
+
+    主任務文件刪掉後刪子任務文件失敗時，只寫 warning log、當作成功（見 _delete_leftover_subtask_documents）。
     """
-    # 先刪主任務：之後刪子任務失敗時，留下的子任務沒有主任務，讀取時不會出現
     await database.get_db().manual_tasks.delete_one({"_id": parent_id, "user_id": user_id})
-    await database.get_db().manual_tasks.delete_many({"user_id": user_id, "parent_id": parent_id})
+    await _delete_leftover_subtask_documents({"user_id": user_id, "parent_id": parent_id}, parent_id)
 
 
 async def create_manual_task(task: ManualTaskOut, idempotency_key: str | None = None) -> dict:

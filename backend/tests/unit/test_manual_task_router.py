@@ -970,23 +970,15 @@ async def test_issue30_ac24_second_request_arriving_after_subtask_was_removed_ke
 
 @pytest.mark.asyncio
 async def test_issue30_ac24_retry_after_document_deletion_failed_returns_404(stage_db, subtask_infer_calls, deleted_events, monkeypatch):
-    """issue-30 AC24：子任務已移出清單、刪文件時資料庫失敗 → 重試回 404，其他子任務和主任務不變。"""
+    """
+    issue-30-delete-calendar-events AC24、issue-110-delete-partial-failure AC1、AC3：子任務已移出清單、刪文件時資料庫失敗 → 第一次回成功，
+    重試回 404，其他子任務和主任務不變。
+    """
     parent, ids = await _two_stage_parent(("ev-1", "ev-2"))
     other_before = await _doc(ids[1])
-    collection = manual_task_router.manual_task_crud.database.db.manual_tasks
-    real_delete_one = collection.delete_one
-    failures = []
+    _fail_first_delete_one(monkeypatch)
 
-    async def fail_once(*args, **kwargs):
-        if not failures:
-            failures.append(True)
-            raise PyMongoError("資料庫暫時失敗")
-        return await real_delete_one(*args, **kwargs)
-
-    monkeypatch.setattr(collection, "delete_one", fail_once)
-
-    with pytest.raises(PyMongoError):
-        await _delete(ids[0])
+    assert await _delete(ids[0]) == {"task ID": ids[0], "deleted": True}
     with pytest.raises(NotFoundError):
         await _delete(ids[0])
 
@@ -1332,14 +1324,13 @@ async def test_issue36_ac3_retry_converts_plain_task_to_parent(stage_db, subtask
 
 @pytest.mark.asyncio
 async def test_issue36_ac4_retry_after_failed_subtask_delete_adds_subtask(stage_db, subtask_infer_calls, monkeypatch):
-    """issue-36 AC4：刪除子任務時移出清單成功、刪文件失敗留下殘留文件，超過 5 分鐘後用建立時的 key 重送 → 201、多一個新子任務。"""
+    """issue-36-stale-subtask-key AC4：刪除子任務時移出清單成功、刪文件失敗（當作成功）留下殘留文件，超過 5 分鐘後用建立時的 key 重送 → 201、多一個新子任務。"""
     parent = await _three_stage_parent(subtask_infer_calls)
     added = await _add(parent["id"], idempotency_key="i36-ac4", title="會被刪", priority="Low", duration=30)
     sub = added["subtasks"][-1]
     with monkeypatch.context() as m:
         m.setattr(stage_db, "delete_one", _fail)
-        with pytest.raises(PyMongoError):
-            await manual_task_router.manual_task_crud.delete_subtask({**sub, "user_id": STAGE_USER["sub"]})
+        assert await manual_task_router.manual_task_crud.delete_subtask({**sub, "user_id": STAGE_USER["sub"]}) is True
     assert sub["id"] not in await _parent_ids(stage_db, parent["id"])
     assert await stage_db.find_one({"_id": sub["id"]}) is not None
     await _set_created(stage_db, sub["id"], datetime.now(timezone.utc) - timedelta(minutes=6))
@@ -1549,3 +1540,144 @@ async def test_issue118_ac4_concurrent_create_with_subtasks_losing_to_add_stage_
 
     assert exc.value.error_code == "IDEMPOTENCY_KEY_REUSED"
     assert await _user_doc_count_118() == before
+
+
+async def _tasks_listed():
+    tasks = await manual_task_router.manual_task_crud.get_manual_tasks_by_user_id(STAGE_USER["sub"])
+    return {t["id"]: t for t in tasks}
+
+
+def _fail_on(monkeypatch, method):
+    """讓 manual_tasks 的 method 每次都丟 PyMongoError。"""
+    monkeypatch.setattr(db.manual_tasks, method, _fail)
+
+
+def _fail_first_delete_one(monkeypatch):
+    """第一次 delete_one 丟 PyMongoError，之後照常。"""
+    real = db.manual_tasks.delete_one
+    calls = []
+
+    async def fail_once(*args, **kwargs):
+        if not calls:
+            calls.append(True)
+            raise PyMongoError("db down")
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(db.manual_tasks, "delete_one", fail_once)
+
+
+def _partial_failure_warnings(caplog):
+    return [r for r in caplog.records if r.levelname == "WARNING" and "刪除任務時刪子任務文件失敗，可能留下子任務文件" in r.getMessage()]
+
+
+@pytest.mark.asyncio
+async def test_issue_110_delete_partial_failure_ac1_ac2_ac3_ac9_ac11_ac16_subtask_document_delete_fails_is_success(stage_db, subtask_infer_calls, deleted_events, monkeypatch, caplog):
+    """issue-110-delete-partial-failure AC1、AC2、AC3、AC9、AC11、AC16：移出 subtask_ids 成功、刪子任務文件失敗 → 回成功；清單沒有它；再刪回 404；log 只有一筆 WARNING。"""
+    parent, ids = await _two_stage_parent(("ev-1", "ev-2"))
+    other_before = await _doc(ids[1])
+    _fail_first_delete_one(monkeypatch)
+
+    assert await _delete(ids[0]) == {"task ID": ids[0], "deleted": True}
+
+    assert deleted_events == [["ev-1"]]
+    listed = await _tasks_listed()
+    assert ids[0] not in listed
+    assert listed[parent["id"]]["progress"] == {"done": 0, "total": 1}
+    assert await _doc(ids[1]) == other_before
+    with pytest.raises(NotFoundError):
+        await _delete(ids[0])
+    warnings = _partial_failure_warnings(caplog)
+    assert [w.getMessage() for w in warnings] == [f"刪除任務時刪子任務文件失敗，可能留下子任務文件 parent_id={parent['id']} subtask_id={ids[0]}"]
+    assert STAGE_USER["sub"] not in warnings[0].getMessage()
+
+
+@pytest.mark.asyncio
+async def test_issue_110_delete_partial_failure_ac4_ac5_ac10_ac11_ac16_only_subtask_documents_delete_fails_is_success(stage_db, subtask_infer_calls, deleted_events, monkeypatch, caplog):
+    """issue-110-delete-partial-failure AC4、AC5、AC10、AC11、AC16：刪唯一子任務時主任務文件已刪、刪子任務文件失敗 → 回成功；清單是空的；log 只有一筆 WARNING。"""
+    parent, only_id = await _one_stage_parent("ev-only")
+    _fail_on(monkeypatch, "delete_many")
+
+    assert await _delete(only_id) == {"task ID": only_id, "deleted": True}
+
+    assert deleted_events == [["ev-only"]]
+    assert await _tasks_listed() == {}
+    warnings = _partial_failure_warnings(caplog)
+    assert [w.getMessage() for w in warnings] == [f"刪除任務時刪子任務文件失敗，可能留下子任務文件 parent_id={parent['id']}"]
+    assert STAGE_USER["sub"] not in warnings[0].getMessage()
+
+
+@pytest.mark.asyncio
+async def test_issue_110_delete_partial_failure_ac6_ac7_ac10_ac11_ac16_parent_subtask_documents_delete_fails_is_success(stage_db, subtask_infer_calls, deleted_events, monkeypatch, caplog):
+    """issue-110-delete-partial-failure AC6、AC7、AC10、AC11、AC16：刪主任務時主任務文件已刪、刪子任務文件失敗 → 回成功；清單是空的；log 只有一筆 WARNING。"""
+    parent, _ = await _two_stage_parent(("ev-1", "ev-2"))
+    _fail_on(monkeypatch, "delete_many")
+
+    assert await _delete(parent["id"]) == {"task ID": parent["id"], "deleted": True}
+
+    assert sorted(deleted_events[0]) == ["ev-1", "ev-2"]
+    assert await _tasks_listed() == {}
+    warnings = _partial_failure_warnings(caplog)
+    assert [w.getMessage() for w in warnings] == [f"刪除任務時刪子任務文件失敗，可能留下子任務文件 parent_id={parent['id']}"]
+    assert STAGE_USER["sub"] not in warnings[0].getMessage()
+
+
+@pytest.mark.asyncio
+async def test_issue_110_delete_partial_failure_ac8_ac9_ac11_already_unlisted_subtask_document_delete_fails_does_not_raise(stage_db, subtask_infer_calls, monkeypatch, caplog):
+    """issue-110-delete-partial-failure AC8、AC9、AC11：子任務已不在 subtask_ids 裡、刪剩下的文件失敗 → 不丟例外；log 只有一筆 WARNING。"""
+    parent, ids = await _two_stage_parent()
+    leftover = await manual_task_router.manual_task_crud.get_manual_task_by_id(ids[0], STAGE_USER["sub"])
+    await db.manual_tasks.update_one({"_id": parent["id"]}, {"$pull": {"subtask_ids": ids[0]}})
+    real_delete_one = db.manual_tasks.delete_one
+
+    async def fail_subtask_document_only(query, *args, **kwargs):
+        # 第 2 步刪主任務的 delete_one 用的是主任務 _id，不能一起失敗
+        if query.get("_id") == ids[0]:
+            raise PyMongoError("db down")
+        return await real_delete_one(query, *args, **kwargs)
+
+    monkeypatch.setattr(db.manual_tasks, "delete_one", fail_subtask_document_only)
+
+    await manual_task_router._delete_subtask_records(leftover)
+
+    warnings = _partial_failure_warnings(caplog)
+    assert [w.getMessage() for w in warnings] == [f"刪除任務時刪子任務文件失敗，可能留下子任務文件 parent_id={parent['id']} subtask_id={ids[0]}"]
+    assert STAGE_USER["sub"] not in warnings[0].getMessage()
+
+
+@pytest.mark.asyncio
+async def test_issue_110_delete_partial_failure_ac12_first_write_update_one_fails_keeps_everything(stage_db, subtask_infer_calls, deleted_events, monkeypatch):
+    """issue-110-delete-partial-failure AC12：刪子任務時移出 subtask_ids 就失敗 → 丟 PyMongoError；subtask_ids 和子任務文件都不變。"""
+    parent, ids = await _two_stage_parent()
+    before = [await _doc(parent["id"]), await _doc(ids[0]), await _doc(ids[1])]
+    _fail_on(monkeypatch, "update_one")
+
+    with pytest.raises(PyMongoError):
+        await _delete(ids[0])
+
+    assert [await _doc(parent["id"]), await _doc(ids[0]), await _doc(ids[1])] == before
+
+
+@pytest.mark.asyncio
+async def test_issue_110_delete_partial_failure_ac13_first_write_fails_for_only_subtask_keeps_everything(stage_db, subtask_infer_calls, deleted_events, monkeypatch):
+    """issue-110-delete-partial-failure AC13：刪唯一子任務時刪主任務文件就失敗 → 丟 PyMongoError；主任務與子任務文件不變。"""
+    parent, only_id = await _one_stage_parent()
+    before = [await _doc(parent["id"]), await _doc(only_id)]
+    _fail_on(monkeypatch, "delete_one")
+
+    with pytest.raises(PyMongoError):
+        await _delete(only_id)
+
+    assert [await _doc(parent["id"]), await _doc(only_id)] == before
+
+
+@pytest.mark.asyncio
+async def test_issue_110_delete_partial_failure_ac14_first_write_fails_for_parent_keeps_everything(stage_db, subtask_infer_calls, deleted_events, monkeypatch):
+    """issue-110-delete-partial-failure AC14：刪主任務時刪主任務文件就失敗 → 丟 PyMongoError；主任務與所有子任務文件不變。"""
+    parent, ids = await _two_stage_parent()
+    before = [await _doc(parent["id"]), await _doc(ids[0]), await _doc(ids[1])]
+    _fail_on(monkeypatch, "delete_one")
+
+    with pytest.raises(PyMongoError):
+        await _delete(parent["id"])
+
+    assert [await _doc(parent["id"]), await _doc(ids[0]), await _doc(ids[1])] == before

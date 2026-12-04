@@ -3,6 +3,7 @@ import logging
 import pytest
 from core.errors import AppError
 import pytest_asyncio
+from pymongo.errors import PyMongoError
 from unittest.mock import MagicMock
 from datetime import datetime, timezone
 from pydantic import ValidationError
@@ -757,6 +758,30 @@ async def test_issue42_ac11_later_scheduled_stages_are_removed_from_google_and_c
     assert result["failed"] == []
     assert removed_google["deleted"] == ["ev-2"]
     assert [await _event_id(t) for t in ("p-1", "p-2", "p-3")] == [None, None, "ev-3"]
+
+
+@pytest.mark.asyncio
+async def test_issue_110_delete_partial_failure_ac15_subtask_second_write_failure_is_not_failed(removed_google, monkeypatch):
+    """issue-110-delete-partial-failure AC15：delete 的子任務刪文件時資料庫失敗 → 不在 failed 裡，後面的項目照常處理。"""
+    await _staged("p", [("ev-1", "To Do"), ("ev-2", "To Do")])
+    await _manual("plain", "ev-plain")
+    removed_google["gone"] = {"ev-1", "ev-plain"}
+    real_delete_one = db.manual_tasks.delete_one
+    calls = []
+
+    async def fail_first(*args, **kwargs):
+        if not calls:
+            calls.append(True)
+            raise PyMongoError("db down")
+        return await real_delete_one(*args, **kwargs)
+
+    monkeypatch.setattr(db.manual_tasks, "delete_one", fail_first)
+
+    result = await _resolve(delete=["manual:p-1", "manual:plain"])
+
+    assert result["failed"] == []
+    assert (await db.manual_tasks.find_one({"_id": "p"}))["subtask_ids"] == ["p-2"]
+    assert await _event_id("plain") == "<deleted>"
 
 
 @pytest.mark.asyncio

@@ -1,4 +1,4 @@
-// 任務管理頁的任務列表：6 欄、標籤、按鈕與同步提示；composable 的呼叫方式見 TaskForm.actions.test.ts
+// 任務管理頁的任務列表：6 欄、標籤、按鈕、同步提示與篩選與排序；composable 的呼叫方式見 TaskForm.actions.test.ts
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { shallowMount, flushPromises, enableAutoUnmount } from '@vue/test-utils';
 import { ref, defineComponent, h } from 'vue';
@@ -1168,8 +1168,8 @@ describe('TaskForm.vue（任務管理頁的任務列表）', () => {
   it('issue-84-task-filter AC31：兩個階段先後標記，一個失敗一個成功，主任務依最後的各階段計算', async () => {
     let failStage2!: () => void;
     const wrapper = await renderWithDone(
-      parentWithStages({ status: 'In Progress' }, [
-        { status: 'Done' },
+      parentWithStages({ status: 'To Do' }, [
+        { status: 'To Do' },
         { status: 'To Do' },
         { status: 'To Do' },
       ]),
@@ -1194,18 +1194,28 @@ describe('TaskForm.vue（任務管理頁的任務列表）', () => {
   });
 
   it('issue-84-task-filter AC32：卸載再重新掛載，篩選與排序回到預設值', async () => {
-    const data = threeStatuses();
-    const wrapper = await render(data);
-    await setControl(wrapper, 'tasks-filter-status', 'all');
-    await setControl(wrapper, 'tasks-sort', 'due');
-    wrapper.unmount();
+    // 真的 useState 依 key 共用同一個 ref；放進 useState 的狀態重新掛載後會留下來
+    const store = new Map<string, ReturnType<typeof ref>>();
+    vi.stubGlobal('useState', (key: string, init: () => unknown) => {
+      if (!store.has(key)) store.set(key, ref(init()));
+      return store.get(key)!;
+    });
+    try {
+      const data = threeStatuses();
+      const wrapper = await render(data);
+      await setControl(wrapper, 'tasks-filter-status', 'all');
+      await setControl(wrapper, 'tasks-sort', 'due');
+      wrapper.unmount();
 
-    const again = await render(data);
+      const again = await render(data);
 
-    expect(again.get('[data-testid="tasks-filter-status"]').attributes('data-value')).toBe(
-      '"active"',
-    );
-    expect(again.get('[data-testid="tasks-sort"]').attributes('data-value')).toBe('"default"');
+      expect(again.get('[data-testid="tasks-filter-status"]').attributes('data-value')).toBe(
+        '"active"',
+      );
+      expect(again.get('[data-testid="tasks-sort"]').attributes('data-value')).toBe('"default"');
+    } finally {
+      vi.stubGlobal('useState', (_key: string, init: () => unknown) => ref(init()));
+    }
   });
 
   it('issue-84-task-filter AC33：切到第 2 頁後改完成狀態篩選，回到第 1 頁', async () => {

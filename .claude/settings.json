@@ -16,7 +16,8 @@
     ],
     "ask": [
       "Bash(gh pr comment *-R*)",
-      "Bash(gh pr comment *--repo*)"
+      "Bash(gh pr comment *--repo*)",
+      "Bash(gh pr comment *://*)"
     ],
     "deny": [
       "Read(**/.env)",

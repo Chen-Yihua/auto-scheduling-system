@@ -336,9 +336,10 @@ async def _delete_leftover_subtask_documents(
     query: dict, parent_id: str, subtask_id: str | None = None,
 ) -> None:
     """
-    第一次寫入（移出 subtask_ids、刪主任務文件）成功後，刪掉剩下的子任務文件。
+    子任務已經讀不到之後（已移出 subtask_ids 或主任務已刪），刪掉剩下的子任務文件。
+    有 subtask_id 時只刪 query 對到的那一筆，否則依 query 刪全部。
 
-    不用 MongoDB 交易、也不把第一次寫入改回去（issue-110）：第一次寫入後任務讀取時已經不會出現，
+    不用 MongoDB 交易、也不把第一次寫入改回去（issue-110）：子任務已經讀不到，
     所以這裡的資料庫錯誤只寫 warning log、當作刪除成功；其他例外照舊往外丟。
     """
     collection = database.get_db().manual_tasks

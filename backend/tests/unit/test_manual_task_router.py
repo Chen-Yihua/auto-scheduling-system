@@ -971,22 +971,12 @@ async def test_issue30_ac24_second_request_arriving_after_subtask_was_removed_ke
 @pytest.mark.asyncio
 async def test_issue30_ac24_retry_after_document_deletion_failed_returns_404(stage_db, subtask_infer_calls, deleted_events, monkeypatch):
     """
-    issue-30 AC24、issue-110-delete-partial-failure AC1、AC3：子任務已移出清單、刪文件時資料庫失敗 → 第一次回成功，
+    issue-30-delete-calendar-events AC24、issue-110-delete-partial-failure AC1、AC3：子任務已移出清單、刪文件時資料庫失敗 → 第一次回成功，
     重試回 404，其他子任務和主任務不變。
     """
     parent, ids = await _two_stage_parent(("ev-1", "ev-2"))
     other_before = await _doc(ids[1])
-    collection = manual_task_router.manual_task_crud.database.db.manual_tasks
-    real_delete_one = collection.delete_one
-    failures = []
-
-    async def fail_once(*args, **kwargs):
-        if not failures:
-            failures.append(True)
-            raise PyMongoError("資料庫暫時失敗")
-        return await real_delete_one(*args, **kwargs)
-
-    monkeypatch.setattr(collection, "delete_one", fail_once)
+    _fail_first_delete_one(monkeypatch)
 
     assert await _delete(ids[0]) == {"task ID": ids[0], "deleted": True}
     with pytest.raises(NotFoundError):
@@ -1334,7 +1324,7 @@ async def test_issue36_ac3_retry_converts_plain_task_to_parent(stage_db, subtask
 
 @pytest.mark.asyncio
 async def test_issue36_ac4_retry_after_failed_subtask_delete_adds_subtask(stage_db, subtask_infer_calls, monkeypatch):
-    """issue-36 AC4：刪除子任務時移出清單成功、刪文件失敗（當作成功）留下殘留文件，超過 5 分鐘後用建立時的 key 重送 → 201、多一個新子任務。"""
+    """issue-36-stale-subtask-key AC4：刪除子任務時移出清單成功、刪文件失敗（當作成功）留下殘留文件，超過 5 分鐘後用建立時的 key 重送 → 201、多一個新子任務。"""
     parent = await _three_stage_parent(subtask_infer_calls)
     added = await _add(parent["id"], idempotency_key="i36-ac4", title="會被刪", priority="Low", duration=30)
     sub = added["subtasks"][-1]

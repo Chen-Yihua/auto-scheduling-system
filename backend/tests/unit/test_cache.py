@@ -95,3 +95,116 @@ async def test_expired_entry_is_removed_from_memory_store(monkeypatch):
     await cache.cache_get("key1")
 
     assert "key1" not in cache._memory_store
+
+
+@pytest.mark.asyncio
+async def test_issue_218_confirm_race_ac4_cache_pop_returns_value_once_in_memory():
+    """issue-218-confirm-race AC4：沒設 Redis，cache_pop 拿走值後，快取裡不再有，再拿一次得到 None。"""
+    await cache.cache_set("key1", {"a": 1}, ttl_seconds=60)
+
+    assert await cache.cache_pop("key1") == {"a": 1}
+    assert await cache.cache_pop("key1") is None
+    assert await cache.cache_get("key1") is None
+
+
+@pytest.mark.asyncio
+async def test_issue_218_confirm_race_ac5_cache_pop_uses_one_redis_transaction(monkeypatch):
+    """issue-218-confirm-race AC5：有設 Redis 時，用同一個交易送出 GET 與 DEL，回傳 GET 的內容。"""
+    sent = {}
+
+    class FakePipeline:
+        def __init__(self):
+            sent["commands"] = []
+
+        def get(self, key):
+            sent["commands"].append(("get", key))
+            return self
+
+        def delete(self, key):
+            sent["commands"].append(("delete", key))
+            return self
+
+        async def execute(self):
+            return ['{"a": 1}', 1]
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+    class FakeRedis:
+        def pipeline(self, transaction=True):
+            sent["transaction"] = transaction
+            return FakePipeline()
+
+    monkeypatch.setattr(cache, "_redis_client", FakeRedis())
+
+    assert await cache.cache_pop("key1") == {"a": 1}
+    assert sent["transaction"] is True
+    assert sent["commands"] == [("get", "key1"), ("delete", "key1")]
+
+
+@pytest.mark.asyncio
+async def test_issue_218_confirm_race_ac6_cache_pop_returns_none_when_missing_or_expired(monkeypatch):
+    """issue-218-confirm-race AC6：記憶體快取過期、Redis 沒有值時，cache_pop 都回 None。"""
+    fake_now = {"t": 1000.0}
+    monkeypatch.setattr(cache.time, "time", lambda: fake_now["t"])
+    await cache.cache_set("key1", "value", ttl_seconds=60)
+    fake_now["t"] += 61
+    assert await cache.cache_pop("key1") is None
+
+    class FakePipeline:
+        def get(self, key):
+            return self
+
+        def delete(self, key):
+            return self
+
+        async def execute(self):
+            return [None, 0]
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+    class FakeRedis:
+        def pipeline(self, transaction=True):
+            return FakePipeline()
+
+    monkeypatch.setattr(cache, "_redis_client", FakeRedis())
+    assert await cache.cache_pop("key1") is None
+
+
+@pytest.mark.asyncio
+async def test_issue_218_confirm_race_ac10_cache_set_if_absent_in_memory(monkeypatch):
+    """issue-218-confirm-race AC10：記憶體版本已有值時不覆寫，沒有或已過期時寫入。"""
+    fake_now = {"t": 1000.0}
+    monkeypatch.setattr(cache.time, "time", lambda: fake_now["t"])
+
+    assert await cache.cache_set_if_absent("key1", "old", ttl_seconds=60) is True
+    assert await cache.cache_set_if_absent("key1", "new", ttl_seconds=60) is False
+    assert await cache.cache_get("key1") == "old"
+
+    fake_now["t"] += 61
+    assert await cache.cache_set_if_absent("key1", "new", ttl_seconds=60) is True
+    assert await cache.cache_get("key1") == "new"
+
+
+@pytest.mark.asyncio
+async def test_issue_218_confirm_race_ac10_cache_set_if_absent_uses_set_nx_with_ttl(monkeypatch):
+    """issue-218-confirm-race AC10：有設 Redis 時，用 SET NX 並帶有效時間。"""
+    captured = {}
+
+    class FakeRedis:
+        async def set(self, key, value, ex=None, nx=False):
+            captured.update(key=key, value=value, ex=ex, nx=nx)
+            return True
+
+    monkeypatch.setattr(cache, "_redis_client", FakeRedis())
+
+    await cache.cache_set_if_absent("key1", {"a": 1}, ttl_seconds=1800)
+
+    assert captured == {"key": "key1", "value": '{"a": 1}', "ex": 1800, "nx": True}

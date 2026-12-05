@@ -806,3 +806,98 @@ async def test_issue53_ac38_stage_check_rejects_and_writes_nothing(logged_in_use
     assert res.status_code == status.HTTP_400_BAD_REQUEST
     assert res.json()["error_code"] == "INVALID_REQUEST"
     assert await _snapshot_order() == before
+
+
+async def _confirm_twice_while_first_is_checking_free_slots(ac, monkeypatch, slots):
+    """
+    產生建議後才換上假的查空檔：第一個確認查空檔時，在裡面送第二個確認。
+    不先換上：產生建議也會查空檔，第二個確認會在快照存好前送出，改程式前也會通過。
+    """
+    suggest_res = await ac.post("/schedule/suggest", json={})
+    assert suggest_res.status_code == status.HTTP_200_OK
+
+    second = {}
+
+    async def free_slots_during_confirm(user_id, use_cache=True):
+        if "res" not in second:
+            second["res"] = None
+            second["res"] = await ac.post("/schedule/confirm")
+        return slots
+
+    monkeypatch.setattr(schedule_router, "get_free_slots_for_user", free_slots_during_confirm)
+    first_res = await ac.post("/schedule/confirm")
+    return suggest_res, first_res, second["res"]
+
+
+@pytest.mark.asyncio
+async def test_issue_218_confirm_race_ac1_ac2_second_confirm_gets_409_and_writes_nothing(monkeypatch, logged_in_user):
+    """
+    issue-218-confirm-race AC1、AC2：第一個確認還在查空檔時送到第二個確認 →
+    只建立一次事件、寫入的就是建議；第一個回 200，第二個回 409 SUGGESTION_EXPIRED。
+    """
+    slots = [{"start": "2030-01-01T09:00:00Z", "end": "2030-01-01T10:00:00Z"}]
+
+    async def mock_get_tasks(user_id):
+        return [{"id": "manual:t1", "title": "任務一", "priority": "High", "status": "To Do",
+                 "due_date": None, "calendar_event_id": None}]
+
+    async def suggest_free_slots(user_id, use_cache=True):
+        return slots
+
+    created = []
+
+    async def mock_create_events(user_id, scheduled):
+        created.append(scheduled)
+        return {"confirmed": [{"task_id": "manual:t1", "title": "任務一", "calendar_event_id": "event-1"}], "failed": []}
+
+    monkeypatch.setattr(schedule_router, "get_all_schedulable_items", mock_get_tasks)
+    monkeypatch.setattr(schedule_router, "get_free_slots_for_user", suggest_free_slots)
+    monkeypatch.setattr(schedule_router, "create_calendar_events_for_scheduled_tasks", mock_create_events)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        suggest_res, first_res, second_res = await _confirm_twice_while_first_is_checking_free_slots(ac, monkeypatch, slots)
+
+    assert len(created) == 1
+    assert [t["task_id"] for t in created[0]] == [s["task_id"] for s in suggest_res.json()["scheduled"]]
+    assert first_res.status_code == status.HTTP_200_OK
+    assert second_res.status_code == status.HTTP_409_CONFLICT
+    assert second_res.json()["error_code"] == "SUGGESTION_EXPIRED"
+
+
+@pytest.mark.asyncio
+async def test_issue_218_confirm_race_ac3_calendar_event_id_is_the_only_google_event(monkeypatch, logged_in_user):
+    """
+    issue-218-confirm-race AC3：兩個確認幾乎同時送到 → Google 只建立一個事件，
+    資料庫裡任務的 calendar_event_id 就是那個事件的編號。
+    """
+    from core.database import db
+    import services.google_calendar as google_calendar
+
+    slots = [{"start": "2030-01-01T09:00:00Z", "end": "2030-01-01T10:00:00Z"}]
+    await db.manual_tasks.insert_one({
+        "_id": "t1", "user_id": "test_user_123", "title": "任務一", "status": "To Do",
+        "priority": "High", "duration": 30, "due_date": None, "sort_order": None, "calendar_event_id": None,
+    })
+
+    async def suggest_free_slots(user_id, use_cache=True):
+        return slots
+
+    google_calls = []
+
+    async def fake_token(clerk_id):
+        return "token", "primary"
+
+    async def fake_create_event(access_token, calendar_id, title, start, end):
+        google_calls.append(title)
+        return {"id": f"event-{len(google_calls)}"}
+
+    monkeypatch.setattr(schedule_router, "get_free_slots_for_user", suggest_free_slots)
+    monkeypatch.setattr(google_calendar, "_get_access_token_and_primary_calendar_id", fake_token)
+    monkeypatch.setattr(google_calendar, "create_calendar_event", fake_create_event)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        await _confirm_twice_while_first_is_checking_free_slots(ac, monkeypatch, slots)
+
+    assert len(google_calls) == 1
+    doc = await db.manual_tasks.find_one({"_id": "t1"})
+    assert doc["calendar_event_id"] == "event-1"

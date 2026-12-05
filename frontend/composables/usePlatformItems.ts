@@ -118,6 +118,8 @@ export const usePlatformItems = <P extends PlatformName>(platform: P) => {
       notLinked.value = true;
       authError.value = false;
       needsReauth.value = false;
+      isStale.value = false;
+      items.value = [];
       return;
     }
     authError.value = isAuthError(err);

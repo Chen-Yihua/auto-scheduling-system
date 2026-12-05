@@ -327,6 +327,45 @@ describe('usePlatformItems：依 error_code 判斷與最近一次已知的結果
     expect(notLinked.value).toBe(true);
   });
 
+  it('issue-196 AC1：立即同步先得到 REAUTH_REQUIRED，再得到 NOT_LINKED → 只顯示尚未綁定', async () => {
+    const { syncNow, authError, notLinked } = usePlatformItems('github');
+    fetchRawSpy.mockRejectedValueOnce(apiError('REAUTH_REQUIRED'));
+    await syncNow();
+    expect(authError.value).toBe(true);
+
+    fetchRawSpy.mockRejectedValueOnce(apiError('NOT_LINKED'));
+    await syncNow();
+
+    expect(authError.value).toBe(false);
+    expect(notLinked.value).toBe(true);
+  });
+
+  it('issue-196 AC2：立即同步先得到 NOT_LINKED，再得到 REAUTH_REQUIRED → 只顯示授權已失效', async () => {
+    const { syncNow, authError, notLinked } = usePlatformItems('github');
+    fetchRawSpy.mockRejectedValueOnce(apiError('NOT_LINKED'));
+    await syncNow();
+    expect(notLinked.value).toBe(true);
+
+    fetchRawSpy.mockRejectedValueOnce(apiError('REAUTH_REQUIRED'));
+    await syncNow();
+
+    expect(notLinked.value).toBe(false);
+    expect(authError.value).toBe(true);
+  });
+
+  it('issue-196 AC3：打開頁面時憑證無法讀取，之後立即同步得到 NOT_LINKED → 只顯示尚未綁定', async () => {
+    linkedKeys.value = [{ platform: 'github', value: '', needsReauth: true }];
+    const { fetchItems, syncNow, needsReauth, notLinked } = usePlatformItems('github');
+    await fetchItems();
+    expect(needsReauth.value).toBe(true);
+
+    fetchRawSpy.mockRejectedValueOnce(apiError('NOT_LINKED'));
+    await syncNow();
+
+    expect(needsReauth.value).toBe(false);
+    expect(notLinked.value).toBe(true);
+  });
+
   it('issue #80 AC3：先得到 500，之後帳號檢查失敗 → 500 不算已知的結果，仍是暫時無法載入', async () => {
     fetchRawSpy.mockRejectedValueOnce(httpError(500));
     const { fetchItems, unavailable } = usePlatformItems('github');

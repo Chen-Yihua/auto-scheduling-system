@@ -1,7 +1,7 @@
 import logging
 
 import pytest
-from core.errors import AppError
+from core.errors import AppError, ExternalServiceError
 import pytest_asyncio
 from pymongo.errors import PyMongoError
 from unittest.mock import MagicMock
@@ -281,6 +281,136 @@ async def test_confirm_schedule_reports_items_that_can_no_longer_be_written(monk
         "manual:busy": "這個時段已被其他行程占用，請重新產生排程",
         "manual:ok": "Google 寫入失敗",
     }
+
+
+_RACE_SNAPSHOT = [_snapshot_item("manual:t1", "任務一", "2030-01-01T09:00:00+00:00", "2030-01-01T10:00:00+00:00")]
+
+
+async def _store_race_snapshot():
+    await cache_set(schedule_router._suggestion_snapshot_key(mock_user["sub"]), _RACE_SNAPSHOT, 60)
+
+
+def _stub_tasks_and_slots(monkeypatch, free_slots):
+    async def mock_get_tasks(user_id):
+        return [{"id": "manual:t1", "title": "任務一", "status": "To Do", "calendar_event_id": None}]
+
+    monkeypatch.setattr(schedule_router, "get_all_schedulable_items", mock_get_tasks)
+    monkeypatch.setattr(schedule_router, "get_free_slots_for_user", free_slots)
+
+
+async def _ok_free_slots(user_id, use_cache=True):
+    return [{"start": "2030-01-01T08:00:00Z", "end": "2030-01-01T12:00:00Z"}]
+
+
+@pytest.mark.asyncio
+async def test_issue_218_confirm_race_ac7_free_slots_failure_puts_snapshot_back(monkeypatch, clean_snapshot):
+    """issue-218-confirm-race AC7：查空檔失敗 → 丟出該錯誤、快照放回；再確認一次照原本的快照寫入。"""
+    await _store_race_snapshot()
+    error = ExternalServiceError("Google 暫時連不上")
+
+    async def failing_free_slots(user_id, use_cache=True):
+        raise error
+
+    _stub_tasks_and_slots(monkeypatch, failing_free_slots)
+
+    with pytest.raises(ExternalServiceError) as exc_info:
+        await schedule_router.confirm_schedule(request=MagicMock(), clerk_user=mock_user)
+
+    assert exc_info.value is error
+    assert await cache_get(schedule_router._suggestion_snapshot_key(mock_user["sub"])) == _RACE_SNAPSHOT
+
+    captured = {}
+
+    async def mock_create_events(user_id, scheduled):
+        captured["scheduled"] = scheduled
+        return {"confirmed": [], "failed": []}
+
+    monkeypatch.setattr(schedule_router, "get_free_slots_for_user", _ok_free_slots)
+    monkeypatch.setattr(schedule_router, "create_calendar_events_for_scheduled_tasks", mock_create_events)
+
+    await schedule_router.confirm_schedule(request=MagicMock(), clerk_user=mock_user)
+
+    assert [(i["task_id"], i["start"].isoformat()) for i in captured["scheduled"]] == \
+        [(i["task_id"], i["start"]) for i in _RACE_SNAPSHOT]
+
+
+@pytest.mark.asyncio
+async def test_issue_218_confirm_race_ac8_get_tasks_failure_puts_snapshot_back(monkeypatch, clean_snapshot):
+    """issue-218-confirm-race AC8：讀任務失敗 → 丟出該錯誤、快照放回。"""
+    await _store_race_snapshot()
+    error = PyMongoError("連不上")
+
+    async def failing_get_tasks(user_id):
+        raise error
+
+    monkeypatch.setattr(schedule_router, "get_all_schedulable_items", failing_get_tasks)
+
+    with pytest.raises(PyMongoError) as exc_info:
+        await schedule_router.confirm_schedule(request=MagicMock(), clerk_user=mock_user)
+
+    assert exc_info.value is error
+    assert await cache_get(schedule_router._suggestion_snapshot_key(mock_user["sub"])) == _RACE_SNAPSHOT
+
+
+@pytest.mark.asyncio
+async def test_issue_218_confirm_race_ac9_newer_snapshot_is_not_overwritten(monkeypatch, clean_snapshot):
+    """issue-218-confirm-race AC9：查空檔失敗期間使用者產生了新建議 → 快取保留新的快照。"""
+    await _store_race_snapshot()
+    newer = [_snapshot_item("manual:t2", "任務二", "2030-01-02T09:00:00+00:00", "2030-01-02T10:00:00+00:00")]
+
+    async def failing_free_slots(user_id, use_cache=True):
+        await cache_set(schedule_router._suggestion_snapshot_key(mock_user["sub"]), newer, 60)
+        raise ExternalServiceError("Google 暫時連不上")
+
+    _stub_tasks_and_slots(monkeypatch, failing_free_slots)
+
+    with pytest.raises(ExternalServiceError):
+        await schedule_router.confirm_schedule(request=MagicMock(), clerk_user=mock_user)
+
+    assert await cache_get(schedule_router._suggestion_snapshot_key(mock_user["sub"])) == newer
+
+
+@pytest.mark.asyncio
+async def test_issue_218_confirm_race_ac11_failure_after_create_events_does_not_put_snapshot_back(monkeypatch, clean_snapshot):
+    """issue-218-confirm-race AC11：開始建立 Google 事件後失敗 → 快照不放回，再確認回 SUGGESTION_EXPIRED。"""
+    await _store_race_snapshot()
+    _stub_tasks_and_slots(monkeypatch, _ok_free_slots)
+
+    async def failing_create_events(user_id, scheduled):
+        raise PyMongoError("寫回資料庫失敗")
+
+    monkeypatch.setattr(schedule_router, "create_calendar_events_for_scheduled_tasks", failing_create_events)
+
+    with pytest.raises(PyMongoError):
+        await schedule_router.confirm_schedule(request=MagicMock(), clerk_user=mock_user)
+
+    assert await cache_get(schedule_router._suggestion_snapshot_key(mock_user["sub"])) is None
+    with pytest.raises(AppError) as exc_info:
+        await schedule_router.confirm_schedule(request=MagicMock(), clerk_user=mock_user)
+    assert exc_info.value.error_code == "SUGGESTION_EXPIRED"
+
+
+@pytest.mark.asyncio
+async def test_issue_218_confirm_race_ac13_put_back_failure_keeps_the_original_error(monkeypatch, clean_snapshot):
+    """issue-218-confirm-race AC13：查空檔失敗、放回快照也失敗 → 丟出的是查空檔的錯誤，不是快取的錯誤。"""
+    from redis.exceptions import ConnectionError as RedisConnectionError
+
+    await _store_race_snapshot()
+    error = ExternalServiceError("Google 暫時連不上")
+
+    async def failing_free_slots(user_id, use_cache=True):
+        raise error
+
+    async def failing_put_back(key, value, ttl_seconds):
+        raise RedisConnectionError("redis 連不上")
+
+    _stub_tasks_and_slots(monkeypatch, failing_free_slots)
+    monkeypatch.setattr(schedule_router, "cache_set_if_absent", failing_put_back)
+
+    with pytest.raises(ExternalServiceError) as exc_info:
+        await schedule_router.confirm_schedule(request=MagicMock(), clerk_user=mock_user)
+
+    assert exc_info.value is error
 
 
 @pytest.mark.asyncio

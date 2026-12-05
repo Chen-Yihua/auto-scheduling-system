@@ -33,7 +33,7 @@ def _arrange_suggest(monkeypatch):
 
 
 def _arrange_confirm(monkeypatch):
-    _count_calls(monkeypatch, schedule_router, "cache_get", [])
+    _count_calls(monkeypatch, schedule_router, "cache_pop", [])
     _count_calls(monkeypatch, schedule_router, "get_all_schedulable_items", [])
     _count_calls(monkeypatch, schedule_router, "get_free_slots_for_user", [])
     return _count_calls(monkeypatch, schedule_router, "create_calendar_events_for_scheduled_tasks",

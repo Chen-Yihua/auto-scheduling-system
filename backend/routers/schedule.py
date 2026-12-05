@@ -15,7 +15,7 @@ from services.google_calendar import (
 from services.scheduler import build_schedule_suggestion, apply_blocked_periods, check_suggestion_still_valid
 from core.datetimes import to_utc_datetime
 from core.rate_limit import limiter
-from core.cache import cache_get, cache_set, cache_delete
+from core.cache import cache_get, cache_set, cache_pop, cache_set_if_absent
 from crud.schedulable_items import (
     INVALID_TASK_ID_DETAIL,
     SOURCE_MANUAL,
@@ -172,17 +172,24 @@ async def confirm_schedule(
     """
     user_id = clerk_user["sub"]
     snapshot_key = _suggestion_snapshot_key(user_id)
-    snapshot = await cache_get(snapshot_key)
+    # 讀和刪合成一次：分開做時，兩個同時送到的請求會拿到同一份快照，重複建立事件
+    snapshot = await cache_pop(snapshot_key)
     if snapshot is None:
         raise ConflictError("排程建議已過期，請重新產生", error_code="SUGGESTION_EXPIRED")
 
-    scheduled = [{**item, "start": to_utc_datetime(item["start"]), "end": to_utc_datetime(item["end"])} for item in snapshot]
-    current_tasks = await get_all_schedulable_items(user_id)
-    free_slots = await get_free_slots_for_user(user_id, use_cache=False)
-    to_write, invalid = check_suggestion_still_valid(scheduled, current_tasks, free_slots)
+    try:
+        scheduled = [{**item, "start": to_utc_datetime(item["start"]), "end": to_utc_datetime(item["end"])} for item in snapshot]
+        current_tasks = await get_all_schedulable_items(user_id)
+        free_slots = await get_free_slots_for_user(user_id, use_cache=False)
+        to_write, invalid = check_suggestion_still_valid(scheduled, current_tasks, free_slots)
+    except Exception:
+        # 還沒建立任何事件就失敗：放回快照讓使用者直接再確認；已有新建議時不蓋掉它
+        try:
+            await cache_set_if_absent(snapshot_key, snapshot, SUGGESTION_SNAPSHOT_TTL_SECONDS)
+        except Exception:
+            logger.exception("確認排程失敗後放回快照也失敗 user_id=%s", user_id)
+        raise
 
-    # 寫入前就刪掉快照：同一份建議只能確認一次，不然重複送出會重複建立行事曆事件
-    await cache_delete(snapshot_key)
     result = await create_calendar_events_for_scheduled_tasks(user_id, to_write)
 
     logger.debug(

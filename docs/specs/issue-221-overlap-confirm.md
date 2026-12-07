@@ -79,7 +79,9 @@ issue：[#221](https://github.com/Chen-Yihua/auto-scheduling-system/issues/221)
 18. `docs/api.md`：`POST /schedule/suggest` 與 `POST /schedule/confirm` 加上「同一個使用者的產生建議或確認正在進行時回 409 `REQUEST_IN_PROGRESS`；確認稍後重試時，快照已被用掉會回 409 `SUGGESTION_EXPIRED`」；`/schedule/confirm` 原本「同一份建議同時確認時……其他回 409 `SUGGESTION_EXPIRED`」改成回 409 `REQUEST_IN_PROGRESS`；`failed` 的 `error_code` 說明改成「寫入前檢查不通過，或寫回時任務已排入行事曆、已不存在時是 `null`」。
 19. `docs/architecture.md`：快取那一列加上「排程的鎖」，並寫明正式環境後端只跑一個 instance（[ADR 0007](decisions/0007-single-instance-schedule-lock.md)）。
 20. 新增 ADR 0007（排程的鎖存在快取，後端只跑一個 instance；`REQUEST_IN_PROGRESS` 也用在同一個使用者的產生建議或確認正在進行），`docs/decisions/README.md` 清單加一列；ADR 0005 的狀態改成「部分被 [0007](0007-single-instance-schedule-lock.md) 取代」，清單同步，其他內容不改。
-21. `docs/specs/issue-218-confirm-race.md` 的狀態改成「部分被 [issue-221-overlap-confirm](issue-221-overlap-confirm.md) 取代（AC2）」：同一份建議的第二個確認，在第一個確認進行中送到時，改回 409 `REQUEST_IN_PROGRESS`。
+21. 更新被這份規格改掉行為的舊規格狀態，其他內容不改：
+    - `docs/specs/issue-218-confirm-race.md` 的狀態改成「部分被 [issue-221-overlap-confirm](issue-221-overlap-confirm.md) 取代（AC2）」：同一份建議的第二個確認，在第一個確認進行中送到時，改回 409 `REQUEST_IN_PROGRESS`。
+    - `docs/specs/issue-82-status-codes-phase2.md` 的狀態改成「部分被 [調整限流次數並補上限流的驗收條件](issue-100-rate-limits.md) 取代（需求 7 的限流文字）、部分被 [issue-221-overlap-confirm](issue-221-overlap-confirm.md) 取代（AC8 的「確認排程寫回事件 id 時外部項目不存在，確認仍成功」）」：寫回時外部項目不存在，改照需求 13 列在 `failed` 並刪掉剛建立的事件。
 
 ### 查空檔
 
@@ -199,6 +201,7 @@ issue：[#221](https://github.com/Chen-Yihua/auto-scheduling-system/issues/221)
 
 | 日期 | 修改 | 原因 | 確認者 |
 |---|---|---|---|
+| 2026-12-07 | 需求 21 加上 issue-82 規格的狀態更新 | 實作審查第 1 輪 #1：issue-82 的 AC8 定義過「寫回時外部項目不存在，確認仍成功」，被需求 13、AC16 取代 → 需求 21；沒有改驗收條件，檢查過 AC16、AC19 與測試對應不用改 | 開發者 |
 
 ## 請你決定
 

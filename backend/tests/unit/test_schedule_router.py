@@ -14,6 +14,7 @@ from core.cache import cache_get, cache_set, cache_delete, cache_set_if_absent
 import core.cache as cache_module
 from core.errors import ConflictError
 from schemas.schedule import (
+    ScheduleConfirmInput,
     ScheduleReorderInput,
     ScheduleTaskFieldsUpdate,
     ScheduleTaskDoneUpdate,
@@ -172,6 +173,13 @@ def _snapshot_item(task_id, title, start, end):
     return {"task_id": task_id, "title": title, "priority": "High", "start": start, "end": end}
 
 
+def _snapshot(scheduled, suggestion_id="s1"):
+    return {"suggestion_id": suggestion_id, "scheduled": scheduled}
+
+
+_CONFIRM_BODY = ScheduleConfirmInput(suggestion_id="s1")
+
+
 @pytest_asyncio.fixture
 async def clean_snapshot():
     """每個確認排程的測試都從「沒有快照」開始，不受其他測試留下的快取影響。"""
@@ -192,11 +200,12 @@ async def test_suggest_schedule_saves_what_the_user_sees_as_a_snapshot(monkeypat
     monkeypatch.setattr(schedule_router, "get_all_schedulable_items", mock_get_tasks)
     monkeypatch.setattr(schedule_router, "get_free_slots_for_user", mock_get_free_slots)
 
-    await schedule_router.suggest_schedule(request=MagicMock(), preferences=SchedulePreferences(), clerk_user=mock_user)
+    result = await schedule_router.suggest_schedule(request=MagicMock(), preferences=SchedulePreferences(), clerk_user=mock_user)
 
     snapshot = await cache_get(schedule_router._suggestion_snapshot_key(mock_user["sub"]))
-    assert [item["task_id"] for item in snapshot] == ["t1"]
-    assert snapshot[0]["start"] == "2030-01-01T09:00:00+00:00"
+    assert snapshot["suggestion_id"] == result["suggestion_id"]
+    assert [item["task_id"] for item in snapshot["scheduled"]] == ["t1"]
+    assert snapshot["scheduled"][0]["start"] == "2030-01-01T09:00:00+00:00"
 
 
 @pytest.mark.asyncio
@@ -206,7 +215,7 @@ async def test_confirm_schedule_writes_the_snapshot_without_recomputing(monkeypa
     """
     await cache_set(
         schedule_router._suggestion_snapshot_key(mock_user["sub"]),
-        [_snapshot_item("manual:t1", "任務一", "2030-01-01T09:00:00+00:00", "2030-01-01T10:00:00+00:00")],
+        _snapshot([_snapshot_item("manual:t1", "任務一", "2030-01-01T09:00:00+00:00", "2030-01-01T10:00:00+00:00")]),
         60,
     )
 
@@ -236,7 +245,7 @@ async def test_confirm_schedule_writes_the_snapshot_without_recomputing(monkeypa
     monkeypatch.setattr(schedule_router, "build_schedule_suggestion", fail_if_recomputed)
     monkeypatch.setattr(schedule_router, "create_calendar_events_for_scheduled_tasks", mock_create_events)
 
-    result = await schedule_router.confirm_schedule(request=MagicMock(), clerk_user=mock_user)
+    result = await schedule_router.confirm_schedule(request=MagicMock(), body=_CONFIRM_BODY, clerk_user=mock_user)
 
     assert [item["task_id"] for item in captured["scheduled"]] == ["manual:t1"]
     assert captured["scheduled"][0]["start"] == datetime(2030, 1, 1, 9, 0, tzinfo=timezone.utc)
@@ -250,10 +259,10 @@ async def test_confirm_schedule_reports_items_that_can_no_longer_be_written(monk
     """時段已被占用的項目列入 failed，其餘照寫；寫入失敗的也一併回報。"""
     await cache_set(
         schedule_router._suggestion_snapshot_key(mock_user["sub"]),
-        [
+        _snapshot([
             _snapshot_item("manual:ok", "還空著", "2030-01-01T09:00:00+00:00", "2030-01-01T10:00:00+00:00"),
             _snapshot_item("manual:busy", "被占用了", "2030-01-01T14:00:00+00:00", "2030-01-01T15:00:00+00:00"),
-        ],
+        ]),
         60,
     )
 
@@ -276,7 +285,7 @@ async def test_confirm_schedule_reports_items_that_can_no_longer_be_written(monk
     monkeypatch.setattr(schedule_router, "get_free_slots_for_user", mock_get_free_slots)
     monkeypatch.setattr(schedule_router, "create_calendar_events_for_scheduled_tasks", mock_create_events)
 
-    result = await schedule_router.confirm_schedule(request=MagicMock(), clerk_user=mock_user)
+    result = await schedule_router.confirm_schedule(request=MagicMock(), body=_CONFIRM_BODY, clerk_user=mock_user)
 
     assert [item["task_id"] for item in captured["scheduled"]] == ["manual:ok"]
     assert {f["task_id"]: f["reason"] for f in result["failed"]} == {
@@ -289,7 +298,7 @@ _RACE_SNAPSHOT = [_snapshot_item("manual:t1", "任務一", "2030-01-01T09:00:00+
 
 
 async def _store_race_snapshot():
-    await cache_set(schedule_router._suggestion_snapshot_key(mock_user["sub"]), _RACE_SNAPSHOT, 60)
+    await cache_set(schedule_router._suggestion_snapshot_key(mock_user["sub"]), _snapshot(_RACE_SNAPSHOT), 60)
 
 
 def _stub_tasks_and_slots(monkeypatch, free_slots):
@@ -316,10 +325,10 @@ async def test_issue_218_confirm_race_ac7_free_slots_failure_puts_snapshot_back(
     _stub_tasks_and_slots(monkeypatch, failing_free_slots)
 
     with pytest.raises(ExternalServiceError) as exc_info:
-        await schedule_router.confirm_schedule(request=MagicMock(), clerk_user=mock_user)
+        await schedule_router.confirm_schedule(request=MagicMock(), body=_CONFIRM_BODY, clerk_user=mock_user)
 
     assert exc_info.value is error
-    assert await cache_get(schedule_router._suggestion_snapshot_key(mock_user["sub"])) == _RACE_SNAPSHOT
+    assert await cache_get(schedule_router._suggestion_snapshot_key(mock_user["sub"])) == _snapshot(_RACE_SNAPSHOT)
 
     captured = {}
 
@@ -330,7 +339,7 @@ async def test_issue_218_confirm_race_ac7_free_slots_failure_puts_snapshot_back(
     monkeypatch.setattr(schedule_router, "get_free_slots_for_user", _ok_free_slots)
     monkeypatch.setattr(schedule_router, "create_calendar_events_for_scheduled_tasks", mock_create_events)
 
-    await schedule_router.confirm_schedule(request=MagicMock(), clerk_user=mock_user)
+    await schedule_router.confirm_schedule(request=MagicMock(), body=_CONFIRM_BODY, clerk_user=mock_user)
 
     assert [(i["task_id"], i["start"].isoformat()) for i in captured["scheduled"]] == \
         [(i["task_id"], i["start"]) for i in _RACE_SNAPSHOT]
@@ -348,10 +357,10 @@ async def test_issue_218_confirm_race_ac8_get_tasks_failure_puts_snapshot_back(m
     monkeypatch.setattr(schedule_router, "get_all_schedulable_items", failing_get_tasks)
 
     with pytest.raises(PyMongoError) as exc_info:
-        await schedule_router.confirm_schedule(request=MagicMock(), clerk_user=mock_user)
+        await schedule_router.confirm_schedule(request=MagicMock(), body=_CONFIRM_BODY, clerk_user=mock_user)
 
     assert exc_info.value is error
-    assert await cache_get(schedule_router._suggestion_snapshot_key(mock_user["sub"])) == _RACE_SNAPSHOT
+    assert await cache_get(schedule_router._suggestion_snapshot_key(mock_user["sub"])) == _snapshot(_RACE_SNAPSHOT)
 
 
 @pytest.mark.asyncio
@@ -361,15 +370,15 @@ async def test_issue_218_confirm_race_ac9_newer_snapshot_is_not_overwritten(monk
     newer = [_snapshot_item("manual:t2", "任務二", "2030-01-02T09:00:00+00:00", "2030-01-02T10:00:00+00:00")]
 
     async def failing_free_slots(user_id):
-        await cache_set(schedule_router._suggestion_snapshot_key(mock_user["sub"]), newer, 60)
+        await cache_set(schedule_router._suggestion_snapshot_key(mock_user["sub"]), _snapshot(newer), 60)
         raise ExternalServiceError("Google 暫時連不上")
 
     _stub_tasks_and_slots(monkeypatch, failing_free_slots)
 
     with pytest.raises(ExternalServiceError):
-        await schedule_router.confirm_schedule(request=MagicMock(), clerk_user=mock_user)
+        await schedule_router.confirm_schedule(request=MagicMock(), body=_CONFIRM_BODY, clerk_user=mock_user)
 
-    assert await cache_get(schedule_router._suggestion_snapshot_key(mock_user["sub"])) == newer
+    assert await cache_get(schedule_router._suggestion_snapshot_key(mock_user["sub"])) == _snapshot(newer)
 
 
 @pytest.mark.asyncio
@@ -384,11 +393,11 @@ async def test_issue_218_confirm_race_ac11_failure_after_create_events_does_not_
     monkeypatch.setattr(schedule_router, "create_calendar_events_for_scheduled_tasks", failing_create_events)
 
     with pytest.raises(PyMongoError):
-        await schedule_router.confirm_schedule(request=MagicMock(), clerk_user=mock_user)
+        await schedule_router.confirm_schedule(request=MagicMock(), body=_CONFIRM_BODY, clerk_user=mock_user)
 
     assert await cache_get(schedule_router._suggestion_snapshot_key(mock_user["sub"])) is None
     with pytest.raises(AppError) as exc_info:
-        await schedule_router.confirm_schedule(request=MagicMock(), clerk_user=mock_user)
+        await schedule_router.confirm_schedule(request=MagicMock(), body=_CONFIRM_BODY, clerk_user=mock_user)
     assert exc_info.value.error_code == "SUGGESTION_EXPIRED"
 
 
@@ -412,7 +421,7 @@ async def test_issue_218_confirm_race_ac13_put_back_failure_keeps_the_original_e
     monkeypatch.setattr(schedule_router, "cache_set_if_absent", failing_put_back)
 
     with pytest.raises(ExternalServiceError) as exc_info:
-        await schedule_router.confirm_schedule(request=MagicMock(), clerk_user=mock_user)
+        await schedule_router.confirm_schedule(request=MagicMock(), body=_CONFIRM_BODY, clerk_user=mock_user)
 
     assert exc_info.value is error
 
@@ -426,7 +435,7 @@ async def test_confirm_schedule_returns_409_when_suggestion_expired(monkeypatch,
     monkeypatch.setattr(schedule_router, "create_calendar_events_for_scheduled_tasks", fail)
 
     with pytest.raises(AppError) as exc_info:
-        await schedule_router.confirm_schedule(request=MagicMock(), clerk_user=mock_user)
+        await schedule_router.confirm_schedule(request=MagicMock(), body=_CONFIRM_BODY, clerk_user=mock_user)
 
     assert exc_info.value.error_code == "SUGGESTION_EXPIRED"
     assert exc_info.value.detail == "排程建議已過期，請重新產生"
@@ -698,11 +707,11 @@ async def test_ac26_confirm_skips_later_stage_when_previous_stage_write_fails(mo
 
     await cache_set(
         schedule_router._suggestion_snapshot_key(mock_user["sub"]),
-        [
+        _snapshot([
             _snapshot_item("manual:s1", "階段1", "2030-01-01T09:00:00+00:00", "2030-01-01T10:00:00+00:00"),
             _snapshot_item("manual:s2", "階段2", "2030-01-01T10:00:00+00:00", "2030-01-01T11:00:00+00:00"),
             _snapshot_item("manual:other", "其他", "2030-01-01T11:00:00+00:00", "2030-01-01T12:00:00+00:00"),
-        ],
+        ]),
         60,
     )
 
@@ -737,7 +746,7 @@ async def test_ac26_confirm_skips_later_stage_when_previous_stage_write_fails(mo
     monkeypatch.setattr(calendar_service, "create_calendar_event", mock_create_event)
     monkeypatch.setattr(calendar_service, "set_calendar_event_id_for_composite", mock_set_event_id)
 
-    result = await schedule_router.confirm_schedule(request=MagicMock(), clerk_user=mock_user)
+    result = await schedule_router.confirm_schedule(request=MagicMock(), body=_CONFIRM_BODY, clerk_user=mock_user)
 
     assert written == ["其他"]
     reasons = {f["task_id"]: f["reason"] for f in result["failed"]}
@@ -803,7 +812,7 @@ async def clean_lock(clean_snapshot):
 async def test_issue_221_overlap_confirm_ac2_suggest_gets_409_when_lock_is_held(monkeypatch, clean_lock):
     """issue-221-overlap-confirm AC2：鎖被別的請求拿著時，產生建議回 REQUEST_IN_PROGRESS，不查空檔、不存快照，原本的快照不變。"""
     original = [_snapshot_item("manual:t1", "原本的", "2030-01-01T09:00:00+00:00", "2030-01-01T10:00:00+00:00")]
-    await cache_set(schedule_router._suggestion_snapshot_key(mock_user["sub"]), original, 60)
+    await cache_set(schedule_router._suggestion_snapshot_key(mock_user["sub"]), _snapshot(original), 60)
     await _hold_lock()
     free_slots_calls = []
     _stub_suggest_inputs(monkeypatch, free_slots_calls)
@@ -814,24 +823,24 @@ async def test_issue_221_overlap_confirm_ac2_suggest_gets_409_when_lock_is_held(
     assert exc_info.value.error_code == "REQUEST_IN_PROGRESS"
     assert exc_info.value.detail == "排程正在產生或寫入中，請稍後再試"
     assert free_slots_calls == []
-    assert await cache_get(schedule_router._suggestion_snapshot_key(mock_user["sub"])) == original
+    assert await cache_get(schedule_router._suggestion_snapshot_key(mock_user["sub"])) == _snapshot(original)
 
 
 @pytest.mark.asyncio
 async def test_issue_221_overlap_confirm_ac3_confirm_gets_409_when_lock_is_held_and_keeps_snapshot(monkeypatch, clean_lock):
     """issue-221-overlap-confirm AC3：鎖被別的請求拿著時，確認回 REQUEST_IN_PROGRESS，不建立 Google 事件，快照還在快取裡。"""
     snapshot = [_snapshot_item("manual:t1", "任務一", "2030-01-01T09:00:00+00:00", "2030-01-01T10:00:00+00:00")]
-    await cache_set(schedule_router._suggestion_snapshot_key(mock_user["sub"]), snapshot, 60)
+    await cache_set(schedule_router._suggestion_snapshot_key(mock_user["sub"]), _snapshot(snapshot), 60)
     await _hold_lock()
     created = []
     _stub_confirm_inputs(monkeypatch, created)
 
     with pytest.raises(ConflictError) as exc_info:
-        await schedule_router.confirm_schedule(request=MagicMock(), clerk_user=mock_user)
+        await schedule_router.confirm_schedule(request=MagicMock(), body=_CONFIRM_BODY, clerk_user=mock_user)
 
     assert exc_info.value.error_code == "REQUEST_IN_PROGRESS"
     assert created == []
-    assert await cache_get(schedule_router._suggestion_snapshot_key(mock_user["sub"])) == snapshot
+    assert await cache_get(schedule_router._suggestion_snapshot_key(mock_user["sub"])) == _snapshot(snapshot)
 
 
 @pytest.mark.asyncio
@@ -839,16 +848,16 @@ async def test_issue_221_overlap_confirm_ac4_confirm_after_lock_release_writes_t
     """issue-221-overlap-confirm AC4：鎖被拿著時確認回 409，鎖釋放後再確認一次，照原本的快照寫入。"""
     await cache_set(
         schedule_router._suggestion_snapshot_key(mock_user["sub"]),
-        [_snapshot_item("manual:t1", "任務一", "2030-01-01T09:00:00+00:00", "2030-01-01T10:00:00+00:00")], 60,
+        _snapshot([_snapshot_item("manual:t1", "任務一", "2030-01-01T09:00:00+00:00", "2030-01-01T10:00:00+00:00")]), 60,
     )
     token = await _hold_lock()
     created = []
     _stub_confirm_inputs(monkeypatch, created)
 
     with pytest.raises(ConflictError):
-        await schedule_router.confirm_schedule(request=MagicMock(), clerk_user=mock_user)
+        await schedule_router.confirm_schedule(request=MagicMock(), body=_CONFIRM_BODY, clerk_user=mock_user)
     assert await cache_module.cache_delete_if_equals(_lock_key(), token)
-    await schedule_router.confirm_schedule(request=MagicMock(), clerk_user=mock_user)
+    await schedule_router.confirm_schedule(request=MagicMock(), body=_CONFIRM_BODY, clerk_user=mock_user)
 
     assert [t["task_id"] for t in created[0]] == ["manual:t1"]
     assert created[0][0]["start"] == datetime(2030, 1, 1, 9, 0, tzinfo=timezone.utc)
@@ -876,13 +885,13 @@ async def test_issue_221_overlap_confirm_ac5_lock_is_released_after_suggest_succ
 async def test_issue_221_overlap_confirm_ac6_lock_is_released_after_confirm_succeeds_or_fails(monkeypatch, clean_lock):
     """issue-221-overlap-confirm AC6：確認成功、或建立 Google 事件時丟出錯誤之後，同一個使用者再產生建議可以拿到鎖。"""
     snapshot = [_snapshot_item("manual:t1", "任務一", "2030-01-01T09:00:00+00:00", "2030-01-01T10:00:00+00:00")]
-    await cache_set(schedule_router._suggestion_snapshot_key(mock_user["sub"]), snapshot, 60)
+    await cache_set(schedule_router._suggestion_snapshot_key(mock_user["sub"]), _snapshot(snapshot), 60)
     _stub_confirm_inputs(monkeypatch)
-    await schedule_router.confirm_schedule(request=MagicMock(), clerk_user=mock_user)
+    await schedule_router.confirm_schedule(request=MagicMock(), body=_CONFIRM_BODY, clerk_user=mock_user)
     _stub_suggest_inputs(monkeypatch)
     await _suggest()
 
-    await cache_set(schedule_router._suggestion_snapshot_key(mock_user["sub"]), snapshot, 60)
+    await cache_set(schedule_router._suggestion_snapshot_key(mock_user["sub"]), _snapshot(snapshot), 60)
     _stub_confirm_inputs(monkeypatch)
 
     async def failing_create(user_id, scheduled):
@@ -890,7 +899,7 @@ async def test_issue_221_overlap_confirm_ac6_lock_is_released_after_confirm_succ
 
     monkeypatch.setattr(schedule_router, "create_calendar_events_for_scheduled_tasks", failing_create)
     with pytest.raises(RuntimeError):
-        await schedule_router.confirm_schedule(request=MagicMock(), clerk_user=mock_user)
+        await schedule_router.confirm_schedule(request=MagicMock(), body=_CONFIRM_BODY, clerk_user=mock_user)
 
     _stub_suggest_inputs(monkeypatch)
     await _suggest()
@@ -900,7 +909,7 @@ async def test_issue_221_overlap_confirm_ac6_lock_is_released_after_confirm_succ
 async def test_issue_221_overlap_confirm_ac7_lock_is_released_when_snapshot_is_missing(monkeypatch, clean_lock):
     """issue-221-overlap-confirm AC7：確認回 SUGGESTION_EXPIRED（沒有快照）之後，同一個使用者再產生建議可以拿到鎖。"""
     with pytest.raises(ConflictError) as exc_info:
-        await schedule_router.confirm_schedule(request=MagicMock(), clerk_user=mock_user)
+        await schedule_router.confirm_schedule(request=MagicMock(), body=_CONFIRM_BODY, clerk_user=mock_user)
     assert exc_info.value.error_code == "SUGGESTION_EXPIRED"
 
     _stub_suggest_inputs(monkeypatch)
@@ -962,7 +971,7 @@ async def test_issue_221_overlap_confirm_review_round1_2_release_failure_does_no
 
     await cache_set(
         schedule_router._suggestion_snapshot_key(mock_user["sub"]),
-        [_snapshot_item("manual:t1", "任務一", "2030-01-01T09:00:00+00:00", "2030-01-01T10:00:00+00:00")], 60,
+        _snapshot([_snapshot_item("manual:t1", "任務一", "2030-01-01T09:00:00+00:00", "2030-01-01T10:00:00+00:00")]), 60,
     )
     _stub_confirm_inputs(monkeypatch)
     original = RuntimeError("Google 掛了")
@@ -980,10 +989,10 @@ async def test_issue_221_overlap_confirm_review_round1_2_release_failure_does_no
     with caplog.at_level(logging.ERROR):
         if confirm_fails:
             with pytest.raises(RuntimeError) as exc_info:
-                await schedule_router.confirm_schedule(request=MagicMock(), clerk_user=mock_user)
+                await schedule_router.confirm_schedule(request=MagicMock(), body=_CONFIRM_BODY, clerk_user=mock_user)
             assert exc_info.value is original
         else:
-            result = await schedule_router.confirm_schedule(request=MagicMock(), clerk_user=mock_user)
+            result = await schedule_router.confirm_schedule(request=MagicMock(), body=_CONFIRM_BODY, clerk_user=mock_user)
             assert result["confirmed"][0]["task_id"] == "manual:t1"
 
     assert any("釋放排程的鎖失敗" in r.getMessage() and mock_user["sub"] in r.getMessage() for r in caplog.records)

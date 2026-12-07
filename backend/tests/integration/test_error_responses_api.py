@@ -126,7 +126,7 @@ async def test_redis_failure_returns_service_unavailable(monkeypatch, logged_in_
     """AC1：Redis 讀取失敗 → 503 SERVICE_UNAVAILABLE（和資料庫連不上一樣）。"""
     monkeypatch.setattr(cache, "_redis_client", _BrokenRedis())
 
-    res = await _request("POST", "/schedule/confirm")
+    res = await _request("POST", "/schedule/confirm", json={"suggestion_id": "s1"})
 
     assert res.status_code == 503
     assert res.json()["error_code"] == "SERVICE_UNAVAILABLE"

@@ -33,7 +33,7 @@ def _arrange_suggest(monkeypatch):
 
 
 def _arrange_confirm(monkeypatch):
-    _count_calls(monkeypatch, schedule_router, "cache_pop", [])
+    _count_calls(monkeypatch, schedule_router, "cache_pop_if_field_equals", {"suggestion_id": "s1", "scheduled": []})
     _count_calls(monkeypatch, schedule_router, "get_all_schedulable_items", [])
     _count_calls(monkeypatch, schedule_router, "get_free_slots_for_user", [])
     return _count_calls(monkeypatch, schedule_router, "create_calendar_events_for_scheduled_tasks",
@@ -73,7 +73,7 @@ def _arrange_oauth_calendars(monkeypatch):
 # (id, 方法, 路徑, body, 準備假的 Google 呼叫並回傳呼叫記錄)
 ENDPOINTS = [
     pytest.param("POST", "/schedule/suggest", {}, _arrange_suggest, id="suggest"),
-    pytest.param("POST", "/schedule/confirm", None, _arrange_confirm, id="confirm"),
+    pytest.param("POST", "/schedule/confirm", {"suggestion_id": "s1"}, _arrange_confirm, id="confirm"),
     pytest.param("GET", "/schedule/removed-events", None, _arrange_removed_events, id="removed-events"),
     pytest.param("POST", "/schedule/removed-events/resolve", {"reschedule": [], "delete": ["manual_t1"]},
                  _arrange_resolve, id="resolve"),
@@ -153,7 +153,7 @@ async def test_ac29_opening_schedule_page_and_suggest_and_confirm_once_each_is_n
             (await ac.get("/oauth/calendars")).status_code,
             (await ac.get("/schedule/removed-events")).status_code,
             (await ac.post("/schedule/suggest", json={})).status_code,
-            (await ac.post("/schedule/confirm")).status_code,
+            (await ac.post("/schedule/confirm", json={"suggestion_id": "s1"})).status_code,
         ]
 
     assert 429 not in statuses

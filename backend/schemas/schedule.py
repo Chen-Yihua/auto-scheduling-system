@@ -22,8 +22,13 @@ class UnscheduledTask(BaseModel):
 
 
 class ScheduleSuggestion(BaseModel):
+    suggestion_id: str
     scheduled: list[ScheduledTask]
     unscheduled: list[UnscheduledTask]
+
+
+class ScheduleConfirmInput(BaseModel):
+    suggestion_id: str = Field(min_length=1, max_length=64)
 
 
 class ConfirmedTask(BaseModel):

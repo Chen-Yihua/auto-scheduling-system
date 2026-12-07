@@ -74,7 +74,7 @@ async def test_clerk_webhook_without_configured_secret_is_401(monkeypatch):
 async def test_confirm_expired_suggestion_is_suggestion_expired(logged_in_user):
     """排程建議過期 → 409 SUGGESTION_EXPIRED。"""
 
-    res = await _request("POST", "/schedule/confirm")
+    res = await _request("POST", "/schedule/confirm", json={"suggestion_id": "expired"})
 
     assert res.status_code == 409
     assert res.json()["error_code"] == "SUGGESTION_EXPIRED"

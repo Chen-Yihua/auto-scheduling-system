@@ -256,3 +256,62 @@ async def test_issue_221_overlap_confirm_ac10_delete_if_equals_compares_and_dele
     assert 'redis.call("del", KEYS[1])' in captured["script"]
     assert captured["numkeys"] == 1
     assert captured["keys_and_args"] == ("lock", '"token-1"')
+
+
+@pytest.mark.asyncio
+async def test_issue_223_tab_suggestion_ac8_pop_if_field_equals_takes_the_value_in_memory():
+    """issue-223-tab-suggestion AC8：沒設 Redis，欄位相同時拿到值（空清單保持原樣），之後快取裡沒有這份值。"""
+    await cache.cache_set("key1", {"suggestion_id": "s1", "scheduled": []}, ttl_seconds=60)
+
+    assert await cache.cache_pop_if_field_equals("key1", "suggestion_id", "s1") == {"suggestion_id": "s1", "scheduled": []}
+    assert await cache.cache_get("key1") is None
+    assert await cache.cache_pop_if_field_equals("key1", "suggestion_id", "s1") is None
+
+
+@pytest.mark.asyncio
+async def test_issue_223_tab_suggestion_ac8_pop_if_field_equals_compares_and_deletes_in_one_redis_script(monkeypatch):
+    """issue-223-tab-suggestion AC8：有設 Redis 時，比對與刪除在同一次 script 呼叫裡，不另外送其他指令；回傳 script 回的原本字串解開後的值。"""
+    calls = []
+
+    class FakeRedis:
+        # 只有 eval：呼叫其他方法會 AttributeError
+        async def eval(self, script, numkeys, *args):
+            calls.append((script, numkeys, args))
+            return '{"suggestion_id": "s1", "scheduled": []}'
+
+    monkeypatch.setattr(cache, "_redis_client", FakeRedis())
+
+    assert await cache.cache_pop_if_field_equals("key1", "suggestion_id", "s1") == {"suggestion_id": "s1", "scheduled": []}
+    assert len(calls) == 1
+    script, numkeys, args = calls[0]
+    assert numkeys == 1
+    assert args == ("key1", "suggestion_id", "s1")
+    assert 'redis.call("get"' in script and 'redis.call("del"' in script
+
+
+@pytest.mark.asyncio
+async def test_issue_223_tab_suggestion_ac9_pop_if_field_equals_leaves_the_value_when_it_does_not_match_in_memory(monkeypatch):
+    """issue-223-tab-suggestion AC9：沒設 Redis，編號不同、沒有值、已過期都拿不到；編號不同時值與有效時間都不變。"""
+    fake_now = {"t": 1000.0}
+    monkeypatch.setattr(cache.time, "time", lambda: fake_now["t"])
+    await cache.cache_set("key1", {"suggestion_id": "s1", "scheduled": []}, ttl_seconds=60)
+    before = cache._memory_store["key1"]
+
+    assert await cache.cache_pop_if_field_equals("key1", "suggestion_id", "other") is None
+    assert cache._memory_store["key1"] == before
+    assert await cache.cache_pop_if_field_equals("missing", "suggestion_id", "s1") is None
+
+    fake_now["t"] += 61
+    assert await cache.cache_pop_if_field_equals("key1", "suggestion_id", "s1") is None
+
+
+@pytest.mark.asyncio
+async def test_issue_223_tab_suggestion_ac9_pop_if_field_equals_returns_none_when_redis_script_returns_nothing(monkeypatch):
+    """issue-223-tab-suggestion AC9：有設 Redis 時，script 回傳沒有值（編號不同、沒有或已過期），回 None。"""
+    class FakeRedis:
+        async def eval(self, script, numkeys, *args):
+            return None
+
+    monkeypatch.setattr(cache, "_redis_client", FakeRedis())
+
+    assert await cache.cache_pop_if_field_equals("key1", "suggestion_id", "s1") is None

@@ -196,7 +196,7 @@ describe('useSchedule composable', () => {
   });
 
   describe('confirmSchedule', () => {
-    it('確認時不送任何內容（後端寫入的是它存下來的那份建議），之後用同一份 preferences 重新產生建議', async () => {
+    it('issue-223-tab-suggestion AC5：確認時只送最近一次產生建議拿到的編號（後端寫入的是它存下來的那份建議），之後用同一份 preferences 重新產生建議', async () => {
       const preferences = {
         blocked_recurring: [],
         blocked_exceptions: [],
@@ -204,17 +204,17 @@ describe('useSchedule composable', () => {
         daily_max_minutes: null,
         timezone: 'Asia/Taipei',
       };
-      fetchSpy.mockResolvedValueOnce({ scheduled: [], unscheduled: [] }); // 產生建議時用掉的那一次
+      fetchSpy.mockResolvedValueOnce({ suggestion_id: 's1', scheduled: [], unscheduled: [] }); // 產生建議時用掉的那一次
       const ctx = useSchedule();
       await ctx.fetchScheduleSuggestion(preferences);
 
       fetchSpy.mockResolvedValueOnce({ confirmed: [], failed: [] });
-      fetchSpy.mockResolvedValueOnce({ scheduled: [], unscheduled: [] });
+      fetchSpy.mockResolvedValueOnce({ suggestion_id: 's2', scheduled: [], unscheduled: [] });
       await ctx.confirmSchedule();
 
       const [confirmUrl, confirmOptions] = fetchSpy.mock.calls[1];
       expect(confirmUrl).toBe('http://api/schedule/confirm');
-      expect(confirmOptions).not.toHaveProperty('body');
+      expect(confirmOptions.body).toEqual({ suggestion_id: 's1' });
       expect(fetchSpy).toHaveBeenNthCalledWith(
         3,
         'http://api/schedule/suggest',
@@ -238,18 +238,61 @@ describe('useSchedule composable', () => {
       expect(ctx.confirming.value).toBe(false);
     });
 
-    it('排程建議已過期（SUGGESTION_EXPIRED）→ 提示使用者，並自動重新產生一份建議讓他重新確認', async () => {
+    it('issue-223-tab-suggestion AC5：409 後自動重新產生拿到新編號，再確認時送的是新編號', async () => {
+      fetchSpy.mockResolvedValueOnce({ suggestion_id: 's1', scheduled: [], unscheduled: [] });
+      const ctx = useSchedule();
+      await ctx.fetchScheduleSuggestion();
+
       fetchSpy.mockRejectedValueOnce(apiError('SUGGESTION_EXPIRED'));
-      fetchSpy.mockResolvedValueOnce({ scheduled: [], unscheduled: [] });
+      fetchSpy.mockResolvedValueOnce({ suggestion_id: 's2', scheduled: [], unscheduled: [] });
+      await ctx.confirmSchedule();
+
+      fetchSpy.mockResolvedValueOnce({ confirmed: [], failed: [] });
+      fetchSpy.mockResolvedValueOnce({ suggestion_id: 's3', scheduled: [], unscheduled: [] });
+      await ctx.confirmSchedule();
+
+      expect(fetchSpy.mock.calls[1][1].body).toEqual({ suggestion_id: 's1' });
+      expect(fetchSpy.mock.calls[3][1].body).toEqual({ suggestion_id: 's2' });
+    });
+
+    it('issue-223-tab-suggestion AC6：排程建議已失效（SUGGESTION_EXPIRED）→ 顯示說明的提示，並自動重新產生一份建議，不自動再確認', async () => {
+      fetchSpy.mockRejectedValueOnce(apiError('SUGGESTION_EXPIRED'));
+      fetchSpy.mockResolvedValueOnce({ suggestion_id: 's2', scheduled: [], unscheduled: [] });
 
       const ctx = useSchedule();
       await ctx.confirmSchedule();
 
       expect(toastSpy.add).toHaveBeenCalledWith(
-        expect.objectContaining({ title: '排程建議已過期', color: 'warning' }),
+        expect.objectContaining({
+          title: '排程建議已失效',
+          description:
+            '這份建議已過期，或已在其他分頁重新產生。正在重新產生排程建議，完成後請確認內容再按確認排程',
+          color: 'warning',
+        }),
       );
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
       expect(fetchSpy).toHaveBeenNthCalledWith(2, 'http://api/schedule/suggest', expect.anything());
       expect(ctx.confirming.value).toBe(false);
+    });
+
+    it('issue-223-tab-suggestion AC6：409 後重新產生失敗 → 畫面上的建議清空（不顯示確認按鈕），也不再呼叫確認', async () => {
+      fetchSpy.mockResolvedValueOnce({
+        suggestion_id: 's1',
+        scheduled: [{ task_id: 't1', title: '任務一', priority: 'High', start: 'a', end: 'b' }],
+        unscheduled: [],
+      });
+      const ctx = useSchedule();
+      await ctx.fetchScheduleSuggestion();
+      expect(ctx.scheduled.value).toHaveLength(1);
+
+      fetchSpy.mockRejectedValueOnce(apiError('SUGGESTION_EXPIRED'));
+      fetchSpy.mockRejectedValueOnce(httpError(500));
+      await ctx.confirmSchedule();
+
+      expect(ctx.scheduled.value).toEqual([]);
+      expect(
+        fetchSpy.mock.calls.filter(([url]) => url === 'http://api/schedule/confirm'),
+      ).toHaveLength(1);
     });
 
     it('呼叫 POST /schedule/confirm，全部成功時跳出成功 toast，並重新抓一次排程建議', async () => {

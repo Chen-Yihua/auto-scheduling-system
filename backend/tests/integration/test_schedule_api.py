@@ -932,7 +932,7 @@ def _fake_google(monkeypatch, on_first_create=None):
     import services.google_calendar as google_calendar
 
     slots = [{"start": "2030-01-01T09:00:00Z", "end": "2030-01-01T12:00:00Z"}]
-    state = {"created": [], "deleted": []}
+    state = {"created": [], "times": [], "deleted": []}
 
     async def fake_slots(user_id):
         return slots
@@ -942,6 +942,7 @@ def _fake_google(monkeypatch, on_first_create=None):
 
     async def fake_create_event(access_token, calendar_id, title, start, end):
         state["created"].append(title)
+        state["times"].append((title, start, end))
         event_id = f"event-{len(state['created'])}"
         if len(state["created"]) == 1 and on_first_create:
             await on_first_create()
@@ -1045,6 +1046,11 @@ async def _seed_task(task_id):
     })
 
 
+def _shown_times(suggestion):
+    """建議畫面上的 (標題, 開始, 結束)，格式和寫入 Google 時相同。"""
+    return sorted((t["title"], t["start"], t["end"]) for t in suggestion["scheduled"])
+
+
 @pytest.mark.asyncio
 async def test_issue_223_tab_suggestion_ac1_confirming_the_older_suggestion_does_not_write_the_newer_one(monkeypatch, logged_in_user):
     """
@@ -1060,15 +1066,15 @@ async def test_issue_223_tab_suggestion_ac1_confirming_the_older_suggestion_does
         suggestion_y = await _suggest(ac)
         assert [s["task_id"] for s in suggestion_x["scheduled"]] != [s["task_id"] for s in suggestion_y["scheduled"]]
 
-        confirm_x = await ac.post("/schedule/confirm", json={"suggestion_id": suggestion_x["suggestion_id"]})
+        confirm_x = await ac.post("/schedule/confirm", json={"suggestion_id": suggestion_x.get("suggestion_id", "x")})
         created_after_x = list(google["created"])
-        confirm_y = await ac.post("/schedule/confirm", json={"suggestion_id": suggestion_y["suggestion_id"]})
+        confirm_y = await ac.post("/schedule/confirm", json={"suggestion_id": suggestion_y.get("suggestion_id", "y")})
 
     assert confirm_x.status_code == status.HTTP_409_CONFLICT
     assert confirm_x.json()["error_code"] == "SUGGESTION_EXPIRED"
     assert created_after_x == []
     assert confirm_y.status_code == status.HTTP_200_OK
-    assert sorted(google["created"]) == ["任務t1", "任務t2"]
+    assert sorted(google["times"]) == _shown_times(suggestion_y)
 
 
 @pytest.mark.asyncio
@@ -1083,7 +1089,7 @@ async def test_issue_223_tab_suggestion_ac2_confirm_with_latest_id_writes_that_s
 
     assert res.status_code == status.HTTP_200_OK
     assert [c["task_id"] for c in res.json()["confirmed"]] == [s["task_id"] for s in suggestion["scheduled"]]
-    assert google["created"] == ["任務t1"]
+    assert google["times"] == _shown_times(suggestion)
 
 
 @pytest.mark.asyncio

@@ -66,25 +66,6 @@ async def cache_delete(key: str) -> None:
     _memory_store.pop(key, None)
 
 
-async def cache_pop(key: str) -> Optional[Any]:
-    """讀出值並刪掉；沒有或已過期回 None。讀和刪是同一個不可分割的操作，同一個值只會被一個呼叫者拿到。"""
-    if _redis_client:
-        # 不用 GETDEL：要 Redis 6.2 以上，交易（MULTI/EXEC）所有版本都能用
-        async with _redis_client.pipeline(transaction=True) as pipe:
-            pipe.get(key)
-            pipe.delete(key)
-            raw, _ = await pipe.execute()
-        return json.loads(raw) if raw else None
-
-    entry = _memory_store.pop(key, None)
-    if not entry:
-        return None
-    expire_at, value = entry
-    if time.time() > expire_at:
-        return None
-    return json.loads(value)
-
-
 async def cache_set_if_absent(key: str, value: Any, ttl_seconds: int) -> bool:
     """key 不存在（或已過期）才寫入；回傳有沒有寫入。"""
     payload = json.dumps(value, default=str)

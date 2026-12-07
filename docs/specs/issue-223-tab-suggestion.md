@@ -32,7 +32,7 @@ issue：[#223](https://github.com/Chen-Yihua/auto-scheduling-system/issues/223)
 
 - 同一個使用者的產生建議與確認，同一時間只有一個在進行（#221 的 `_schedule_lock`）。鎖可能失效（ADR 0007），所以 #218 另外用 `cache_pop` 讓同一份快照只被一個確認拿到。
 - 確認在建立任何 Google 事件之前失敗時，用 `cache_set_if_absent` 放回快照，已有新快照時不蓋掉。
-- `core/cache.py` 有設 Redis 時用 Redis，沒設時用記憶體；正式環境沒有設，部署後快取清空。已經有一個用 Lua script 做的原子操作 `cache_delete_if_equals`（釋放鎖用）。
+- `core/cache.py` 有設 Redis 時用 Redis，沒設時用記憶體；正式環境沒有設，部署後快取清空。已經有一個用 Lua script 做的原子操作（比對和刪除一次做完，中間不會插入別的操作）`cache_delete_if_equals`（釋放鎖用）。
 - 前端確認收到 409 `SUGGESTION_EXPIRED`（排程建議已過期）時，顯示提示並自動重新產生建議。產生建議失敗時，畫面上的建議清空、確認按鈕不顯示。
 
 ## 需求

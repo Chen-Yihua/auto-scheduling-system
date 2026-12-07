@@ -55,11 +55,11 @@ const openAssignment = (url: string) => {
     </div>
 
     <NoticeBox v-else-if="needsReauth" icon="i-lucide-key-round" class="my-4">
-      Moodle 憑證無法讀取。點右上角的頭像，在 <strong>金鑰</strong> 頁重新連結。
+      Moodle 憑證無法讀取。點右上角的頭像，在 <strong>Key</strong> 頁重新連結。
     </NoticeBox>
 
     <NoticeBox v-else-if="notLinked" icon="i-lucide-link" class="my-4">
-      尚未綁定 Moodle 帳號。點右上角的頭像，在 <strong>金鑰</strong> 頁加入。
+      尚未綁定 Moodle 帳號。點右上角的頭像，在 <strong>Key</strong> 頁加入。
     </NoticeBox>
 
     <div v-else-if="loading" class="flex justify-center items-center py-6">

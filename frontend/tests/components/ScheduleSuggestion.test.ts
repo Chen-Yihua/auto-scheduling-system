@@ -59,7 +59,7 @@ const uiStubs = {
 
 const render = () => mount(ScheduleSuggestion, { global: { stubs: uiStubs } });
 
-const NOT_CONNECTED_TEXT = 'Google Calendar 未連接或授權已失效。點右上角的頭像，在 金鑰 頁連接。';
+const NOT_CONNECTED_TEXT = 'Google Calendar 未連接或授權已失效。點右上角的頭像，在 Key 頁連接。';
 
 describe('ScheduleSuggestion.vue', () => {
   beforeEach(() => {
@@ -94,7 +94,7 @@ describe('ScheduleSuggestion.vue', () => {
     const wrapper = render();
     // issue-42 需求 3 改了這段文字
     expect(wrapper.text()).toContain(NOT_CONNECTED_TEXT);
-    expect(wrapper.find('strong').text()).toBe('金鑰');
+    expect(wrapper.find('strong').text()).toBe('Key');
     expect(wrapper.text()).not.toContain('右側卡片');
   });
 

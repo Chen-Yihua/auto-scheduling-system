@@ -42,7 +42,7 @@ const copyKey = (platform: string, key: string, isMasked?: boolean) => {
 <template>
   <header>
     <UserButton>
-      <UserButton.UserProfilePage label="金鑰" url="custom">
+      <UserButton.UserProfilePage label="Key" url="custom">
         <template #labelIcon>
           <Icon name="mdi:key" class="w-4 h-4" />
         </template>

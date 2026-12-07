@@ -268,7 +268,7 @@ onMounted(async () => {
       icon="i-lucide-link"
       class="mb-4"
     >
-      尚未綁定外部平台。點右上角的頭像，在 <strong>金鑰</strong> 頁加入 GitHub、Jira 或
+      尚未綁定外部平台。點右上角的頭像，在 <strong>Key</strong> 頁加入 GitHub、Jira 或
       Moodle，那些平台的任務也會列在這裡。
     </NoticeBox>
 

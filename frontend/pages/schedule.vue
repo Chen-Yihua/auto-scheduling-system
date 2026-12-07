@@ -345,7 +345,7 @@ function onExceptionEndInput(exception: BlockedException, event: Event) {
       class="p-4 max-w-3xl w-full mx-auto mt-4 lg:flex-1 lg:min-h-0 lg:flex lg:flex-col"
     >
       <NoticeBox v-if="pageState === 'missing'" icon="i-lucide-calendar-x">
-        Google Calendar 未連接或授權已失效。點右上角的頭像，在 <strong>金鑰</strong> 頁連接。
+        Google Calendar 未連接或授權已失效。點右上角的頭像，在 <strong>Key</strong> 頁連接。
       </NoticeBox>
 
       <div v-else-if="pageState === 'checking'" class="space-y-3">

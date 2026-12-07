@@ -59,7 +59,7 @@ const formatRange = (start: string, end: string) => {
     </div>
 
     <NoticeBox v-else-if="notLinked" icon="i-lucide-calendar-x">
-      Google Calendar 未連接或授權已失效。點右上角的頭像，在 <strong>金鑰</strong> 頁連接。
+      Google Calendar 未連接或授權已失效。點右上角的頭像，在 <strong>Key</strong> 頁連接。
     </NoticeBox>
 
     <div

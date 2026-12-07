@@ -5,13 +5,12 @@ from datetime import datetime
 import httpx
 from core.errors import AppError, ExternalServiceError, InvalidRequestError, ReauthRequiredError, request_error_code
 
-from core.cache import cache_get, cache_set
 from core.crypto import SecretDecryptError
 from core.datetimes import to_utc_datetime
 from crud.google_tokens import get_google_calendar_token, is_google_calendar_connected
 from services.google_errors import google_detail, google_error_code, rate_limit_headers
 from services.google_oauth import GOOGLE_REAUTH_DETAIL, refresh_google_calendar_token
-from crud.schedulable_items import set_calendar_event_id_for_composite
+from crud.schedulable_items import EventIdWrite, set_calendar_event_id_for_composite
 from services.google_calendar_client import (
     fetch_google_calendar_list,
     fetch_freebusy,
@@ -23,10 +22,10 @@ from services.google_calendar_client import (
 
 logger = logging.getLogger(__name__)
 
-# 夠短讓行事曆的變更很快反映，又能避免短時間內重複呼叫 Google API
-FREE_SLOTS_CACHE_TTL_SECONDS = 60
-
 PREVIOUS_STAGE_WRITE_FAILED = "前一個階段寫入失敗"
+ALREADY_SCHEDULED_DETAIL = "任務已經排入行事曆"
+TASK_MISSING_DETAIL = "任務已不存在"
+LEFTOVER_EVENT_NOTE = "；多建立的 Google 日曆事件沒有刪掉，請到 Google 日曆手動刪除"
 DELETE_RETRY_DETAIL = "刪除 Google Calendar 事件失敗，請稍後重試"
 
 # 事件已經不存在
@@ -107,18 +106,8 @@ async def _get_access_token_and_primary_calendar_id(clerk_id: str) -> tuple[str,
     return access_token, primary["id"]
 
 
-async def get_free_slots_for_user(clerk_id: str, use_cache: bool = True) -> list[dict]:
-    """
-    取得 primary calendar 未來 7 天的空檔（UTC ISO 字串）。
-
-    use_cache=False：確認排程時要檢查此刻的行事曆，不能用快取，否則會漏掉剛新增的行程。
-    """
-    cache_key = f"free_slots:{clerk_id}"
-    if use_cache:
-        cached = await cache_get(cache_key)
-        if cached is not None:
-            return cached
-
+async def get_free_slots_for_user(clerk_id: str) -> list[dict]:
+    """取得 primary calendar 未來 7 天的空檔（UTC ISO 字串）。每次都向 Google 查：確認排程剛寫入的事件要立刻反映。"""
     access_token, primary_calendar_id = await _get_access_token_and_primary_calendar_id(clerk_id)
 
     try:
@@ -131,10 +120,7 @@ async def get_free_slots_for_user(clerk_id: str, use_cache: bool = True) -> list
     window_start = fb_response["timeMin"]
     window_end = fb_response["timeMax"]
     busy_list = fb_response["calendars"][primary_calendar_id]["busy"]
-    free_slots = compute_free_times(busy_list, window_start, window_end)
-
-    await cache_set(cache_key, free_slots, FREE_SLOTS_CACHE_TTL_SECONDS)
-    return free_slots
+    return compute_free_times(busy_list, window_start, window_end)
 
 
 def _write_failure(e: httpx.HTTPStatusError | httpx.RequestError) -> tuple[str, str]:
@@ -149,6 +135,21 @@ def _write_failure(e: httpx.HTTPStatusError | httpx.RequestError) -> tuple[str, 
         return "REAUTH_REQUIRED", GOOGLE_REAUTH_DETAIL
     error_code = google_error_code(e.response)
     return error_code, google_detail(error_code)
+
+
+async def _delete_unrecorded_event(access_token: str, calendar_id: str, task_id: str, event_id: str) -> str:
+    """
+    刪掉寫不回任務的事件（沒有任務記錄它，之後不會被處理到）。回傳要接在失敗原因後面的說明：刪成功是空字串。
+    不讓刪除失敗中斷確認：其他任務還要寫入。
+    """
+    try:
+        await delete_calendar_event(access_token, calendar_id, event_id)
+    except (httpx.HTTPStatusError, httpx.RequestError) as e:
+        if isinstance(e, httpx.HTTPStatusError) and e.response.status_code in _EVENT_GONE_STATUSES:
+            return ""
+        logger.exception("刪除多建立的 Google 日曆事件失敗 task_id=%s event_id=%s", task_id, event_id)
+        return LEFTOVER_EVENT_NOTE
+    return ""
 
 
 async def create_calendar_events_for_scheduled_tasks(clerk_id: str, scheduled: list[dict]) -> dict:
@@ -184,7 +185,13 @@ async def create_calendar_events_for_scheduled_tasks(clerk_id: str, scheduled: l
             failed.append({"task_id": task["task_id"], "title": task["title"], "reason": reason, "error_code": error_code})
             continue
 
-        await set_calendar_event_id_for_composite(clerk_id, task["task_id"], event["id"], task["start"], task["end"])
+        write = await set_calendar_event_id_for_composite(clerk_id, task["task_id"], event["id"], task["start"], task["end"])
+        if write != EventIdWrite.WRITTEN:
+            reason = ALREADY_SCHEDULED_DETAIL if write == EventIdWrite.ALREADY_SCHEDULED else TASK_MISSING_DETAIL
+            reason += await _delete_unrecorded_event(access_token, primary_calendar_id, task["task_id"], event["id"])
+            failed_ids.add(task["task_id"])
+            failed.append({"task_id": task["task_id"], "title": task["title"], "reason": reason, "error_code": None})
+            continue
         confirmed.append({
             "task_id": task["task_id"],
             "title": task["title"],

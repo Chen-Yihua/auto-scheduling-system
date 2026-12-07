@@ -1,4 +1,6 @@
 import logging
+import secrets
+from contextlib import asynccontextmanager
 from fastapi import APIRouter, Depends, Request
 from core.errors import AppError, ConflictError, InvalidRequestError, NotFoundError
 from core.security import get_current_clerk_user
@@ -15,7 +17,7 @@ from services.google_calendar import (
 from services.scheduler import build_schedule_suggestion, apply_blocked_periods, check_suggestion_still_valid
 from core.datetimes import to_utc_datetime
 from core.rate_limit import limiter
-from core.cache import cache_get, cache_set, cache_pop, cache_set_if_absent
+from core.cache import cache_get, cache_set, cache_pop, cache_set_if_absent, cache_delete_if_equals
 from crud.schedulable_items import (
     INVALID_TASK_ID_DETAIL,
     SOURCE_MANUAL,
@@ -50,6 +52,22 @@ router = APIRouter(prefix="/schedule", tags=["schedule"])
 
 # 使用者看到的排程建議快照，確認時照這份寫入；過期後請使用者重新產生
 SUGGESTION_SNAPSHOT_TTL_SECONDS = 30 * 60
+# 和 Cloud Run 的請求時間上限相同：正常的請求在鎖過期前就結束；程式沒走到釋放時，過期後別的請求可以再拿
+SCHEDULE_LOCK_TTL_SECONDS = 300
+
+
+@asynccontextmanager
+async def _schedule_lock(user_id: str):
+    """同一個使用者的產生建議與確認同一時間只有一個在進行；拿不到鎖回 409 REQUEST_IN_PROGRESS。"""
+    key = f"schedule_lock:{user_id}"
+    token = secrets.token_hex(16)
+    if not await cache_set_if_absent(key, token, SCHEDULE_LOCK_TTL_SECONDS):
+        raise ConflictError("排程正在產生或寫入中，請稍後再試", error_code="REQUEST_IN_PROGRESS")
+    try:
+        yield
+    finally:
+        # 只刪自己的鎖：鎖過期後可能已被別的請求拿走
+        await cache_delete_if_equals(key, token)
 
 
 def _suggestion_snapshot_key(user_id: str) -> str:
@@ -142,13 +160,14 @@ async def suggest_schedule(
     clerk_user: dict = Depends(get_current_clerk_user),
 ):
     """產生排程建議，不寫入 Google Calendar。建議會存成快照供確認時使用。"""
-    suggestion = await _compute_suggestion(clerk_user["sub"], preferences, "產生排程建議失敗，請稍後再試")
+    async with _schedule_lock(clerk_user["sub"]):
+        suggestion = await _compute_suggestion(clerk_user["sub"], preferences, "產生排程建議失敗，請稍後再試")
 
-    snapshot = [
-        {**item, "start": item["start"].isoformat(), "end": item["end"].isoformat()}
-        for item in suggestion["scheduled"]
-    ]
-    await cache_set(_suggestion_snapshot_key(clerk_user["sub"]), snapshot, SUGGESTION_SNAPSHOT_TTL_SECONDS)
+        snapshot = [
+            {**item, "start": item["start"].isoformat(), "end": item["end"].isoformat()}
+            for item in suggestion["scheduled"]
+        ]
+        await cache_set(_suggestion_snapshot_key(clerk_user["sub"]), snapshot, SUGGESTION_SNAPSHOT_TTL_SECONDS)
 
     logger.debug(
         "Schedule suggestion for user_id=%s: %d scheduled, %d unscheduled",
@@ -171,26 +190,27 @@ async def confirm_schedule(
     寫入前逐筆檢查，已失效的項目列入 failed 並說明原因，其餘照寫。
     """
     user_id = clerk_user["sub"]
-    snapshot_key = _suggestion_snapshot_key(user_id)
-    # 讀和刪合成一次：分開做時，兩個同時送到的請求會拿到同一份快照，重複建立事件
-    snapshot = await cache_pop(snapshot_key)
-    if snapshot is None:
-        raise ConflictError("排程建議已過期，請重新產生", error_code="SUGGESTION_EXPIRED")
+    async with _schedule_lock(user_id):
+        snapshot_key = _suggestion_snapshot_key(user_id)
+        # 讀和刪合成一次：分開做時，兩個同時送到的請求會拿到同一份快照，重複建立事件
+        snapshot = await cache_pop(snapshot_key)
+        if snapshot is None:
+            raise ConflictError("排程建議已過期，請重新產生", error_code="SUGGESTION_EXPIRED")
 
-    try:
-        scheduled = [{**item, "start": to_utc_datetime(item["start"]), "end": to_utc_datetime(item["end"])} for item in snapshot]
-        current_tasks = await get_all_schedulable_items(user_id)
-        free_slots = await get_free_slots_for_user(user_id, use_cache=False)
-        to_write, invalid = check_suggestion_still_valid(scheduled, current_tasks, free_slots)
-    except Exception:
-        # 還沒建立任何事件就失敗：放回快照讓使用者直接再確認；已有新建議時不蓋掉它
         try:
-            await cache_set_if_absent(snapshot_key, snapshot, SUGGESTION_SNAPSHOT_TTL_SECONDS)
+            scheduled = [{**item, "start": to_utc_datetime(item["start"]), "end": to_utc_datetime(item["end"])} for item in snapshot]
+            current_tasks = await get_all_schedulable_items(user_id)
+            free_slots = await get_free_slots_for_user(user_id)
+            to_write, invalid = check_suggestion_still_valid(scheduled, current_tasks, free_slots)
         except Exception:
-            logger.exception("確認排程失敗後放回快照也失敗 user_id=%s", user_id)
-        raise
+            # 還沒建立任何事件就失敗：放回快照讓使用者直接再確認；已有新建議時不蓋掉它
+            try:
+                await cache_set_if_absent(snapshot_key, snapshot, SUGGESTION_SNAPSHOT_TTL_SECONDS)
+            except Exception:
+                logger.exception("確認排程失敗後放回快照也失敗 user_id=%s", user_id)
+            raise
 
-    result = await create_calendar_events_for_scheduled_tasks(user_id, to_write)
+        result = await create_calendar_events_for_scheduled_tasks(user_id, to_write)
 
     logger.debug(
         "Schedule confirm for user_id=%s: %d confirmed, %d failed",

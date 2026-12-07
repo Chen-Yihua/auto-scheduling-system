@@ -104,6 +104,22 @@ describe('useSchedule composable', () => {
     expect(ctx.loading.value).toBe(false);
   });
 
+  it('issue-221-overlap-confirm AC20：產生建議回 REQUEST_IN_PROGRESS → 顯示後端的說明，不再送出產生建議', async () => {
+    fetchSpy.mockRejectedValueOnce(
+      apiError('REQUEST_IN_PROGRESS', '排程正在產生或寫入中，請稍後再試'),
+    );
+
+    const ctx = useSchedule();
+    const ok = await ctx.fetchScheduleSuggestion();
+
+    const toast = toastSpy.add.mock.calls[0][0];
+    expect(ok).toBe(false);
+    expect(toast.description).toContain('排程正在產生或寫入中，請稍後再試');
+    expect(toast.description).not.toContain('伺服器暫時發生錯誤');
+    expect(toast.color).toBe('warning');
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+  });
+
   it('issue-182 AC8：fetchScheduleSuggestion 成功回 true，失敗（500、尚未連接）回 false，呼叫端靠它決定要不要存偏好', async () => {
     const ctx = useSchedule();
 
@@ -204,6 +220,22 @@ describe('useSchedule composable', () => {
         'http://api/schedule/suggest',
         expect.objectContaining({ body: preferences }),
       );
+    });
+
+    it('issue-221-overlap-confirm AC21：確認回 REQUEST_IN_PROGRESS → 顯示後端的說明，不自動重新產生建議', async () => {
+      fetchSpy.mockRejectedValueOnce(
+        apiError('REQUEST_IN_PROGRESS', '排程正在產生或寫入中，請稍後再試'),
+      );
+
+      const ctx = useSchedule();
+      await ctx.confirmSchedule();
+
+      const toast = toastSpy.add.mock.calls[0][0];
+      expect(toast.description).toContain('排程正在產生或寫入中，請稍後再試');
+      expect(toast.description).not.toContain('伺服器暫時發生錯誤');
+      expect(toast.color).toBe('warning');
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      expect(ctx.confirming.value).toBe(false);
     });
 
     it('排程建議已過期（SUGGESTION_EXPIRED）→ 提示使用者，並自動重新產生一份建議讓他重新確認', async () => {

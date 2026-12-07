@@ -208,3 +208,51 @@ async def test_issue_218_confirm_race_ac10_cache_set_if_absent_uses_set_nx_with_
     await cache.cache_set_if_absent("key1", {"a": 1}, ttl_seconds=1800)
 
     assert captured == {"key": "key1", "value": '{"a": 1}', "ex": 1800, "nx": True}
+
+
+@pytest.mark.asyncio
+async def test_issue_221_overlap_confirm_ac9_delete_if_equals_keeps_a_lock_taken_by_someone_else(monkeypatch):
+    """issue-221-overlap-confirm AC9：沒設 Redis，自己的鎖過期、被另一個值拿走後，用自己的值釋放，另一個值的鎖還在。"""
+    fake_now = {"t": 1000.0}
+    monkeypatch.setattr(cache.time, "time", lambda: fake_now["t"])
+
+    assert await cache.cache_set_if_absent("lock", "v1", ttl_seconds=60) is True
+    fake_now["t"] += 61
+    assert await cache.cache_set_if_absent("lock", "v2", ttl_seconds=60) is True
+
+    assert await cache.cache_delete_if_equals("lock", "v1") is False
+    assert await cache.cache_get("lock") == "v2"
+    assert await cache.cache_delete_if_equals("lock", "v2") is True
+    assert await cache.cache_get("lock") is None
+
+
+@pytest.mark.asyncio
+async def test_issue_221_overlap_confirm_ac9_delete_if_equals_does_not_delete_expired_entry(monkeypatch):
+    """issue-221-overlap-confirm AC9：值相同但已過期的鎖，視為不存在，回 False。"""
+    fake_now = {"t": 1000.0}
+    monkeypatch.setattr(cache.time, "time", lambda: fake_now["t"])
+
+    await cache.cache_set_if_absent("lock", "v1", ttl_seconds=60)
+    fake_now["t"] += 61
+
+    assert await cache.cache_delete_if_equals("lock", "v1") is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("script_result, expected", [(0, False), (1, True)])
+async def test_issue_221_overlap_confirm_ac10_delete_if_equals_compares_and_deletes_in_one_lua_script(monkeypatch, script_result, expected):
+    """issue-221-overlap-confirm AC10：有設 Redis 時，用一個 Lua script 比對值並刪除；script 回 0 不刪、回 1 有刪。"""
+    captured = {}
+
+    class FakeRedis:
+        async def eval(self, script, numkeys, *keys_and_args):
+            captured.update(script=script, numkeys=numkeys, keys_and_args=keys_and_args)
+            return script_result
+
+    monkeypatch.setattr(cache, "_redis_client", FakeRedis())
+
+    assert await cache.cache_delete_if_equals("lock", "token-1") is expected
+    assert 'redis.call("get", KEYS[1]) == ARGV[1]' in captured["script"]
+    assert 'redis.call("del", KEYS[1])' in captured["script"]
+    assert captured["numkeys"] == 1
+    assert captured["keys_and_args"] == ("lock", '"token-1"')

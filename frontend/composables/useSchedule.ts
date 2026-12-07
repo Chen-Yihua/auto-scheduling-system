@@ -11,14 +11,26 @@ import type {
 import { defaultSchedulePreferences } from '@/types/schedule';
 import {
   describeError,
+  getErrorDetail,
   getFriendlyErrorTitle,
   isAuthError,
   isNotLinkedError,
+  isRequestInProgressError,
   isSuggestionExpiredError,
   logApiError,
 } from '@/utils/errorMessages';
 import { useGoogleCalendar } from '@/composables/useGoogleCalendar';
 import { useGoogleCalendarAuth } from '@/composables/useGoogleCalendarAuth';
+
+// 另一個產生建議或確認還在進行：不重試，讓使用者稍後再按
+function requestInProgressToast(error: unknown) {
+  return {
+    title: '排程正在進行中',
+    description: getErrorDetail(error),
+    color: 'warning' as const,
+    icon: 'i-lucide-clock',
+  };
+}
 
 // 共用狀態：排程精靈的完成流程和第 3 步的 ScheduleSuggestion 要看到同一份結果
 function useScheduleImpl() {
@@ -71,6 +83,10 @@ function useScheduleImpl() {
 
       if (isAuthError(error)) {
         toast.add(reauthToast());
+        return false;
+      }
+      if (isRequestInProgressError(error)) {
+        toast.add(requestInProgressToast(error));
         return false;
       }
       toast.add({
@@ -137,6 +153,10 @@ function useScheduleImpl() {
       }
       if (isAuthError(error)) {
         toast.add(reauthToast());
+        return;
+      }
+      if (isRequestInProgressError(error)) {
+        toast.add(requestInProgressToast(error));
         return;
       }
       toast.add({

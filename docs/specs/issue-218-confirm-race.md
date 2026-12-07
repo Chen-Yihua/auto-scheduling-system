@@ -1,6 +1,6 @@
 # 同一份排程建議只能被一個確認請求寫入 Google 日曆
 
-- 狀態：已核准
+- 狀態：部分被 [issue-221-overlap-confirm](issue-221-overlap-confirm.md) 取代（AC2）
 - 等級：高風險（改變同時操作時的資料一致性，以及和 Google 日曆同步的一致性）
 - 規格審查：有
 - issue：#218

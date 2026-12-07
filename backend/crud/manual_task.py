@@ -502,13 +502,14 @@ async def validate_task_change(task: dict, changes: dict) -> None:
 
 async def set_calendar_event_id(
     task_id: str, user_id: str, calendar_event_id: str, scheduled_start: datetime, scheduled_end: datetime,
-):
+) -> bool:
     """
     確認排程建立行事曆事件後呼叫，事件編號與時段在同一次更新寫入。calendar_event_id 不開放透過一般更新 API 寫入，
     否則 client 可以假裝任務已排入行事曆。
+    只在任務還沒有事件編號時寫入，條件放在同一次寫入的 filter；沒寫入（已有編號、不存在或不屬於 user_id）回傳 False。
     """
-    await database.get_db().manual_tasks.update_one(
-        {"_id": task_id, "user_id": user_id},
+    result = await database.get_db().manual_tasks.update_one(
+        {"_id": task_id, "user_id": user_id, "calendar_event_id": None},
         {"$set": {
             "calendar_event_id": calendar_event_id,
             "scheduled_start": scheduled_start,
@@ -516,6 +517,7 @@ async def set_calendar_event_id(
             "updated": datetime.now(timezone.utc),
         }},
     )
+    return result.matched_count == 1
 
 async def clear_calendar_event_id(task_id: str, user_id: str, calendar_event_id: str) -> bool:
     """

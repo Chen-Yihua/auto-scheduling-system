@@ -151,13 +151,14 @@ jobs:
           docker push "$IMAGE"
       # 不帶 --set-env-vars：它會先清掉 Cloud Run 上所有環境變數，GitHub 沒有的 secret 會變成空值；
       # 後端的環境變數在 Cloud Run 上管理，不帶參數時部署會保留現有設定
+      # 最多只跑一個 instance：排程的鎖存在記憶體，調高前要先設定 REDIS_URL（ADR 0007）
       - name: Deploy to Cloud Run
         run: |
           gcloud run deploy auto-scheduling-backend \
             --image="$IMAGE" \
             --platform=managed \
             --region=asia-east1 \
-            --max-instances=3 \
+            --max-instances=1 \
             --quiet
 
   deploy-frontend:

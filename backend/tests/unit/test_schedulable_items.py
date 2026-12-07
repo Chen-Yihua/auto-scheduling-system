@@ -621,3 +621,39 @@ async def test_get_all_schedulable_items_exposes_stage_relationship():
     assert {k: items["manual:s2"][k] for k in ("parent_id", "parent_title", "stage", "stage_count")} == {
         "parent_id": "manual:p1", "parent_title": "期末報告", "stage": 2, "stage_count": 2,
     }
+
+
+@pytest.mark.asyncio
+async def test_issue_221_overlap_confirm_ac19_external_item_with_null_event_id_is_written():
+    """issue-221-overlap-confirm AC19：外部項目的 calendar_event_id 是 None 時照常寫入事件編號與時段，回傳寫入。"""
+    await db.moodle_assignments.insert_one({
+        "id": "https://m/1", "user_id": "sched-user", "platform_title": "作業", "platform_url": "https://m/1",
+        "calendar_event_id": None,
+    })
+
+    result = await schedulable_items.set_calendar_event_id_for_composite("sched-user", "moodle:https://m/1", "event-2", _T, _T)
+
+    assert result == schedulable_items.EventIdWrite.WRITTEN
+    updated = await db.moodle_assignments.find_one({"id": "https://m/1"})
+    assert updated["calendar_event_id"] == "event-2"
+    assert updated["scheduled_start"].replace(tzinfo=timezone.utc) == _T
+
+
+@pytest.mark.asyncio
+async def test_issue_221_overlap_confirm_ac13_composite_write_keeps_existing_event_id_and_tells_why_not_written():
+    """issue-221-overlap-confirm AC13、AC14、AC16：已有事件編號時不覆寫並回傳已排入；項目不存在或不屬於自己回傳不存在（手動任務與外部項目）。"""
+    await db.manual_tasks.insert_one({"_id": "t1", "user_id": "sched-user", "title": "任務", "calendar_event_id": "event-1"})
+    await db.moodle_assignments.insert_one({
+        "id": "https://m/1", "user_id": "sched-user", "platform_title": "作業", "platform_url": "https://m/1",
+        "calendar_event_id": "event-1",
+    })
+    write = schedulable_items.set_calendar_event_id_for_composite
+
+    assert await write("sched-user", "manual:t1", "event-2", _T, _T) == schedulable_items.EventIdWrite.ALREADY_SCHEDULED
+    assert await write("sched-user", "moodle:https://m/1", "event-2", _T, _T) == schedulable_items.EventIdWrite.ALREADY_SCHEDULED
+    assert (await db.manual_tasks.find_one({"_id": "t1"}))["calendar_event_id"] == "event-1"
+    assert (await db.moodle_assignments.find_one({"id": "https://m/1"}))["calendar_event_id"] == "event-1"
+
+    assert await write("sched-user", "manual:gone", "event-2", _T, _T) == schedulable_items.EventIdWrite.TASK_MISSING
+    assert await write("someone-else", "manual:t1", "event-2", _T, _T) == schedulable_items.EventIdWrite.TASK_MISSING
+    assert await write("sched-user", "moodle:https://m/none", "event-2", _T, _T) == schedulable_items.EventIdWrite.TASK_MISSING

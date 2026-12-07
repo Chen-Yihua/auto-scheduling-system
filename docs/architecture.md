@@ -10,7 +10,7 @@
 | 前端 server route | Nitro（`frontend/server/api/`） | Vercel | 代理 LeetCode GraphQL：瀏覽器直接呼叫會被 CORS 擋下 |
 | 後端 | FastAPI | Docker → Google Cloud Run | 任務、外部平台同步、排程、帳號連結 |
 | 資料庫 | MongoDB | — | 持久化資料 |
-| 快取 | Redis（選用） | — | 限流計數、短期快取、排程建議的快照（30 分鐘）；未設定 `REDIS_URL` 時改用記憶體，多個 instance 之間不共用 |
+| 快取 | Redis（選用） | — | 限流計數、排程建議的快照（30 分鐘）、排程的鎖；正式環境後端只跑一個 instance（[ADR 0007](decisions/0007-single-instance-schedule-lock.md)）；未設定 `REDIS_URL` 時改用記憶體，多個 instance 之間不共用 |
 | 身分驗證 | Clerk | — | 前端登入；後端以 JWKS 驗證每個請求的 JWT |
 | 定時觸發 | GitHub Actions（`.github/workflows/scheduled-sync.yml`） | — | 每天台灣時間 12:00 呼叫後端 `POST /internal/scheduled-sync`，同步所有外部平台帳號（[ADR 0003](decisions/0003-scheduled-sync-trigger.md)） |
 

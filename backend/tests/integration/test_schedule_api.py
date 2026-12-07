@@ -120,7 +120,7 @@ async def test_suggest_then_confirm_writes_exactly_what_the_user_saw(monkeypatch
         return [{"id": "manual:t1", "title": "任務一", "priority": "High", "status": "To Do",
                  "due_date": None, "calendar_event_id": None}]
 
-    async def mock_get_free_slots(user_id, use_cache=True):
+    async def mock_get_free_slots(user_id):
         return [{"start": "2030-01-01T09:00:00Z", "end": "2030-01-01T10:00:00Z"}]
 
     written = []
@@ -428,7 +428,7 @@ async def _confirm_with_google_write_result(monkeypatch, write_result, tasks=Non
     async def mock_get_tasks(user_id):
         return tasks
 
-    async def mock_get_free_slots(user_id, use_cache=True):
+    async def mock_get_free_slots(user_id):
         return [{"start": "2030-01-01T00:00:00Z", "end": "2030-01-02T00:00:00Z"}]
 
     async def mock_token_and_calendar(clerk_id):
@@ -500,8 +500,19 @@ async def test_confirm_precheck_failure_and_previous_stage_have_null_error_code(
 
 
 @pytest.mark.asyncio
-async def test_confirm_succeeds_when_external_item_was_deleted_meanwhile(monkeypatch, logged_in_user):
-    """AC8：確認排程期間外部項目被刪除，寫回事件 id 時找不到也不丟錯，確認仍成功。"""
+async def test_confirm_reports_external_item_deleted_meanwhile_as_failed_and_deletes_the_new_event(monkeypatch, logged_in_user):
+    """
+    確認排程期間外部項目被刪除，寫回事件 id 時找不到 → 確認仍回 200，這一項列在 failed（任務已不存在）、剛建立的事件被刪掉。
+    issue-221-overlap-confirm AC16 取代原本「找不到也算成功」的行為：那會在 Google 上留下沒有任務記錄的事件。
+    """
+    import services.google_calendar as google_calendar_service
+
+    deleted = []
+
+    async def mock_delete_event(access_token, calendar_id, event_id):
+        deleted.append(event_id)
+
+    monkeypatch.setattr(google_calendar_service, "delete_calendar_event", mock_delete_event)
     tasks = [{"id": "github:777", "title": "已刪除的 issue", "priority": "High", "status": "To Do", "calendar_event_id": None}]
     scheduled = [{"task_id": "github:777", "title": "已刪除的 issue", "priority": "High",
                   "start": "2030-01-01T09:00:00+00:00", "end": "2030-01-01T10:00:00+00:00"}]
@@ -510,9 +521,10 @@ async def test_confirm_succeeds_when_external_item_was_deleted_meanwhile(monkeyp
 
     assert res.status_code == status.HTTP_200_OK
     assert res.json() == {
-        "confirmed": [{"task_id": "github:777", "title": "已刪除的 issue", "calendar_event_id": "event-1"}],
-        "failed": [],
+        "confirmed": [],
+        "failed": [{"task_id": "github:777", "title": "已刪除的 issue", "reason": "任務已不存在", "error_code": None}],
     }
+    assert deleted == ["event-1"]
 
 
 @pytest.mark.parametrize("task_id, status_code, error_code", [
@@ -818,7 +830,7 @@ async def _confirm_twice_while_first_is_checking_free_slots(ac, monkeypatch, slo
 
     second = {}
 
-    async def free_slots_during_confirm(user_id, use_cache=True):
+    async def free_slots_during_confirm(user_id):
         if "res" not in second:
             second["res"] = None
             second["res"] = await ac.post("/schedule/confirm")
@@ -832,8 +844,9 @@ async def _confirm_twice_while_first_is_checking_free_slots(ac, monkeypatch, slo
 @pytest.mark.asyncio
 async def test_issue_218_confirm_race_ac1_ac2_second_confirm_gets_409_and_writes_nothing(monkeypatch, logged_in_user):
     """
-    issue-218-confirm-race AC1、AC2：第一個確認還在查空檔時送到第二個確認 →
-    只建立一次事件、寫入的就是建議；第一個回 200，第二個回 409 SUGGESTION_EXPIRED。
+    issue-218-confirm-race AC1：第一個確認還在查空檔時送到第二個確認 →
+    只建立一次事件、寫入的就是建議；第一個回 200。
+    issue-218-confirm-race AC2 已被 issue-221-overlap-confirm（需求 21）取代：第二個回 409 REQUEST_IN_PROGRESS。
     """
     slots = [{"start": "2030-01-01T09:00:00Z", "end": "2030-01-01T10:00:00Z"}]
 
@@ -841,7 +854,7 @@ async def test_issue_218_confirm_race_ac1_ac2_second_confirm_gets_409_and_writes
         return [{"id": "manual:t1", "title": "任務一", "priority": "High", "status": "To Do",
                  "due_date": None, "calendar_event_id": None}]
 
-    async def suggest_free_slots(user_id, use_cache=True):
+    async def suggest_free_slots(user_id):
         return slots
 
     created = []
@@ -861,7 +874,7 @@ async def test_issue_218_confirm_race_ac1_ac2_second_confirm_gets_409_and_writes
     assert [t["task_id"] for t in created[0]] == [s["task_id"] for s in suggest_res.json()["scheduled"]]
     assert first_res.status_code == status.HTTP_200_OK
     assert second_res.status_code == status.HTTP_409_CONFLICT
-    assert second_res.json()["error_code"] == "SUGGESTION_EXPIRED"
+    assert second_res.json()["error_code"] == "REQUEST_IN_PROGRESS"
 
 
 @pytest.mark.asyncio
@@ -879,7 +892,7 @@ async def test_issue_218_confirm_race_ac3_calendar_event_id_is_the_only_google_e
         "priority": "High", "duration": 30, "due_date": None, "sort_order": None, "calendar_event_id": None,
     })
 
-    async def suggest_free_slots(user_id, use_cache=True):
+    async def suggest_free_slots(user_id):
         return slots
 
     google_calls = []
@@ -901,3 +914,112 @@ async def test_issue_218_confirm_race_ac3_calendar_event_id_is_the_only_google_e
     assert len(google_calls) == 1
     doc = await db.manual_tasks.find_one({"_id": "t1"})
     assert doc["calendar_event_id"] == "event-1"
+
+
+async def _seed_two_manual_tasks():
+    from core.database import db
+    for task_id in ("t1", "t2"):
+        await db.manual_tasks.insert_one({
+            "_id": task_id, "user_id": "test_user_123", "title": f"任務{task_id}", "status": "To Do",
+            "priority": "High", "duration": 30, "due_date": None, "sort_order": None, "calendar_event_id": None,
+        })
+
+
+def _fake_google(monkeypatch, on_first_create=None):
+    """假的 Google：記下每次建立（標題）與刪除（事件編號）；建立的事件編號依序是 event-1、event-2…。"""
+    import services.google_calendar as google_calendar
+
+    slots = [{"start": "2030-01-01T09:00:00Z", "end": "2030-01-01T12:00:00Z"}]
+    state = {"created": [], "deleted": []}
+
+    async def fake_slots(user_id):
+        return slots
+
+    async def fake_token(clerk_id):
+        return "token", "primary"
+
+    async def fake_create_event(access_token, calendar_id, title, start, end):
+        state["created"].append(title)
+        event_id = f"event-{len(state['created'])}"
+        if len(state["created"]) == 1 and on_first_create:
+            await on_first_create()
+        return {"id": event_id}
+
+    async def fake_delete_event(access_token, calendar_id, event_id):
+        state["deleted"].append(event_id)
+
+    monkeypatch.setattr(schedule_router, "get_free_slots_for_user", fake_slots)
+    monkeypatch.setattr(google_calendar, "_get_access_token_and_primary_calendar_id", fake_token)
+    monkeypatch.setattr(google_calendar, "create_calendar_event", fake_create_event)
+    monkeypatch.setattr(google_calendar, "delete_calendar_event", fake_delete_event)
+    return state
+
+
+@pytest.mark.asyncio
+async def test_issue_221_overlap_confirm_ac1_second_tab_cannot_suggest_or_confirm_while_first_confirm_is_writing(monkeypatch, logged_in_user):
+    """
+    issue-221-overlap-confirm AC1：分頁 A 確認還在建立 Google 事件時，分頁 B 產生建議並確認 →
+    每個任務在 Google 只建立一個事件，任務的 calendar_event_id 是那個事件的編號；分頁 B 的兩個請求都回 409 REQUEST_IN_PROGRESS。
+    """
+    from core.database import db
+
+    await _seed_two_manual_tasks()
+    tab_b = {}
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        async def tab_b_suggests_and_confirms():
+            tab_b["suggest"] = await ac.post("/schedule/suggest", json={})
+            tab_b["confirm"] = await ac.post("/schedule/confirm")
+
+        google = _fake_google(monkeypatch, on_first_create=tab_b_suggests_and_confirms)
+        assert (await ac.post("/schedule/suggest", json={})).status_code == status.HTTP_200_OK
+        tab_a_res = await ac.post("/schedule/confirm")
+
+    assert tab_a_res.status_code == status.HTTP_200_OK
+    assert sorted(google["created"]) == ["任務t1", "任務t2"]
+    assert tab_b["suggest"].status_code == status.HTTP_409_CONFLICT
+    assert tab_b["suggest"].json()["error_code"] == "REQUEST_IN_PROGRESS"
+    assert tab_b["confirm"].status_code == status.HTTP_409_CONFLICT
+    assert tab_b["confirm"].json()["error_code"] == "REQUEST_IN_PROGRESS"
+    event_ids = {t["_id"]: t["calendar_event_id"] async for t in db.manual_tasks.find({})}
+    assert sorted(event_ids.values()) == ["event-1", "event-2"]
+    assert google["deleted"] == []
+
+
+@pytest.mark.asyncio
+async def test_issue_221_overlap_confirm_ac13_when_lock_fails_second_write_back_is_rejected_and_its_event_deleted(monkeypatch, logged_in_user):
+    """
+    issue-221-overlap-confirm AC13：鎖失效（兩個確認都拿得到鎖）、兩個確認寫回同一個手動任務 →
+    calendar_event_id 是先寫回的事件編號；後寫回的 Google 事件被刪掉；後寫回的確認把這個任務列在 failed，原因是任務已經排入行事曆。
+    """
+    from contextlib import asynccontextmanager
+    from core.database import db
+
+    await db.manual_tasks.insert_one({
+        "_id": "t1", "user_id": "test_user_123", "title": "任務t1", "status": "To Do",
+        "priority": "High", "duration": 30, "due_date": None, "sort_order": None, "calendar_event_id": None,
+    })
+
+    @asynccontextmanager
+    async def no_lock(user_id):
+        yield
+
+    monkeypatch.setattr(schedule_router, "_schedule_lock", no_lock)
+    tab_b = {}
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        async def tab_b_suggests_and_confirms():
+            # 分頁 B 的事件是 event-2，先寫回
+            assert (await ac.post("/schedule/suggest", json={})).status_code == status.HTTP_200_OK
+            tab_b["confirm"] = await ac.post("/schedule/confirm")
+
+        google = _fake_google(monkeypatch, on_first_create=tab_b_suggests_and_confirms)
+        assert (await ac.post("/schedule/suggest", json={})).status_code == status.HTTP_200_OK
+        tab_a_res = await ac.post("/schedule/confirm")
+
+    assert tab_b["confirm"].json()["confirmed"][0]["calendar_event_id"] == "event-2"
+    assert (await db.manual_tasks.find_one({"_id": "t1"}))["calendar_event_id"] == "event-2"
+    assert google["deleted"] == ["event-1"]
+    body = tab_a_res.json()
+    assert body["confirmed"] == []
+    assert [(f["task_id"], f["reason"], f["error_code"]) for f in body["failed"]] == [("manual:t1", "任務已經排入行事曆", None)]

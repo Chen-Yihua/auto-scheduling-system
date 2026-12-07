@@ -64,6 +64,11 @@ export function isSuggestionExpiredError(error: unknown): boolean {
   return getErrorCode(error) === 'SUGGESTION_EXPIRED';
 }
 
+// 同一個使用者的產生排程建議或確認排程正在進行，稍後再試即可
+export function isRequestInProgressError(error: unknown): boolean {
+  return getErrorCode(error) === 'REQUEST_IN_PROGRESS';
+}
+
 // 後端回給使用者看的說明（例如是哪一個階段違反限制）；422 的 detail 是陣列，不顯示
 export function getErrorDetail(error: unknown): string | undefined {
   const detail = (error as ErrorLike | null | undefined)?.data?.detail;

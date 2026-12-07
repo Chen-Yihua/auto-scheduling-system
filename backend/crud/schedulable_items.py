@@ -5,6 +5,7 @@ id 加上來源前綴（例如 "github:42"）：不同平台的 id 可能重複�
 """
 from collections import Counter
 from datetime import datetime, timezone
+from enum import Enum
 from core.errors import InvalidRequestError, NotFoundError
 from crud.manual_task import (
     TASK_NOT_FOUND_DETAIL,
@@ -22,6 +23,13 @@ from platforms import PLATFORMS
 
 SOURCE_MANUAL = "manual"
 INVALID_TASK_ID_DETAIL = "任務 id 格式錯誤"
+
+
+class EventIdWrite(Enum):
+    """確認排程寫回事件編號的結果。"""
+    WRITTEN = "written"
+    ALREADY_SCHEDULED = "already_scheduled"
+    TASK_MISSING = "task_missing"
 
 
 def make_composite_id(source: str, item_id) -> str:
@@ -60,7 +68,6 @@ async def _find_own_external(source: str, raw_id: str, user_id: str) -> dict:
 async def _update_external(source: str, raw_id: str, user_id: str, fields: dict) -> None:
     """
     更新外部平台項目的排程欄位；不認得的來源、項目不存在都忽略。
-    要檢查存在的呼叫端自己先查：確認排程寫回事件 id 時不能丟錯，否則 Google 上會留下沒記錄的事件。
     """
     platform = PLATFORMS.get(source)
     if platform is None:
@@ -236,13 +243,29 @@ async def clear_calendar_event_id_for_composite(user_id: str, composite_id: str,
 
 async def set_calendar_event_id_for_composite(
     user_id: str, composite_id: str, calendar_event_id: str, scheduled_start: datetime, scheduled_end: datetime,
-):
-    """把確認排程後的 Google Calendar 事件 id 與時段寫回對應的項目。"""
+) -> EventIdWrite:
+    """
+    把確認排程後的 Google Calendar 事件 id 與時段寫回對應的項目，只在項目還沒有事件編號時寫入。
+    沒寫入時再讀一次項目，分出是已有事件編號、還是項目不存在（或不屬於 user_id）。
+    不丟找不到的錯：呼叫端要在 Google 上刪掉剛建立的事件，否則會留下沒記錄的事件。
+    """
     source, raw_id = parse_composite_id(composite_id)
     if source == SOURCE_MANUAL:
-        await set_calendar_event_id(raw_id, user_id, calendar_event_id, scheduled_start, scheduled_end)
-        return
+        if await set_calendar_event_id(raw_id, user_id, calendar_event_id, scheduled_start, scheduled_end):
+            return EventIdWrite.WRITTEN
+        try:
+            await get_manual_task_by_id(raw_id, user_id)
+        except NotFoundError:
+            return EventIdWrite.TASK_MISSING
+        return EventIdWrite.ALREADY_SCHEDULED
 
-    await _update_external(source, raw_id, user_id, {
-        "calendar_event_id": calendar_event_id, "scheduled_start": scheduled_start, "scheduled_end": scheduled_end,
-    })
+    platform = _external_platform(source)
+    query = {"id": _external_id(platform, raw_id), "user_id": user_id}
+    result = await platform.collection.update_one(
+        {**query, "calendar_event_id": None},
+        {"$set": {"calendar_event_id": calendar_event_id, "scheduled_start": scheduled_start, "scheduled_end": scheduled_end}},
+    )
+    if result.matched_count == 1:
+        return EventIdWrite.WRITTEN
+    exists = await platform.collection.find_one(query, {"_id": 1}) is not None
+    return EventIdWrite.ALREADY_SCHEDULED if exists else EventIdWrite.TASK_MISSING

@@ -35,5 +35,6 @@
 | [0002](0002-api-error-status-codes.md) | API 錯誤回應：狀態碼表示類別，error_code 表示原因 | 部分被 [0005](0005-merge-api-error-codes.md) 取代 |
 | [0003](0003-scheduled-sync-trigger.md) | 外部平台定時同步由 GitHub Actions 觸發 | 已採用 |
 | [0004](0004-path-filtered-ci.md) | CI 依改到的檔案決定要跑的測試與部署 | 已採用 |
-| [0005](0005-merge-api-error-codes.md) | 對外 error_code 只分會改變處理方式的原因，外部服務錯誤用共用規則轉換 | 已採用 |
+| [0005](0005-merge-api-error-codes.md) | 對外 error_code 只分會改變處理方式的原因，外部服務錯誤用共用規則轉換 | 部分被 [0007](0007-single-instance-schedule-lock.md) 取代 |
 | [0006](0006-platform-field-prefix.md) | 外部平台的值存在 platform_ 開頭的欄位，和使用者的值分開 | 已採用 |
+| [0007](0007-single-instance-schedule-lock.md) | 排程的鎖存在快取，後端只跑一個 instance | 已採用 |

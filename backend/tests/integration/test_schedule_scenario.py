@@ -213,7 +213,7 @@ def fake_google(monkeypatch):
     async def delete_events(user_id, event_ids):
         state["deleted"].extend(event_ids)
 
-    async def free_slots(user_id, use_cache=True):
+    async def free_slots(user_id):
         return FREE_DAY
 
     async def event_ends(user_id, event_ids):

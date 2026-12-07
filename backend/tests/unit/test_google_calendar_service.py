@@ -3,6 +3,8 @@ import pytest
 import pytest_asyncio
 from core.error_codes import status_for_error_code
 from core.errors import AppError, ExternalServiceError, InvalidRequestError, NotFoundError, ReauthRequiredError
+import logging
+
 import httpx
 from datetime import datetime, timezone
 from cryptography.fernet import Fernet
@@ -10,6 +12,7 @@ from cryptography.fernet import Fernet
 from core.crypto import encrypt_secret
 from core.database import db
 import services.google_calendar as calendar_service
+from crud.schedulable_items import EventIdWrite
 
 
 # ========== get_free_slots_for_user ==========
@@ -96,67 +99,6 @@ async def test_get_free_slots_raises_502_when_google_unreachable(monkeypatch):
 
     with pytest.raises(ExternalServiceError):
         await calendar_service.get_free_slots_for_user("uid123")
-
-
-@pytest.mark.asyncio
-async def test_get_free_slots_second_call_within_ttl_uses_cache_not_live_api(monkeypatch):
-    """短時間內重複查詢空檔：第二次要直接用快取，不再打 Google API。"""
-    calendar_list_calls = {"n": 0}
-    freebusy_calls = {"n": 0}
-
-    await db.googleCalendarTokens.insert_one({"_id": "uid123", "access_token": encrypt_secret("valid-token")})
-
-    async def mock_fetch_calendar_list(token):
-        calendar_list_calls["n"] += 1
-        return [{"id": "primary-cal-id", "primary": True}]
-
-    async def mock_fetch_freebusy(token, calendar_id):
-        freebusy_calls["n"] += 1
-        return {
-            "timeMin": "2026-09-10T00:00:00Z",
-            "timeMax": "2026-09-17T00:00:00Z",
-            "calendars": {"primary-cal-id": {"busy": []}},
-        }
-
-    monkeypatch.setattr(calendar_service, "fetch_google_calendar_list", mock_fetch_calendar_list)
-    monkeypatch.setattr(calendar_service, "fetch_freebusy", mock_fetch_freebusy)
-
-    first = await calendar_service.get_free_slots_for_user("uid123")
-    second = await calendar_service.get_free_slots_for_user("uid123")
-
-    assert first == second
-    # 第二次應該直接用快取，完全不該再打 Google API
-    assert calendar_list_calls["n"] == 1
-    assert freebusy_calls["n"] == 1
-
-
-@pytest.mark.asyncio
-async def test_get_free_slots_different_users_have_independent_cache(monkeypatch):
-    """不同使用者的快取要各自獨立，不能共用同一份。"""
-    for user in ("uid123", "uid456"):
-        await db.googleCalendarTokens.insert_one({"_id": user, "access_token": encrypt_secret("valid-token")})
-
-    async def mock_fetch_calendar_list(token):
-        return [{"id": "primary-cal-id", "primary": True}]
-
-    call_count = {"n": 0}
-
-    async def mock_fetch_freebusy(token, calendar_id):
-        call_count["n"] += 1
-        return {
-            "timeMin": "2026-09-10T00:00:00Z",
-            "timeMax": "2026-09-17T00:00:00Z",
-            "calendars": {"primary-cal-id": {"busy": []}},
-        }
-
-    monkeypatch.setattr(calendar_service, "fetch_google_calendar_list", mock_fetch_calendar_list)
-    monkeypatch.setattr(calendar_service, "fetch_freebusy", mock_fetch_freebusy)
-
-    await calendar_service.get_free_slots_for_user("uid123")
-    await calendar_service.get_free_slots_for_user("uid456")
-
-    # 不同使用者不該共用同一份快取
-    assert call_count["n"] == 2
 
 
 @pytest.mark.asyncio
@@ -344,6 +286,7 @@ async def test_create_calendar_events_success_writes_calendar_event_id(monkeypat
 
     async def mock_set_calendar_event_id_for_composite(user_id, task_id, calendar_event_id, start, end):
         saved[task_id] = (user_id, calendar_event_id, start, end)
+        return EventIdWrite.WRITTEN
 
     monkeypatch.setattr(calendar_service, "create_calendar_event", mock_create_event)
     monkeypatch.setattr(calendar_service, "set_calendar_event_id_for_composite", mock_set_calendar_event_id_for_composite)
@@ -378,7 +321,7 @@ async def test_create_calendar_events_partial_failure_keeps_successful_ones(monk
         return {"id": "event-ok"}
 
     async def mock_set_calendar_event_id_for_composite(user_id, task_id, calendar_event_id, start, end):
-        pass
+        return EventIdWrite.WRITTEN
 
     monkeypatch.setattr(calendar_service, "create_calendar_event", mock_create_event)
     monkeypatch.setattr(calendar_service, "set_calendar_event_id_for_composite", mock_set_calendar_event_id_for_composite)
@@ -429,6 +372,179 @@ async def test_create_calendar_events_failure_writes_nothing_to_task(monkeypatch
     result = await calendar_service.create_calendar_events_for_scheduled_tasks("uid123", [_scheduled_task("t1")])
 
     assert [f["task_id"] for f in result["failed"]] == ["t1"]
+
+
+# ---------- issue-221-overlap-confirm：寫回事件編號寫不進去 ----------
+
+ALREADY_SCHEDULED_REASON = "任務已經排入行事曆"
+MISSING_REASON = "任務已不存在"
+MANUAL_DELETE_NOTE = "；多建立的 Google 日曆事件沒有刪掉，請到 Google 日曆手動刪除"
+
+
+def _http_status_error(status):
+    request = httpx.Request("DELETE", "https://example.com")
+    return httpx.HTTPStatusError("error", request=request, response=httpx.Response(status, request=request))
+
+
+@pytest_asyncio.fixture
+async def write_back_google(monkeypatch):
+    """
+    假的 Google：created 記錄建立的事件（編號 new-1、new-2…），deleted 記錄刪除的事件；
+    delete_error 是刪除時要丟的例外；on_create 在事件建立後、回傳前執行（模擬寫回前的其他變動）。
+    """
+    await _mock_token_and_primary_calendar(monkeypatch)
+    state = {"created": [], "deleted": [], "delete_error": None, "on_create": None}
+
+    async def fake_create(access_token, calendar_id, summary, start, end):
+        state["created"].append(summary)
+        event_id = f"new-{len(state['created'])}"
+        if state["on_create"]:
+            await state["on_create"](summary)
+        return {"id": event_id}
+
+    async def fake_delete(access_token, calendar_id, event_id):
+        state["deleted"].append(event_id)
+        if state["delete_error"]:
+            raise state["delete_error"]
+
+    monkeypatch.setattr(calendar_service, "create_calendar_event", fake_create)
+    monkeypatch.setattr(calendar_service, "delete_calendar_event", fake_delete)
+    return state
+
+
+async def _insert_manual(task_id, **fields):
+    await db.manual_tasks.insert_one({"_id": task_id, "user_id": "uid123", "title": "任務", **fields})
+
+
+async def _insert_github(number, **fields):
+    await db.github_issues.insert_one({"id": number, "user_id": "uid123", "platform_title": "issue", **fields})
+
+
+@pytest.mark.asyncio
+async def test_issue_221_overlap_confirm_ac14_external_item_already_scheduled_keeps_event_id_and_deletes_new_event(write_back_google):
+    """issue-221-overlap-confirm AC14：外部項目（GitHub）已有 calendar_event_id → 編號不變、刪掉剛建立的事件、failed 原因是任務已經排入行事曆。"""
+    await _insert_github(7, calendar_event_id="old-event")
+
+    result = await calendar_service.create_calendar_events_for_scheduled_tasks("uid123", [_scheduled_task("github:7")])
+
+    assert (await db.github_issues.find_one({"user_id": "uid123"}))["calendar_event_id"] == "old-event"
+    assert write_back_google["deleted"] == ["new-1"]
+    assert result["confirmed"] == []
+    assert result["failed"] == [{"task_id": "github:7", "title": "任務", "reason": ALREADY_SCHEDULED_REASON, "error_code": None}]
+
+
+@pytest.mark.asyncio
+async def test_issue_221_overlap_confirm_ac13_manual_task_already_scheduled_keeps_event_id_and_deletes_new_event(write_back_google):
+    """issue-221-overlap-confirm AC13：手動任務已有 calendar_event_id → 編號不變、刪掉剛建立的事件、failed 原因是任務已經排入行事曆。"""
+    await _insert_manual("t1", calendar_event_id="old-event")
+
+    result = await calendar_service.create_calendar_events_for_scheduled_tasks("uid123", [_scheduled_task("manual:t1")])
+
+    assert (await db.manual_tasks.find_one({"_id": "t1"}))["calendar_event_id"] == "old-event"
+    assert write_back_google["deleted"] == ["new-1"]
+    assert result["confirmed"] == []
+    assert [(f["task_id"], f["reason"], f["error_code"]) for f in result["failed"]] == [("manual:t1", ALREADY_SCHEDULED_REASON, None)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [404, 410])
+async def test_issue_221_overlap_confirm_ac15_delete_gone_counts_as_deleted(write_back_google, status):
+    """issue-221-overlap-confirm AC15：刪除多建立的事件時 Google 回 404 或 410 → 原因不加手動刪除的說明。"""
+    await _insert_manual("t1", calendar_event_id="old-event")
+    write_back_google["delete_error"] = _http_status_error(status)
+
+    result = await calendar_service.create_calendar_events_for_scheduled_tasks("uid123", [_scheduled_task("manual:t1")])
+
+    assert [f["reason"] for f in result["failed"]] == [ALREADY_SCHEDULED_REASON]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("make_error", [lambda: _http_status_error(503), lambda: httpx.ConnectError("連不上")])
+async def test_issue_221_overlap_confirm_ac17_delete_failure_is_logged_and_next_task_still_written(write_back_google, caplog, make_error):
+    """issue-221-overlap-confirm AC17：刪除多建立的事件失敗 → 記錄含任務 id 與事件 id 的 log、原因加上手動刪除的說明、下一筆照常寫入。"""
+    await _insert_manual("t1", calendar_event_id="old-event")
+    await _insert_manual("t2")
+    write_back_google["delete_error"] = make_error()
+
+    with caplog.at_level(logging.ERROR):
+        result = await calendar_service.create_calendar_events_for_scheduled_tasks(
+            "uid123", [_scheduled_task("manual:t1", title="一"), _scheduled_task("manual:t2", title="二")],
+        )
+
+    assert [f["reason"] for f in result["failed"]] == [ALREADY_SCHEDULED_REASON + MANUAL_DELETE_NOTE]
+    assert [c["task_id"] for c in result["confirmed"]] == ["manual:t2"]
+    assert (await db.manual_tasks.find_one({"_id": "t2"}))["calendar_event_id"] == "new-2"
+    assert any("manual:t1" in r.getMessage() and "new-1" in r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["manual", "github"])
+async def test_issue_221_overlap_confirm_ac16_task_deleted_before_write_back_deletes_new_event(write_back_google, kind):
+    """issue-221-overlap-confirm AC16：Google 事件建立後、寫回前任務被刪掉（手動任務、外部項目各一例）→ 刪掉剛建立的事件、failed 原因是任務已不存在。"""
+    if kind == "manual":
+        await _insert_manual("t1")
+        task_id = "manual:t1"
+
+        async def delete_task(summary):
+            await db.manual_tasks.delete_one({"_id": "t1"})
+    else:
+        await _insert_github(7)
+        task_id = "github:7"
+
+        async def delete_task(summary):
+            await db.github_issues.delete_one({"user_id": "uid123"})
+
+    write_back_google["on_create"] = delete_task
+
+    result = await calendar_service.create_calendar_events_for_scheduled_tasks("uid123", [_scheduled_task(task_id)])
+
+    assert write_back_google["deleted"] == ["new-1"]
+    assert result["confirmed"] == []
+    assert [(f["task_id"], f["reason"], f["error_code"]) for f in result["failed"]] == [(task_id, MISSING_REASON, None)]
+
+
+@pytest.mark.asyncio
+async def test_issue_221_overlap_confirm_ac18_later_stage_is_not_written_when_previous_stage_write_back_fails(write_back_google):
+    """issue-221-overlap-confirm AC18：階段 1 寫回時已被別的確認寫入 → 階段 2 不建立 Google 事件，原因是前一個階段寫入失敗。"""
+    await _insert_manual("s1", calendar_event_id="other-confirm-event")
+    await _insert_manual("s2")
+    stage1 = _scheduled_task("manual:s1", title="階段1")
+    stage2 = {**_scheduled_task("manual:s2", title="階段2"), "previous_task_id": "manual:s1"}
+
+    result = await calendar_service.create_calendar_events_for_scheduled_tasks("uid123", [stage1, stage2])
+
+    assert write_back_google["created"] == ["階段1"]
+    assert {f["task_id"]: f["reason"] for f in result["failed"]} == {
+        "manual:s1": ALREADY_SCHEDULED_REASON, "manual:s2": calendar_service.PREVIOUS_STAGE_WRITE_FAILED,
+    }
+    assert (await db.manual_tasks.find_one({"_id": "s2"})).get("calendar_event_id") is None
+
+
+# ---------- issue-221-overlap-confirm AC22：查空檔不用快取 ----------
+
+@pytest.mark.asyncio
+async def test_issue_221_overlap_confirm_ac22_free_slots_are_fetched_from_google_every_time(monkeypatch):
+    """issue-221-overlap-confirm AC22：同一個使用者連續查兩次空檔 → 每次都向 Google 查，第二次的空檔不含剛被占用的時段。"""
+    await _mock_token_and_primary_calendar(monkeypatch)
+    busy_per_call = [[], [{"start": "2030-01-01T09:00:00Z", "end": "2030-01-01T10:00:00Z"}]]
+    calls = []
+
+    async def mock_fetch_freebusy(token, calendar_id):
+        busy = busy_per_call[len(calls)]
+        calls.append(calendar_id)
+        return {
+            "timeMin": "2030-01-01T00:00:00Z", "timeMax": "2030-01-02T00:00:00Z",
+            "calendars": {calendar_id: {"busy": busy}},
+        }
+
+    monkeypatch.setattr(calendar_service, "fetch_freebusy", mock_fetch_freebusy)
+
+    first = await calendar_service.get_free_slots_for_user("uid123")
+    second = await calendar_service.get_free_slots_for_user("uid123")
+
+    assert len(calls) == 2
+    assert first == [{"start": "2030-01-01T00:00:00Z", "end": "2030-01-02T00:00:00Z"}]
+    assert all(not (s["start"] < "2030-01-01T10:00:00Z" and s["end"] > "2030-01-01T09:00:00Z") for s in second)
 
 
 # ========== 刪除任務時一起刪除行事曆事件 ==========

@@ -96,3 +96,22 @@ async def cache_set_if_absent(key: str, value: Any, ttl_seconds: int) -> bool:
         return False
     _memory_store[key] = (time.time() + ttl_seconds, payload)
     return True
+
+
+# 比對與刪除要在 Redis 裡一次做完：GET、DEL 分開送時，中間別的請求可能已經拿到鎖
+_DELETE_IF_EQUALS_SCRIPT = (
+    'if redis.call("get", KEYS[1]) == ARGV[1] then return redis.call("del", KEYS[1]) else return 0 end'
+)
+
+
+async def cache_delete_if_equals(key: str, value: Any) -> bool:
+    """快取裡的值等於 value 才刪（過期的當作不存在）；回傳有沒有刪。"""
+    payload = json.dumps(value, default=str)
+    if _redis_client:
+        return bool(await _redis_client.eval(_DELETE_IF_EQUALS_SCRIPT, 1, key, payload))
+
+    entry = _memory_store.get(key)
+    if not entry or time.time() > entry[0] or entry[1] != payload:
+        return False
+    _memory_store.pop(key, None)
+    return True

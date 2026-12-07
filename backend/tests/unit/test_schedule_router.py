@@ -952,6 +952,43 @@ async def test_issue_221_overlap_confirm_ac9_release_does_not_delete_a_lock_take
     assert await cache_get(_lock_key()) == "new-owner"
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("confirm_fails", [False, True])
+async def test_issue_221_overlap_confirm_review_round1_2_release_failure_does_not_replace_the_outcome(
+    monkeypatch, clean_lock, caplog, confirm_fails,
+):
+    """issue-221-overlap-confirm 實作審查第 1 輪 #2：釋放鎖時 Redis 連不上 → 確認成功仍回傳結果；確認丟出例外時丟的是原本的例外；都記錄錯誤 log。"""
+    from redis.exceptions import ConnectionError as RedisConnectionError
+
+    await cache_set(
+        schedule_router._suggestion_snapshot_key(mock_user["sub"]),
+        [_snapshot_item("manual:t1", "任務一", "2030-01-01T09:00:00+00:00", "2030-01-01T10:00:00+00:00")], 60,
+    )
+    _stub_confirm_inputs(monkeypatch)
+    original = RuntimeError("Google 掛了")
+
+    async def failing_create(user_id, scheduled):
+        raise original
+
+    async def failing_release(key, value):
+        raise RedisConnectionError("redis 連不上")
+
+    if confirm_fails:
+        monkeypatch.setattr(schedule_router, "create_calendar_events_for_scheduled_tasks", failing_create)
+    monkeypatch.setattr(schedule_router, "cache_delete_if_equals", failing_release)
+
+    with caplog.at_level(logging.ERROR):
+        if confirm_fails:
+            with pytest.raises(RuntimeError) as exc_info:
+                await schedule_router.confirm_schedule(request=MagicMock(), clerk_user=mock_user)
+            assert exc_info.value is original
+        else:
+            result = await schedule_router.confirm_schedule(request=MagicMock(), clerk_user=mock_user)
+            assert result["confirmed"][0]["task_id"] == "manual:t1"
+
+    assert any("釋放排程的鎖失敗" in r.getMessage() and mock_user["sub"] in r.getMessage() for r in caplog.records)
+
+
 # ---------- issue-42：處理在 Google 日曆上被刪除的事件（用記憶體資料庫）----------
 
 from core.errors import ExternalServiceError, ReauthRequiredError

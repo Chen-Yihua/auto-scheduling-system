@@ -67,7 +67,11 @@ async def _schedule_lock(user_id: str):
         yield
     finally:
         # 只刪自己的鎖：鎖過期後可能已被別的請求拿走
-        await cache_delete_if_equals(key, token)
+        # 釋放失敗不往外丟：否則會蓋掉原本的回應或例外；鎖過期後會自己消失
+        try:
+            await cache_delete_if_equals(key, token)
+        except Exception:
+            logger.exception("釋放排程的鎖失敗 user_id=%s", user_id)
 
 
 def _suggestion_snapshot_key(user_id: str) -> str:

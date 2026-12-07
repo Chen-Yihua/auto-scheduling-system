@@ -15,16 +15,16 @@
       "Bash(gh label list *)"
     ],
     "ask": [
-      "Bash(gh pr comment *-R*)",
-      "Bash(gh pr comment *--repo*)",
-      "Bash(gh pr comment *://*)",
-      "Bash(gh issue comment *-R*)",
-      "Bash(gh issue comment *--repo*)",
-      "Bash(gh issue comment *://*)",
-      "Bash(gh issue create *-R*)",
-      "Bash(gh issue create *--repo*)",
-      "Bash(gh pr create *-R*)",
-      "Bash(gh pr create *--repo*)"
+      "Bash(gh pr comment* -R*)",
+      "Bash(gh pr comment* --repo*)",
+      "Bash(gh pr comment http*)",
+      "Bash(gh issue comment* -R*)",
+      "Bash(gh issue comment* --repo*)",
+      "Bash(gh issue comment http*)",
+      "Bash(gh issue create* -R*)",
+      "Bash(gh issue create* --repo*)",
+      "Bash(gh pr create* -R*)",
+      "Bash(gh pr create* --repo*)"
     ],
     "deny": [
       "Read(**/.env)",
@@ -37,19 +37,26 @@
       "Read(**/*.key)",
       "Read(**/*secret*.json)",
       "Read(**/*credential*.json)",
-      "Bash(*--force*)",
-      "Bash(* -f *)",
-      "Bash(git push * main*)",
-      "Bash(git push * master*)",
+      "Bash(git push *--force*)",
+      "Bash(git push -f*)",
+      "Bash(git push * -f*)",
+      "Bash(git push *+*)",
+      "Bash(git push * main)",
+      "Bash(git push *:main)",
+      "Bash(git reset *--hard*)",
+      "Bash(git clean *)",
+      "Bash(rm -*)",
+      "Bash(rm * -*)",
       "Bash(gh pr merge *)",
+      "Bash(gh api *pulls/*/merge*)",
+      "Bash(gh api *graphql*)",
+      "Bash(gh api *comments/*)",
+      "Bash(gh api *reviews/*)",
+      "Bash(gh issue delete *)",
       "Bash(gh pr comment *--edit-last*)",
       "Bash(gh pr comment *--delete-last*)",
       "Bash(gh issue comment *--edit-last*)",
-      "Bash(gh issue comment *--delete-last*)",
-      "Bash(gh api *merge*)",
-      "Bash(gh api *Merge*)",
-      "Bash(rm -rf *)",
-      "Bash(git reset --hard *)"
+      "Bash(gh issue comment *--delete-last*)"
     ]
   }
 }

@@ -17,7 +17,7 @@ from services.google_calendar import (
 from services.scheduler import build_schedule_suggestion, apply_blocked_periods, check_suggestion_still_valid
 from core.datetimes import to_utc_datetime
 from core.rate_limit import limiter
-from core.cache import cache_get, cache_set, cache_pop, cache_set_if_absent, cache_delete_if_equals
+from core.cache import cache_set, cache_pop_if_field_equals, cache_set_if_absent, cache_delete_if_equals
 from crud.schedulable_items import (
     INVALID_TASK_ID_DETAIL,
     SOURCE_MANUAL,
@@ -33,6 +33,7 @@ from crud.schedulable_items import (
 )
 from schemas.schedule import (
     ScheduleSuggestion,
+    ScheduleConfirmInput,
     ScheduleConfirmResult,
     SchedulableTaskOut,
     ScheduleReorderInput,
@@ -167,23 +168,26 @@ async def suggest_schedule(
     async with _schedule_lock(clerk_user["sub"]):
         suggestion = await _compute_suggestion(clerk_user["sub"], preferences, "產生排程建議失敗，請稍後再試")
 
-        snapshot = [
+        suggestion_id = secrets.token_hex(16)
+        scheduled = [
             {**item, "start": item["start"].isoformat(), "end": item["end"].isoformat()}
             for item in suggestion["scheduled"]
         ]
+        snapshot = {"suggestion_id": suggestion_id, "scheduled": scheduled}
         await cache_set(_suggestion_snapshot_key(clerk_user["sub"]), snapshot, SUGGESTION_SNAPSHOT_TTL_SECONDS)
 
     logger.debug(
         "Schedule suggestion for user_id=%s: %d scheduled, %d unscheduled",
         clerk_user["sub"], len(suggestion["scheduled"]), len(suggestion["unscheduled"]),
     )
-    return suggestion
+    return {**suggestion, "suggestion_id": suggestion_id}
 
 
 @router.post("/confirm", response_model=ScheduleConfirmResult)
 @limiter.limit("10/minute")
 async def confirm_schedule(
     request: Request,
+    body: ScheduleConfirmInput,
     clerk_user: dict = Depends(get_current_clerk_user),
 ):
     """
@@ -191,18 +195,21 @@ async def confirm_schedule(
 
     寫入的是後端存的快照，不重新計算：否則之後新增的任務也會被寫入，時間也可能
     和畫面不同；快照存在後端也讓前端無法竄改內容。
+    只有 suggestion_id 是這個使用者最新那份快照的才寫入：同一個使用者在別的分頁重新產生過建議時，
+    這個分頁畫面上的建議已被取代，回 409 讓前端重新產生。
     寫入前逐筆檢查，已失效的項目列入 failed 並說明原因，其餘照寫。
     """
     user_id = clerk_user["sub"]
     async with _schedule_lock(user_id):
         snapshot_key = _suggestion_snapshot_key(user_id)
-        # 讀和刪合成一次：分開做時，兩個同時送到的請求會拿到同一份快照，重複建立事件
-        snapshot = await cache_pop(snapshot_key)
+        # 比對編號、讀和刪合成一次：分開做時，兩個同時送到的請求會拿到同一份快照，重複建立事件，
+        # 編號不符時也不能動到別人的快照
+        snapshot = await cache_pop_if_field_equals(snapshot_key, "suggestion_id", body.suggestion_id)
         if snapshot is None:
             raise ConflictError("排程建議已過期，請重新產生", error_code="SUGGESTION_EXPIRED")
 
         try:
-            scheduled = [{**item, "start": to_utc_datetime(item["start"]), "end": to_utc_datetime(item["end"])} for item in snapshot]
+            scheduled = [{**item, "start": to_utc_datetime(item["start"]), "end": to_utc_datetime(item["end"])} for item in snapshot["scheduled"]]
             current_tasks = await get_all_schedulable_items(user_id)
             free_slots = await get_free_slots_for_user(user_id)
             to_write, invalid = check_suggestion_still_valid(scheduled, current_tasks, free_slots)

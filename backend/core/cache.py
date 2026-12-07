@@ -66,25 +66,6 @@ async def cache_delete(key: str) -> None:
     _memory_store.pop(key, None)
 
 
-async def cache_pop(key: str) -> Optional[Any]:
-    """讀出值並刪掉；沒有或已過期回 None。讀和刪是同一個不可分割的操作，同一個值只會被一個呼叫者拿到。"""
-    if _redis_client:
-        # 不用 GETDEL：要 Redis 6.2 以上，交易（MULTI/EXEC）所有版本都能用
-        async with _redis_client.pipeline(transaction=True) as pipe:
-            pipe.get(key)
-            pipe.delete(key)
-            raw, _ = await pipe.execute()
-        return json.loads(raw) if raw else None
-
-    entry = _memory_store.pop(key, None)
-    if not entry:
-        return None
-    expire_at, value = entry
-    if time.time() > expire_at:
-        return None
-    return json.loads(value)
-
-
 async def cache_set_if_absent(key: str, value: Any, ttl_seconds: int) -> bool:
     """key 不存在（或已過期）才寫入；回傳有沒有寫入。"""
     payload = json.dumps(value, default=str)
@@ -115,3 +96,37 @@ async def cache_delete_if_equals(key: str, value: Any) -> bool:
         return False
     _memory_store.pop(key, None)
     return True
+
+
+# 讀出、比對欄位、刪除要在 Redis 裡一次做完；GET 與 DEL 分開送時，中間別的請求可能已經拿走或換掉值
+# 回傳原本的字串、不解開再編碼：cjson 會把空清單編成 {}
+_POP_IF_FIELD_EQUALS_SCRIPT = """
+local raw = redis.call("get", KEYS[1])
+if not raw then return false end
+local ok, data = pcall(cjson.decode, raw)
+if ok and type(data) == "table" and data[ARGV[1]] == ARGV[2] then
+  redis.call("del", KEYS[1])
+  return raw
+end
+return false
+"""
+
+
+async def cache_pop_if_field_equals(key: str, field: str, value: str) -> Optional[Any]:
+    """值是 JSON 物件且 field 欄位等於 value 時，讀出並刪掉；沒有、已過期或欄位不同回 None，且值與有效時間都不變。"""
+    if _redis_client:
+        raw = await _redis_client.eval(_POP_IF_FIELD_EQUALS_SCRIPT, 1, key, field, value)
+        return json.loads(raw) if raw else None
+
+    entry = _memory_store.get(key)
+    if not entry:
+        return None
+    expire_at, raw = entry
+    if time.time() > expire_at:
+        _memory_store.pop(key, None)
+        return None
+    data = json.loads(raw)
+    if not isinstance(data, dict) or data.get(field) != value:
+        return None
+    _memory_store.pop(key, None)
+    return data

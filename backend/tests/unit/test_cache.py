@@ -98,87 +98,6 @@ async def test_expired_entry_is_removed_from_memory_store(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_issue_218_confirm_race_ac4_cache_pop_returns_value_once_in_memory():
-    """issue-218-confirm-race AC4：沒設 Redis，cache_pop 拿走值後，快取裡不再有，再拿一次得到 None。"""
-    await cache.cache_set("key1", {"a": 1}, ttl_seconds=60)
-
-    assert await cache.cache_pop("key1") == {"a": 1}
-    assert await cache.cache_pop("key1") is None
-    assert await cache.cache_get("key1") is None
-
-
-@pytest.mark.asyncio
-async def test_issue_218_confirm_race_ac5_cache_pop_uses_one_redis_transaction(monkeypatch):
-    """issue-218-confirm-race AC5：有設 Redis 時，用同一個交易送出 GET 與 DEL，回傳 GET 的內容。"""
-    sent = {}
-
-    class FakePipeline:
-        def __init__(self):
-            sent["commands"] = []
-
-        def get(self, key):
-            sent["commands"].append(("get", key))
-            return self
-
-        def delete(self, key):
-            sent["commands"].append(("delete", key))
-            return self
-
-        async def execute(self):
-            return ['{"a": 1}', 1]
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *args):
-            return False
-
-    class FakeRedis:
-        def pipeline(self, transaction=True):
-            sent["transaction"] = transaction
-            return FakePipeline()
-
-    monkeypatch.setattr(cache, "_redis_client", FakeRedis())
-
-    assert await cache.cache_pop("key1") == {"a": 1}
-    assert sent["transaction"] is True
-    assert sent["commands"] == [("get", "key1"), ("delete", "key1")]
-
-
-@pytest.mark.asyncio
-async def test_issue_218_confirm_race_ac6_cache_pop_returns_none_when_missing_or_expired(monkeypatch):
-    """issue-218-confirm-race AC6：記憶體快取過期、Redis 沒有值時，cache_pop 都回 None。"""
-    fake_now = {"t": 1000.0}
-    monkeypatch.setattr(cache.time, "time", lambda: fake_now["t"])
-    await cache.cache_set("key1", "value", ttl_seconds=60)
-    fake_now["t"] += 61
-    assert await cache.cache_pop("key1") is None
-
-    class FakePipeline:
-        def get(self, key):
-            return self
-
-        def delete(self, key):
-            return self
-
-        async def execute(self):
-            return [None, 0]
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *args):
-            return False
-
-    class FakeRedis:
-        def pipeline(self, transaction=True):
-            return FakePipeline()
-
-    monkeypatch.setattr(cache, "_redis_client", FakeRedis())
-    assert await cache.cache_pop("key1") is None
-
-
-@pytest.mark.asyncio
 async def test_issue_218_confirm_race_ac10_cache_set_if_absent_in_memory(monkeypatch):
     """issue-218-confirm-race AC10：記憶體版本已有值時不覆寫，沒有或已過期時寫入。"""
     fake_now = {"t": 1000.0}
@@ -256,3 +175,62 @@ async def test_issue_221_overlap_confirm_ac10_delete_if_equals_compares_and_dele
     assert 'redis.call("del", KEYS[1])' in captured["script"]
     assert captured["numkeys"] == 1
     assert captured["keys_and_args"] == ("lock", '"token-1"')
+
+
+@pytest.mark.asyncio
+async def test_issue_223_tab_suggestion_ac8_pop_if_field_equals_takes_the_value_in_memory():
+    """issue-223-tab-suggestion AC8：沒設 Redis，欄位相同時拿到值（空清單保持原樣），之後快取裡沒有這份值。"""
+    await cache.cache_set("key1", {"suggestion_id": "s1", "scheduled": []}, ttl_seconds=60)
+
+    assert await cache.cache_pop_if_field_equals("key1", "suggestion_id", "s1") == {"suggestion_id": "s1", "scheduled": []}
+    assert await cache.cache_get("key1") is None
+    assert await cache.cache_pop_if_field_equals("key1", "suggestion_id", "s1") is None
+
+
+@pytest.mark.asyncio
+async def test_issue_223_tab_suggestion_ac8_pop_if_field_equals_compares_and_deletes_in_one_redis_script(monkeypatch):
+    """issue-223-tab-suggestion AC8：有設 Redis 時，比對與刪除在同一次 script 呼叫裡，不另外送其他指令；回傳 script 回的原本字串解開後的值。"""
+    calls = []
+
+    class FakeRedis:
+        # 只有 eval：呼叫其他方法會 AttributeError
+        async def eval(self, script, numkeys, *args):
+            calls.append((script, numkeys, args))
+            return '{"suggestion_id": "s1", "scheduled": []}'
+
+    monkeypatch.setattr(cache, "_redis_client", FakeRedis())
+
+    assert await cache.cache_pop_if_field_equals("key1", "suggestion_id", "s1") == {"suggestion_id": "s1", "scheduled": []}
+    assert len(calls) == 1
+    script, numkeys, args = calls[0]
+    assert numkeys == 1
+    assert args == ("key1", "suggestion_id", "s1")
+    assert 'redis.call("get"' in script and 'redis.call("del"' in script
+
+
+@pytest.mark.asyncio
+async def test_issue_223_tab_suggestion_ac9_pop_if_field_equals_leaves_the_value_when_it_does_not_match_in_memory(monkeypatch):
+    """issue-223-tab-suggestion AC9：沒設 Redis，編號不同、沒有值、已過期都拿不到；編號不同時值與有效時間都不變。"""
+    fake_now = {"t": 1000.0}
+    monkeypatch.setattr(cache.time, "time", lambda: fake_now["t"])
+    await cache.cache_set("key1", {"suggestion_id": "s1", "scheduled": []}, ttl_seconds=60)
+    before = cache._memory_store["key1"]
+
+    assert await cache.cache_pop_if_field_equals("key1", "suggestion_id", "other") is None
+    assert cache._memory_store["key1"] == before
+    assert await cache.cache_pop_if_field_equals("missing", "suggestion_id", "s1") is None
+
+    fake_now["t"] += 61
+    assert await cache.cache_pop_if_field_equals("key1", "suggestion_id", "s1") is None
+
+
+@pytest.mark.asyncio
+async def test_issue_223_tab_suggestion_ac9_pop_if_field_equals_returns_none_when_redis_script_returns_nothing(monkeypatch):
+    """issue-223-tab-suggestion AC9：有設 Redis 時，script 回傳沒有值（編號不同、沒有或已過期），回 None。"""
+    class FakeRedis:
+        async def eval(self, script, numkeys, *args):
+            return None
+
+    monkeypatch.setattr(cache, "_redis_client", FakeRedis())
+
+    assert await cache.cache_pop_if_field_equals("key1", "suggestion_id", "s1") is None

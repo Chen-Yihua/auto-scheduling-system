@@ -47,7 +47,7 @@ crud、services、platforms 丟 `core/errors.py` 的例外，由 `core/exception
 
 **可排程項目**：`crud/schedulable_items.py` 把手動任務和三個平台的項目統一成同一種格式，id 加上來源前綴（例如 `github:42`）。外部平台項目的 `priority`、`due_date` 是使用者設定的值，沒設時用平台的值（`platform_priority`、`platform_due_date`，另外一併回傳）；平台回報完成或使用者手動標記完成，任一成立就是完成。排程精靈、標記完成和工作效率統計都用這份清單。沒有優先度的項目，排程演算法當成 `Medium`。
 
-**排程建議與確認**：`POST /schedule/suggest` 以 Google Calendar 空檔扣掉不工作時段後計算建議，並把結果存成快照（存在快取，不存 MongoDB）；`POST /schedule/confirm` 只寫入快照內容，不重新計算，同一份快照只能確認一次。
+**排程建議與確認**：`POST /schedule/suggest` 以 Google Calendar 空檔扣掉不工作時段後計算建議，並把結果存成快照（存在快取，不存 MongoDB）；`POST /schedule/confirm` 只寫入快照內容，不重新計算，同一份快照只能確認一次。每個使用者只留最新一份快照，產生建議時帶一個 `suggestion_id`，確認要帶它：編號不是最新那份的就不寫入（回 409），避免在別的分頁寫入使用者沒看過的建議。
 
 **在 Google 上被刪除的事件**：確認排程後任務存下 Google 日曆事件編號，有編號就算已排入。進入排程精靈時，`GET /schedule/removed-events` 逐一向 Google 查已排入、還沒完成的項目的事件還在不在，列出已被刪除的讓使用者選擇；`POST /schedule/removed-events/resolve` 照選擇刪除任務或清掉編號（回到待排）。不用資料庫交易：先刪 Google 上的事件、後清編號，清除時以「編號還是處理時讀到的那一個」為條件，中途失敗時留下的項目下次查詢會再列出。修改任務、調整截止日與時長、標記完成都只寫入改到的欄位，不會把清掉的編號寫回。
 

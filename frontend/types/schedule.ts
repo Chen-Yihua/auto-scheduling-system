@@ -16,6 +16,8 @@ export interface UnscheduledTask {
 }
 
 export interface ScheduleSuggestion {
+  // 確認時要帶回去，後端只寫入這個使用者最新的那份建議
+  suggestion_id: string;
   scheduled: ScheduledTask[];
   unscheduled: UnscheduledTask[];
 }

@@ -100,33 +100,13 @@ class _BrokenRedis:
     async def delete(self, *args, **kwargs):
         raise redis.exceptions.ConnectionError("redis down")
 
-    def pipeline(self, *args, **kwargs):
-        return _BrokenPipeline()
-
-
-class _BrokenPipeline:
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *args):
-        return False
-
-    def get(self, *args, **kwargs):
-        return self
-
-    def delete(self, *args, **kwargs):
-        return self
-
-    async def execute(self):
-        raise redis.exceptions.ConnectionError("redis down")
-
 
 @pytest.mark.asyncio
 async def test_redis_failure_returns_service_unavailable(monkeypatch, logged_in_user):
     """AC1：Redis 讀取失敗 → 503 SERVICE_UNAVAILABLE（和資料庫連不上一樣）。"""
     monkeypatch.setattr(cache, "_redis_client", _BrokenRedis())
 
-    res = await _request("POST", "/schedule/confirm")
+    res = await _request("POST", "/schedule/confirm", json={"suggestion_id": "s1"})
 
     assert res.status_code == 503
     assert res.json()["error_code"] == "SERVICE_UNAVAILABLE"

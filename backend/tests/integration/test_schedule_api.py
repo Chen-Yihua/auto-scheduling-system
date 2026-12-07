@@ -135,8 +135,9 @@ async def test_suggest_then_confirm_writes_exactly_what_the_user_saw(monkeypatch
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
         suggest_res = await ac.post("/schedule/suggest", json={})
-        confirm_res = await ac.post("/schedule/confirm")
-        confirm_again_res = await ac.post("/schedule/confirm")
+        body = {"suggestion_id": suggest_res.json()["suggestion_id"]}
+        confirm_res = await ac.post("/schedule/confirm", json=body)
+        confirm_again_res = await ac.post("/schedule/confirm", json=body)
 
     assert suggest_res.status_code == status.HTTP_200_OK
     shown = suggest_res.json()["scheduled"]
@@ -423,7 +424,7 @@ async def _confirm_with_google_write_result(monkeypatch, write_result, tasks=Non
                        "due_date": None, "calendar_event_id": None}]
     scheduled = scheduled or [{"task_id": "manual:t1", "title": "任務一", "priority": "High",
                                "start": "2030-01-01T09:00:00+00:00", "end": "2030-01-01T10:00:00+00:00"}]
-    await cache.cache_set(schedule_router._suggestion_snapshot_key(USER), scheduled, 600)
+    await cache.cache_set(schedule_router._suggestion_snapshot_key(USER), {"suggestion_id": "s1", "scheduled": scheduled}, 600)
 
     async def mock_get_tasks(user_id):
         return tasks
@@ -445,7 +446,7 @@ async def _confirm_with_google_write_result(monkeypatch, write_result, tasks=Non
     monkeypatch.setattr(google_calendar_service, "create_calendar_event", mock_create_event)
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
-        return await ac.post("/schedule/confirm")
+        return await ac.post("/schedule/confirm", json={"suggestion_id": "s1"})
 
 
 def _status_error(status_code: int, reason: str | None = None) -> httpx.HTTPStatusError:
@@ -827,17 +828,18 @@ async def _confirm_twice_while_first_is_checking_free_slots(ac, monkeypatch, slo
     """
     suggest_res = await ac.post("/schedule/suggest", json={})
     assert suggest_res.status_code == status.HTTP_200_OK
+    body = {"suggestion_id": suggest_res.json()["suggestion_id"]}
 
     second = {}
 
     async def free_slots_during_confirm(user_id):
         if "res" not in second:
             second["res"] = None
-            second["res"] = await ac.post("/schedule/confirm")
+            second["res"] = await ac.post("/schedule/confirm", json=body)
         return slots
 
     monkeypatch.setattr(schedule_router, "get_free_slots_for_user", free_slots_during_confirm)
-    first_res = await ac.post("/schedule/confirm")
+    first_res = await ac.post("/schedule/confirm", json=body)
     return suggest_res, first_res, second["res"]
 
 
@@ -926,11 +928,11 @@ async def _seed_two_manual_tasks():
 
 
 def _fake_google(monkeypatch, on_first_create=None):
-    """假的 Google：記下每次建立（標題）與刪除（事件編號）；建立的事件編號依序是 event-1、event-2…。"""
+    """假的 Google：記下每次建立（標題與時段）與刪除（事件編號）；建立的事件編號依序是 event-1、event-2…。"""
     import services.google_calendar as google_calendar
 
     slots = [{"start": "2030-01-01T09:00:00Z", "end": "2030-01-01T12:00:00Z"}]
-    state = {"created": [], "deleted": []}
+    state = {"created": [], "times": [], "deleted": []}
 
     async def fake_slots(user_id):
         return slots
@@ -940,6 +942,7 @@ def _fake_google(monkeypatch, on_first_create=None):
 
     async def fake_create_event(access_token, calendar_id, title, start, end):
         state["created"].append(title)
+        state["times"].append((title, start, end))
         event_id = f"event-{len(state['created'])}"
         if len(state["created"]) == 1 and on_first_create:
             await on_first_create()
@@ -969,11 +972,12 @@ async def test_issue_221_overlap_confirm_ac1_second_tab_cannot_suggest_or_confir
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
         async def tab_b_suggests_and_confirms():
             tab_b["suggest"] = await ac.post("/schedule/suggest", json={})
-            tab_b["confirm"] = await ac.post("/schedule/confirm")
+            tab_b["confirm"] = await ac.post("/schedule/confirm", json={"suggestion_id": "tab-b-id"})
 
         google = _fake_google(monkeypatch, on_first_create=tab_b_suggests_and_confirms)
-        assert (await ac.post("/schedule/suggest", json={})).status_code == status.HTTP_200_OK
-        tab_a_res = await ac.post("/schedule/confirm")
+        tab_a_suggest = await ac.post("/schedule/suggest", json={})
+        assert tab_a_suggest.status_code == status.HTTP_200_OK
+        tab_a_res = await ac.post("/schedule/confirm", json={"suggestion_id": tab_a_suggest.json()["suggestion_id"]})
 
     assert tab_a_res.status_code == status.HTTP_200_OK
     assert sorted(google["created"]) == ["任務t1", "任務t2"]
@@ -1010,12 +1014,14 @@ async def test_issue_221_overlap_confirm_ac13_when_lock_fails_second_write_back_
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
         async def tab_b_suggests_and_confirms():
             # 分頁 B 的事件是 event-2，先寫回
-            assert (await ac.post("/schedule/suggest", json={})).status_code == status.HTTP_200_OK
-            tab_b["confirm"] = await ac.post("/schedule/confirm")
+            tab_b_suggest = await ac.post("/schedule/suggest", json={})
+            assert tab_b_suggest.status_code == status.HTTP_200_OK
+            tab_b["confirm"] = await ac.post("/schedule/confirm", json={"suggestion_id": tab_b_suggest.json()["suggestion_id"]})
 
         google = _fake_google(monkeypatch, on_first_create=tab_b_suggests_and_confirms)
-        assert (await ac.post("/schedule/suggest", json={})).status_code == status.HTTP_200_OK
-        tab_a_res = await ac.post("/schedule/confirm")
+        tab_a_suggest = await ac.post("/schedule/suggest", json={})
+        assert tab_a_suggest.status_code == status.HTTP_200_OK
+        tab_a_res = await ac.post("/schedule/confirm", json={"suggestion_id": tab_a_suggest.json()["suggestion_id"]})
 
     assert tab_b["confirm"].json()["confirmed"][0]["calendar_event_id"] == "event-2"
     assert (await db.manual_tasks.find_one({"_id": "t1"}))["calendar_event_id"] == "event-2"
@@ -1023,3 +1029,233 @@ async def test_issue_221_overlap_confirm_ac13_when_lock_fails_second_write_back_
     body = tab_a_res.json()
     assert body["confirmed"] == []
     assert [(f["task_id"], f["reason"], f["error_code"]) for f in body["failed"]] == [("manual:t1", "任務已經排入行事曆", None)]
+
+
+# ---------- issue-223-tab-suggestion：確認只寫入帶來的那份建議 ----------
+
+async def _suggest(ac, preferences=None):
+    res = await ac.post("/schedule/suggest", json=preferences or {})
+    assert res.status_code == status.HTTP_200_OK
+    return res.json()
+
+
+async def _seed_task(task_id):
+    await db.manual_tasks.insert_one({
+        "_id": task_id, "user_id": USER, "title": f"任務{task_id}", "status": "To Do",
+        "priority": "High", "duration": 30, "due_date": None, "sort_order": None, "calendar_event_id": None,
+    })
+
+
+def _shown_times(suggestion):
+    """建議畫面上的 (標題, 開始, 結束)，格式和寫入 Google 時相同。"""
+    return sorted((t["title"], t["start"], t["end"]) for t in suggestion["scheduled"])
+
+
+@pytest.mark.asyncio
+async def test_issue_223_tab_suggestion_ac1_confirming_the_older_suggestion_does_not_write_the_newer_one(monkeypatch, logged_in_user):
+    """
+    issue-223-tab-suggestion AC1（重現 bug）：產生建議 X、再產生建議 Y 後，帶 X 的編號確認 → 409 SUGGESTION_EXPIRED、不建立事件；
+    接著帶 Y 的編號確認，建立的事件就是 Y 的 scheduled。
+    """
+    await _seed_task("t1")
+    google = _fake_google(monkeypatch)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        suggestion_x = await _suggest(ac)
+        await _seed_task("t2")
+        suggestion_y = await _suggest(ac)
+        assert [s["task_id"] for s in suggestion_x["scheduled"]] != [s["task_id"] for s in suggestion_y["scheduled"]]
+
+        confirm_x = await ac.post("/schedule/confirm", json={"suggestion_id": suggestion_x.get("suggestion_id", "x")})
+        created_after_x = list(google["created"])
+        confirm_y = await ac.post("/schedule/confirm", json={"suggestion_id": suggestion_y.get("suggestion_id", "y")})
+
+    assert confirm_x.status_code == status.HTTP_409_CONFLICT
+    assert confirm_x.json()["error_code"] == "SUGGESTION_EXPIRED"
+    assert created_after_x == []
+    assert confirm_y.status_code == status.HTTP_200_OK
+    assert sorted(google["times"]) == _shown_times(suggestion_y)
+
+
+@pytest.mark.asyncio
+async def test_issue_223_tab_suggestion_ac2_confirm_with_latest_id_writes_that_suggestion(monkeypatch, logged_in_user):
+    """issue-223-tab-suggestion AC2：帶最新那份快照的編號確認 → 200，建立的事件就是那份建議的 scheduled。"""
+    await _seed_task("t1")
+    google = _fake_google(monkeypatch)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        suggestion = await _suggest(ac)
+        res = await ac.post("/schedule/confirm", json={"suggestion_id": suggestion["suggestion_id"]})
+
+    assert res.status_code == status.HTTP_200_OK
+    assert [c["task_id"] for c in res.json()["confirmed"]] == [s["task_id"] for s in suggestion["scheduled"]]
+    assert google["times"] == _shown_times(suggestion)
+
+
+@pytest.mark.asyncio
+async def test_issue_223_tab_suggestion_ac3_no_snapshot_or_unknown_id_is_409(monkeypatch, logged_in_user):
+    """issue-223-tab-suggestion AC3：沒產生過建議、建議已過期 → 409 SUGGESTION_EXPIRED、原本的 detail，不建立事件。"""
+    await _seed_task("t1")
+    google = _fake_google(monkeypatch)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        never_suggested = await ac.post("/schedule/confirm", json={"suggestion_id": "never"})
+        suggestion = await _suggest(ac)
+        await cache.cache_delete(schedule_router._suggestion_snapshot_key(USER))  # 等同快照過期
+        expired = await ac.post("/schedule/confirm", json={"suggestion_id": suggestion["suggestion_id"]})
+
+    for res in (never_suggested, expired):
+        assert res.status_code == status.HTTP_409_CONFLICT
+        assert res.json() == {"detail": "排程建議已過期，請重新產生", "error_code": "SUGGESTION_EXPIRED"}
+    assert google["created"] == []
+
+
+@pytest.mark.asyncio
+async def test_issue_223_tab_suggestion_ac3_confirming_the_same_id_twice_second_is_409(monkeypatch, logged_in_user):
+    """issue-223-tab-suggestion AC3：同一個編號確認第二次 → 409，只建立一次事件。"""
+    await _seed_task("t1")
+    google = _fake_google(monkeypatch)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        suggestion = await _suggest(ac)
+        body = {"suggestion_id": suggestion["suggestion_id"]}
+        first = await ac.post("/schedule/confirm", json=body)
+        second = await ac.post("/schedule/confirm", json=body)
+
+    assert first.status_code == status.HTTP_200_OK
+    assert second.status_code == status.HTTP_409_CONFLICT
+    assert second.json()["error_code"] == "SUGGESTION_EXPIRED"
+    assert google["created"] == ["任務t1"]
+
+
+@pytest.mark.asyncio
+async def test_issue_223_tab_suggestion_ac3_another_users_id_is_409_and_both_can_still_confirm_their_own(monkeypatch, logged_in_user, login_as):
+    """issue-223-tab-suggestion AC3：P 帶 Q 的編號 → 409，不建立事件；之後 P、Q 各自帶自己的編號都回 200。"""
+    for task_id, owner in (("p1", "user_p"), ("q1", "user_q")):
+        await db.manual_tasks.insert_one({
+            "_id": task_id, "user_id": owner, "title": f"任務{task_id}", "status": "To Do",
+            "priority": "High", "duration": 30, "due_date": None, "sort_order": None, "calendar_event_id": None,
+        })
+    google = _fake_google(monkeypatch)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        login_as("user_p")
+        suggestion_p = await _suggest(ac)
+        login_as("user_q")
+        suggestion_q = await _suggest(ac)
+
+        login_as("user_p")
+        crossed = await ac.post("/schedule/confirm", json={"suggestion_id": suggestion_q["suggestion_id"]})
+        created_after_crossed = list(google["created"])
+        p_res = await ac.post("/schedule/confirm", json={"suggestion_id": suggestion_p["suggestion_id"]})
+        login_as("user_q")
+        q_res = await ac.post("/schedule/confirm", json={"suggestion_id": suggestion_q["suggestion_id"]})
+
+    assert crossed.status_code == status.HTTP_409_CONFLICT
+    assert crossed.json()["error_code"] == "SUGGESTION_EXPIRED"
+    assert created_after_crossed == []
+    assert p_res.status_code == status.HTTP_200_OK
+    assert q_res.status_code == status.HTTP_200_OK
+    assert sorted(google["created"]) == ["任務p1", "任務q1"]
+
+
+@pytest.mark.asyncio
+async def test_issue_223_tab_suggestion_ac3_wrong_id_leaves_the_latest_snapshot_untouched(monkeypatch, logged_in_user):
+    """issue-223-tab-suggestion AC3：帶 64 個字元、和快照不同的編號 → 409，快照內容與有效時間不變，之後帶正確編號回 200、建立的事件和快照相同。"""
+    await _seed_task("t1")
+    google = _fake_google(monkeypatch)
+    key = schedule_router._suggestion_snapshot_key(USER)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        suggestion = await _suggest(ac)
+        before = (await cache.cache_get(key), cache._memory_store[key][0])
+        wrong = await ac.post("/schedule/confirm", json={"suggestion_id": "z" * 64})
+        after = (await cache.cache_get(key), cache._memory_store[key][0])
+        right = await ac.post("/schedule/confirm", json={"suggestion_id": suggestion["suggestion_id"]})
+
+    assert wrong.status_code == status.HTTP_409_CONFLICT
+    assert wrong.json()["error_code"] == "SUGGESTION_EXPIRED"
+    assert after == before
+    assert right.status_code == status.HTTP_200_OK
+    assert google["created"] == ["任務t1"]
+
+
+@pytest.mark.parametrize("body", [None, {}, {"suggestion_id": ""}, {"suggestion_id": "a" * 65}, {"suggestion_id": 123}],
+                         ids=["no-body", "no-id", "empty", "65-chars", "number"])
+@pytest.mark.asyncio
+async def test_issue_223_tab_suggestion_ac4_malformed_request_is_422_and_writes_nothing(monkeypatch, logged_in_user, body):
+    """issue-223-tab-suggestion AC4：沒帶 body、沒帶編號或編號不是 1 到 64 個字元的字串 → 422 VALIDATION_ERROR、不建立事件；之後帶正確編號回 200。"""
+    await _seed_task("t1")
+    google = _fake_google(monkeypatch)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        suggestion = await _suggest(ac)
+        bad = await (ac.post("/schedule/confirm") if body is None else ac.post("/schedule/confirm", json=body))
+        created_after_bad = list(google["created"])
+        good = await ac.post("/schedule/confirm", json={"suggestion_id": suggestion["suggestion_id"]})
+
+    assert bad.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+    assert bad.json()["error_code"] == "VALIDATION_ERROR"
+    assert created_after_bad == []
+    assert good.status_code == status.HTTP_200_OK
+
+
+@pytest.mark.asyncio
+async def test_issue_223_tab_suggestion_ac4_one_character_id_passes_format_check(monkeypatch, logged_in_user):
+    """issue-223-tab-suggestion AC4：1 個字元的編號通過格式檢查，回 409 SUGGESTION_EXPIRED 而不是 422。"""
+    google = _fake_google(monkeypatch)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        res = await ac.post("/schedule/confirm", json={"suggestion_id": "a"})
+
+    assert res.status_code == status.HTTP_409_CONFLICT
+    assert res.json()["error_code"] == "SUGGESTION_EXPIRED"
+    assert google["created"] == []
+
+
+@pytest.mark.asyncio
+async def test_issue_223_tab_suggestion_ac7_every_suggestion_has_a_different_id(monkeypatch, logged_in_user):
+    """issue-223-tab-suggestion AC7：同一個使用者連續產生兩次建議，suggestion_id 不同。"""
+    _fake_google(monkeypatch)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        first = await _suggest(ac)
+        second = await _suggest(ac)
+
+    assert first["suggestion_id"] and second["suggestion_id"]
+    assert first["suggestion_id"] != second["suggestion_id"]
+
+
+@pytest.mark.asyncio
+async def test_issue_223_tab_suggestion_ac10_when_lock_fails_two_confirms_with_same_id_create_one_event(monkeypatch, logged_in_user):
+    """issue-223-tab-suggestion AC10：鎖失效，兩個帶同一個編號的確認同時送到 → 只有一個建立事件，另一個回 409 SUGGESTION_EXPIRED。"""
+    from contextlib import asynccontextmanager
+
+    await _seed_task("t1")
+
+    @asynccontextmanager
+    async def no_lock(user_id):
+        yield
+
+    monkeypatch.setattr(schedule_router, "_schedule_lock", no_lock)
+    second = {}
+    google = _fake_google(monkeypatch)
+    slots = [{"start": "2030-01-01T09:00:00Z", "end": "2030-01-01T12:00:00Z"}]
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        suggestion = await _suggest(ac)
+        body = {"suggestion_id": suggestion["suggestion_id"]}
+
+        async def free_slots_during_first_confirm(user_id):
+            if "res" not in second:
+                second["res"] = None
+                second["res"] = await ac.post("/schedule/confirm", json=body)
+            return slots
+
+        monkeypatch.setattr(schedule_router, "get_free_slots_for_user", free_slots_during_first_confirm)
+        first = await ac.post("/schedule/confirm", json=body)
+
+    assert first.status_code == status.HTTP_200_OK
+    assert second["res"].status_code == status.HTTP_409_CONFLICT
+    assert second["res"].json()["error_code"] == "SUGGESTION_EXPIRED"
+    assert google["created"] == ["任務t1"]

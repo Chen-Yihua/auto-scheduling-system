@@ -100,26 +100,6 @@ class _BrokenRedis:
     async def delete(self, *args, **kwargs):
         raise redis.exceptions.ConnectionError("redis down")
 
-    def pipeline(self, *args, **kwargs):
-        return _BrokenPipeline()
-
-
-class _BrokenPipeline:
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *args):
-        return False
-
-    def get(self, *args, **kwargs):
-        return self
-
-    def delete(self, *args, **kwargs):
-        return self
-
-    async def execute(self):
-        raise redis.exceptions.ConnectionError("redis down")
-
 
 @pytest.mark.asyncio
 async def test_redis_failure_returns_service_unavailable(monkeypatch, logged_in_user):

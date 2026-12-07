@@ -928,7 +928,7 @@ async def _seed_two_manual_tasks():
 
 
 def _fake_google(monkeypatch, on_first_create=None):
-    """假的 Google：記下每次建立（標題）與刪除（事件編號）；建立的事件編號依序是 event-1、event-2…。"""
+    """假的 Google：記下每次建立（標題與時段）與刪除（事件編號）；建立的事件編號依序是 event-1、event-2…。"""
     import services.google_calendar as google_calendar
 
     slots = [{"start": "2030-01-01T09:00:00Z", "end": "2030-01-01T12:00:00Z"}]

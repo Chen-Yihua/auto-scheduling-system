@@ -4,7 +4,7 @@
 - 等級：高風險（決定確認時寫進 Google 日曆的是哪一份建議，涉及和外部系統同步的一致性與同時操作）
 - 規格審查：有
 - issue：#223
-- PR：（開 PR 後補上）
+- PR：[#229](https://github.com/Chen-Yihua/auto-scheduling-system/pull/229)
 
 ## 簡短說明
 

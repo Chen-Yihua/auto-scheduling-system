@@ -546,7 +546,7 @@ describe('TaskForm.vue（任務管理頁的任務列表）', () => {
 
     expect(syncButton(wrapper).exists()).toBe(false);
     expect(notLinkedHint(wrapper).text()).toBe(
-      '尚未綁定外部平台。點右上角的頭像，在 金鑰 頁加入 GitHub、Jira 或 Moodle，那些平台的任務也會列在這裡。',
+      '尚未綁定外部平台。點右上角的頭像，在 Key 頁加入 GitHub、Jira 或 Moodle，那些平台的任務也會列在這裡。',
     );
     const html = wrapper.html();
     expect(html.indexOf('tasks-not-linked')).toBeLessThan(html.indexOf('任務0'));

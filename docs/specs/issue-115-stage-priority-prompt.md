@@ -4,7 +4,7 @@
 - 等級：一般（只改送給 AI 的 prompt 內容與推斷函式的參數；不碰資料一致性、權限、外部同步，階段標題本來就會送給 Gemini）
 - 規格審查：沒有（問答的決定只影響這次新增的 prompt 內容，沒有改變既有的優先序檢查與事後調整規則，也沒有待決定的事）
 - issue：[#115](https://github.com/Chen-Yihua/auto-scheduling-system/issues/115)
-- PR：
+- PR：[#232](https://github.com/Chen-Yihua/auto-scheduling-system/pull/232)
 
 ## 簡短說明
 

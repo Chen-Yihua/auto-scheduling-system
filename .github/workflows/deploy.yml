@@ -86,7 +86,7 @@ jobs:
     # 不用預設的 success()：changes 失敗時測試會被跳過，跳過又算通過，等於沒跑測試就能合併
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.frontend == 'true' || needs.changes.outputs.backend == 'true') }}
     runs-on: ubuntu-latest
-    # 不設上限時卡住要等 GitHub 預設的 6 小時才會停；正常整個 job 約 10 分鐘
+    # 不設上限時卡住要等 GitHub 預設的 6 小時才會停；正常整個 job 約 5 分鐘
     timeout-minutes: 30
     defaults:
       run:
@@ -114,9 +114,9 @@ jobs:
       # 用 `npx playwright`（devDependency 裡的版本）而不是讓 npx 去抓 npm 上最新版的 playwright CLI，
       # 版本對不上時，抓下來的瀏覽器 revision 資料夾會跟執行時去找的路徑對不起來，導致 "Executable doesn't exist"。
       # 不用 --with-deps：runner 已有 Chromium 需要的函式庫，它只多裝字型、升級 mesa，卻要等 Ubuntu 套件來源（慢，也會 503）。
-      # 正常不到 1 分鐘；卡住時不會自己失敗，曾卡過 2 小時以上
+      # 正常約 20 秒；卡住時不會自己失敗，曾卡過 2 小時以上
       - run: npx playwright install chromium
-        timeout-minutes: 20
+        timeout-minutes: 5
       # 不用 services：job 結束時 GitHub 會把 service container 的 log 印進公開的 CI log，
       # 加 --log-driver none 又會印出讀不到 log 的錯誤。27018 跟 e2eEnv.ts 的 mongoPort 一致
       - name: 啟動 MongoDB

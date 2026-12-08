@@ -432,8 +432,8 @@ async def test_ac40_add_subtask_retry_with_same_idempotency_key_returns_first_re
 
 def _adjusting_inference(priority):
     """AI 一律推斷成 priority，讓沒填優先序的階段被自動調整。"""
-    async def fake_infer(parent_title, parent_description, subtasks):
-        return [{"priority": priority, "duration": 30, "reason": "AI"} for _ in subtasks]
+    async def fake_infer(parent_title, parent_description, subtasks, indexes):
+        return [{"priority": priority, "duration": 30, "reason": "AI"} for _ in indexes]
     return fake_infer
 
 
@@ -527,9 +527,9 @@ def fake_gemini(monkeypatch):
         calls.append("task")
         return {"priority": "Low", "duration": 30, "reason": "測試"}
 
-    async def fake_subtasks(parent_title, parent_description, subtasks):
+    async def fake_subtasks(parent_title, parent_description, subtasks, indexes):
         calls.append("subtasks")
-        return [{"priority": "Low", "duration": 30, "reason": "測試"} for _ in subtasks]
+        return [{"priority": "Low", "duration": 30, "reason": "測試"} for _ in indexes]
 
     import routers.manual_task as manual_task_router
     monkeypatch.setattr(manual_task_router, "infer_missing_task_fields", fake_task)

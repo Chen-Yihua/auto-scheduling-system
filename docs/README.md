@@ -18,7 +18,7 @@
 | 類型 | 文件 | 規則 |
 |---|---|---|
 | 目前狀態 | `api.md`、`architecture.md`、`architecture.drawio`、`glossary.md`、`issues.md` | 和程式碼保持一致，在同一個 PR 更新 |
-| 核准時的紀錄 | `specs/`、`decisions/` | 合併後不跟著程式更新，目前的行為以程式碼和上一列的文件為準。被新的規格或 ADR 推翻時，只改「狀態」那一行。沒有程式、測試、文件或 open issue 引用時可以刪除，在 PR 描述列出檔案與理由，由開發者決定 |
+| 核准時的紀錄 | `specs/`、`decisions/` | 合併後不再修改內容，目前的行為以程式碼和上一列的文件為準。被新的規格或 ADR 推翻時，只改「狀態」那一行。沒有程式、測試、文件或 open issue 引用時可以刪除，在 PR 描述列出檔案與理由，由開發者決定 |
 | 暫存（不進 git） | 草稿資料夾 `.drafts/` | 只放這次開發用的暫存檔，清單見 `.claude/skills/feature/references/resume.md` |
 
 ## 術語表

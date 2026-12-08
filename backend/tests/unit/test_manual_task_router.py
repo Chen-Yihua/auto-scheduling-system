@@ -350,11 +350,12 @@ async def stage_db():
 @pytest.fixture
 def subtask_infer_calls(monkeypatch):
     """把批次推斷換成依序回覆 replies 的值，並記錄每次的參數。"""
-    state = {"calls": [], "replies": []}
+    state = {"calls": [], "chains": [], "replies": []}
 
-    async def fake_infer(parent_title, parent_description, subtasks):
-        state["calls"].append((parent_title, parent_description, [s["title"] for s in subtasks]))
-        return state["replies"][: len(subtasks)]
+    async def fake_infer(parent_title, parent_description, subtasks, indexes):
+        state["calls"].append((parent_title, parent_description, [subtasks[i]["title"] for i in indexes]))
+        state["chains"].append(([dict(s) for s in subtasks], list(indexes)))
+        return state["replies"][: len(indexes)]
 
     monkeypatch.setattr(manual_task_router, "infer_missing_subtask_fields", fake_infer)
     return state
@@ -1681,3 +1682,103 @@ async def test_issue_110_delete_partial_failure_ac14_first_write_fails_for_paren
         await _delete(parent["id"])
 
     assert [await _doc(parent["id"]), await _doc(ids[0]), await _doc(ids[1])] == before
+
+
+# ---------- issue-115-stage-priority-prompt：推斷時帶整條階段 ----------
+
+@pytest.mark.asyncio
+async def test_issue115_ac2_create_passes_whole_chain_and_fills_only_inferred_stage(stage_db, subtask_infer_calls):
+    """issue-115-stage-priority-prompt AC2：建立時假推斷函式收到整條 3 個階段與位置 [1]；階段 2 拿到推斷的值，階段 1、3 不變。"""
+    subtask_infer_calls["replies"] = [{"priority": "Medium", "duration": 45, "reason": "AI"}]
+
+    result = await _create_staged([
+        _sub("一", priority="High", duration=30), _sub("二"), _sub("三", priority="Low", duration=20),
+    ])
+
+    chain, indexes = subtask_infer_calls["chains"][0]
+    assert [s["title"] for s in chain] == ["一", "二", "三"] and indexes == [1]
+    assert [(s["priority"], s["duration"]) for s in result["subtasks"]] == [("High", 30), ("Medium", 45), ("Low", 20)]
+
+
+@pytest.mark.asyncio
+async def test_issue115_ac2_user_priority_is_kept_when_only_duration_is_inferred(stage_db, subtask_infer_calls):
+    """issue-115-stage-priority-prompt AC2：使用者填了優先序、沒填時長 → 優先序不被 AI 的值取代，inferred_fields 只有 duration。"""
+    subtask_infer_calls["replies"] = [{"priority": "Low", "duration": 45, "reason": "AI"}]
+
+    result = await _create_staged([_sub("一", priority="High")])
+
+    stage = result["subtasks"][0]
+    assert (stage["priority"], stage["duration"]) == ("High", 45)
+    assert stage["inferred_fields"] == ["duration"]
+
+
+@pytest.mark.asyncio
+async def test_issue115_ac2_first_and_last_inferred_values_go_to_their_own_stages(stage_db, subtask_infer_calls):
+    """issue-115-stage-priority-prompt AC2：第 1 個和最後一個要推斷 → 位置 [0, 2]，兩個值各自填到對的階段，沒有對調。"""
+    subtask_infer_calls["replies"] = [
+        {"priority": "High", "duration": 31, "reason": "第一個"},
+        {"priority": "Medium", "duration": 32, "reason": "最後一個"},
+    ]
+
+    result = await _create_staged([_sub("一"), _sub("二", priority="Medium", duration=30), _sub("三")])
+
+    assert subtask_infer_calls["chains"][0][1] == [0, 2]
+    assert [(s["priority"], s["duration"], s["inference_reason"]) for s in result["subtasks"] if s["title"] != "二"] == [
+        ("High", 31, "第一個"), ("Medium", 32, "最後一個"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_issue115_ac3_add_passes_chain_with_new_stage_at_inserted_position(stage_db, subtask_infer_calls):
+    """issue-115-stage-priority-prompt AC3：2 個階段（High、Low）在位置 2 新增 → 收到原階段 1、新階段、原階段 2 與位置 [1]，新階段拿到推斷的值。"""
+    parent = await _create_staged([_sub("原一", priority="High", duration=30), _sub("原二", priority="Low", duration=30)])
+    subtask_infer_calls["replies"] = [{"priority": "Medium", "duration": 40, "reason": "AI"}]
+
+    await _add(parent["id"], title="新的", position=2)
+
+    chain, indexes = subtask_infer_calls["chains"][0]
+    assert [s["title"] for s in chain] == ["原一", "新的", "原二"] and indexes == [1]
+    assert [(d["title"], d["priority"], d["duration"]) for d in await _stage_docs(parent["id"])] == [
+        ("原一", "High", 30), ("新的", "Medium", 40), ("原二", "Low", 30),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_issue115_ac3_chain_passed_to_inference_includes_done_stage(stage_db, subtask_infer_calls):
+    """issue-115-stage-priority-prompt AC3：主任務有已完成的階段 → 它出現在假推斷函式收到的整條階段裡。"""
+    parent = await _create_staged([_sub("已完成", priority="High", duration=30, status="Done"), _sub("原二", priority="Low", duration=30)])
+    subtask_infer_calls["replies"] = [{"priority": "Low", "duration": 40, "reason": "AI"}]
+
+    await _add(parent["id"], title="新的")
+
+    assert [s["title"] for s in subtask_infer_calls["chains"][0][0]] == ["已完成", "原二", "新的"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("position, expected_index", [(1, 0), (None, 2)])
+async def test_issue115_ac3_new_stage_position_is_passed_as_index(stage_db, subtask_infer_calls, position, expected_index):
+    """issue-115-stage-priority-prompt AC3：插在最前面 → 位置 [0]；沒指定位置 → 最後一個位置，新階段排在對應的位置。"""
+    parent = await _create_staged([_sub("原一", priority="High", duration=30), _sub("原二", priority="High", duration=30)])
+    subtask_infer_calls["replies"] = [{"priority": "High", "duration": 40, "reason": "AI"}]
+
+    await _add(parent["id"], title="新的", position=position)
+
+    chain, indexes = subtask_infer_calls["chains"][0]
+    assert indexes == [expected_index] and chain[expected_index]["title"] == "新的"
+    assert (await _stage_docs(parent["id"]))[expected_index]["title"] == "新的"
+
+
+@pytest.mark.asyncio
+async def test_issue115_ac3_first_stage_added_to_plain_task_passes_chain_of_only_new_stage(stage_db, subtask_infer_calls):
+    """issue-115-stage-priority-prompt AC3：對一般任務新增第 1 個階段 → 收到只有新階段的整條階段與位置 [0]，新階段拿到推斷的值。"""
+    await stage_db.insert_one({
+        "_id": "plain-115", "user_id": STAGE_USER["sub"], "title": "一般任務", "description": "",
+        "status": "To Do", "priority": "Low", "duration": 30,
+    })
+    subtask_infer_calls["replies"] = [{"priority": "High", "duration": 40, "reason": "AI"}]
+
+    result = await _add("plain-115", title="第一階段")
+
+    chain, indexes = subtask_infer_calls["chains"][0]
+    assert [s["title"] for s in chain] == ["第一階段"] and indexes == [0]
+    assert (result["subtasks"][0]["priority"], result["subtasks"][0]["duration"]) == ("High", 40)

@@ -64,17 +64,18 @@ def _consume_gemini_quota(user_id: str) -> None:
 
 
 async def _fill_inferred_fields(
-    parent_title: str, parent_description: str, subtasks: list[dict], user_id: str,
+    parent_title: str, parent_description: str, subtasks: list[dict], user_id: str, only: set[int] | None = None,
 ) -> set[int]:
     """
-    缺 priority 或 duration 的子任務一起問一次 LLM（算一次 Gemini 的次數），直接填回 subtasks。
+    subtasks 是整條階段。缺 priority 或 duration 的階段一起問一次 LLM（算一次 Gemini 的次數），直接填回 subtasks；
+    only 有值時只推斷這些位置。
     回傳 priority 是推斷出來的子任務索引，交給 adjust_inferred_priorities。
     """
-    indexes = [i for i, s in enumerate(subtasks) if s.get("priority") is None or s.get("duration") is None]
+    indexes = [i for i, s in enumerate(subtasks) if (only is None or i in only) and (s.get("priority") is None or s.get("duration") is None)]
     if not indexes:
         return set()
     _consume_gemini_quota(user_id)
-    inferences = await infer_missing_subtask_fields(parent_title, parent_description, [subtasks[i] for i in indexes])
+    inferences = await infer_missing_subtask_fields(parent_title, parent_description, subtasks, indexes)
     inferred_priority = set()
     for index, inference in zip(indexes, inferences):
         subtask = subtasks[index]
@@ -232,7 +233,7 @@ async def add_subtask(
     new_subtask = SubtaskInput(**subtaskInput.model_dump(exclude={"position"})).model_dump()
     chain = [*stages[: position - 1], new_subtask, *stages[position - 1:]]
     manual_task_crud.validate_stage_due_dates(task.get("due_date"), chain)
-    inferred_priority = await _fill_inferred_fields(task["title"], task.get("description") or "", [new_subtask], user_id)
+    inferred_priority = await _fill_inferred_fields(task["title"], task.get("description") or "", chain, user_id, only={position - 1})
     adjusted = manual_task_crud.adjust_inferred_priorities(chain, {position - 1} if inferred_priority else set())
     manual_task_crud.validate_stage_priorities(chain)
 

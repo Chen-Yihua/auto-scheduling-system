@@ -3,6 +3,7 @@ import pytest
 from unittest.mock import MagicMock
 
 import services.task_inference as task_inference
+from schemas.manual_task import SubtaskInput
 
 
 def _mock_response(payload: dict):
@@ -223,6 +224,21 @@ async def test_issue115_ac2_stage_with_user_priority_but_missing_duration_lists_
     third = _stage_lines(prompt)[2]
     assert "Low" in third and "【要推斷】" in third and "資料描述三" in third
     assert count == 2
+
+
+@pytest.mark.asyncio
+async def test_issue115_ac2_enum_priority_from_model_dump_is_written_as_plain_value(monkeypatch):
+    """issue-115-stage-priority-prompt AC2：階段用 SubtaskInput.model_dump() 產生（優先序是 enum）→ 對照行和只缺時長的要推斷行都寫 High／Low，不含 PriorityEnum。"""
+    chain = [
+        SubtaskInput(title="蒐集資料", priority="High", duration=30).model_dump(),
+        SubtaskInput(title="寫初稿", priority="Low").model_dump(),
+    ]
+
+    prompt, _ = await _prompt_and_count(monkeypatch, chain, [1])
+
+    first, second = _stage_lines(prompt)
+    assert "優先序：High" in first and "優先序：Low" in second
+    assert "PriorityEnum" not in prompt
 
 
 @pytest.mark.asyncio

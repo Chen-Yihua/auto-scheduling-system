@@ -98,12 +98,12 @@ async def infer_missing_subtask_fields(
             SUBTASK_INFER_LINE.format(
                 number=number,
                 title=subtask["title"],
-                priority=subtask.get("priority") or "（待推斷）",
+                priority=_priority_text(subtask) or "（待推斷）",
                 description=subtask.get("description") or "（無描述）",
                 hint=subtask.get("inference_hint") or "（無）",
             )
             if number - 1 in infer_set
-            else SUBTASK_REFERENCE_LINE.format(number=number, title=subtask["title"], priority=subtask.get("priority"))
+            else SUBTASK_REFERENCE_LINE.format(number=number, title=subtask["title"], priority=_priority_text(subtask))
             for number, subtask in enumerate(subtasks, start=1)
         )
         prompt = SUBTASK_FIELD_INFERENCE_PROMPT.format(
@@ -135,6 +135,12 @@ async def infer_missing_subtask_fields(
             exc_info=True,
         )
         return [_default_inference() for _ in indexes]
+
+
+def _priority_text(subtask: dict) -> str | None:
+    """優先序可能是 PriorityEnum：str.format 會輸出 PriorityEnum.high，所以取 .value。"""
+    priority = subtask.get("priority")
+    return getattr(priority, "value", priority)
 
 
 def _validated_inference(parsed) -> dict:

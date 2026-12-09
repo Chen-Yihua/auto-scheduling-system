@@ -1,17 +1,19 @@
 """core/security.py：Clerk JWT 驗證失敗時的狀態碼與 error_code，以及 get_current_clerk_user。"""
 import http.client
 import io
+import asyncio
 import json
 import logging
+import threading
 import time
 from email.message import Message
 from urllib.error import HTTPError, URLError
 
 import jwt
 import pytest
-from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from fastapi_clerk_auth import HTTPAuthorizationCredentials
-from jwt.algorithms import RSAAlgorithm
+from jwt.algorithms import ECAlgorithm, RSAAlgorithm
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import Request
 
@@ -68,12 +70,14 @@ class FakeOpener:
     def __init__(self, *outcomes):
         self.outcomes = list(outcomes)
         self.calls = 0
+        self.timeouts: list = []
 
     def __call__(self, *handlers):
         return self
 
     def open(self, request, timeout=None):
         self.calls += 1
+        self.timeouts.append(timeout)
         outcome = self.outcomes.pop(0) if len(self.outcomes) > 1 else self.outcomes[0]
         if callable(outcome) and not isinstance(outcome, (bytes, _Response)):
             outcome = outcome()
@@ -324,6 +328,337 @@ async def test_unexpected_exception_outside_jwks_fetch_is_not_converted(opener, 
 
     with pytest.raises(AttributeError):
         await bearer(_request(f"Bearer {_token('k1')}"))
+
+
+# ---------- Clerk 故障時沿用最後可用公鑰（issue-88-jwks-outage） ----------
+
+DOWN = URLError(ConnectionRefusedError(111, "refused"))
+EC_KEY = ec.generate_private_key(ec.SECP256R1())
+
+
+def _expire_jwks_cache(bearer):
+    bearer.jwks_client.jwk_set_cache.jwk_set_with_timestamp.timestamp -= 301
+
+
+def _age_last_good(bearer, seconds: float):
+    bearer._last_good_at -= seconds
+
+
+def _age_failure(bearer, seconds: float):
+    bearer._last_failure_at -= seconds
+
+
+async def _warm(opener, *outcomes):
+    """第一次抓取成功（只有 k1）後 JWKS 快取過期；outcomes 接在第一次成功之後。"""
+    fake = opener(_jwks("k1"), *outcomes)
+    bearer = _bearer()
+    assert (await _authenticate(bearer, f"Bearer {_token('k1')}"))[0] == 200
+    _expire_jwks_cache(bearer)
+    return fake, bearer
+
+
+@pytest.mark.parametrize("down", [DOWN, _raise_connect_timeout], ids=["unreachable", "timeout"])
+@pytest.mark.asyncio
+async def test_ac1_expired_cache_clerk_down_uses_last_good_keys(opener, caplog, down):
+    """issue-88-jwks-outage AC1：JWKS 快取過期、Clerk 故障：用最後可用公鑰通過，只抓 1 次並記 error log。"""
+    fake, bearer = await _warm(opener, down)
+
+    with caplog.at_level(logging.ERROR, logger="core.security"):
+        status, _ = await _authenticate(bearer, f"Bearer {_token('k1')}")
+
+    assert status == 200
+    assert fake.calls == 2
+    assert any(r.exc_info and r.levelno == logging.ERROR for r in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_ac1_ac11_cache_expiring_between_reads_does_not_fetch_twice(opener, monkeypatch):
+    """issue-88-jwks-outage 需求 1 第 1 步 / AC1、AC11：JWKS 快取在兩次讀取之間過期、Clerk 故障：用第 1 次讀到的快取驗證，不另外向 Clerk 抓。"""
+    fake, bearer = await _warm(opener, DOWN, DOWN)
+    cache = bearer.jwks_client.jwk_set_cache
+    original_get = cache.get
+    cache.jwk_set_with_timestamp.timestamp += 301  # 第 1 次讀取讀到未過期的資料
+    reads = []
+
+    def get_once_then_expired():
+        reads.append(1)
+        return original_get() if len(reads) == 1 else None
+
+    monkeypatch.setattr(cache, "get", get_once_then_expired)
+    calls_before = fake.calls
+
+    status, _ = await _authenticate(bearer, f"Bearer {_token('k1')}")
+
+    assert status == 200
+    assert fake.calls == calls_before  # 修正前：第 2 次讀取讀到 None，向 Clerk 抓 2 次
+
+
+@pytest.mark.asyncio
+async def test_ac2_backoff_does_not_refetch_and_still_rejects_bad_tokens(opener):
+    """issue-88-jwks-outage AC2：失敗後 30 秒內不再抓；有效 token 通過，簽章錯誤與過期的 token 401。"""
+    fake, bearer = await _warm(opener, DOWN)
+    assert (await _authenticate(bearer, f"Bearer {_token('k1')}"))[0] == 200
+
+    results = [
+        (await _authenticate(bearer, f"Bearer {t}"))[0]
+        for t in (_token("k1"), _token("k1", key=OTHER_KEY), _token("k1", exp_offset=-3600))
+    ]
+
+    assert results == [200, 401, 401]
+    assert fake.calls == 2
+
+
+@pytest.mark.parametrize("bad", [b'{"keys": []}', b"null"], ids=["empty-keys", "null"])
+@pytest.mark.asyncio
+async def test_ac3_malformed_jwks_is_a_fetch_failure(opener, bad):
+    """issue-88-jwks-outage AC3：Clerk 回結構錯誤或 null：當成抓取失敗，沿用最後可用公鑰，30 秒內不再抓。"""
+    fake, bearer = await _warm(opener, bad)
+    good_at = bearer._last_good_at
+
+    first = await _authenticate(bearer, f"Bearer {_token('k1')}")
+    second = await _authenticate(bearer, f"Bearer {_token('k1')}")
+
+    assert first[0] == 200 and second[0] == 200
+    assert fake.calls == 2
+    assert bearer._last_good_at == good_at
+
+
+@pytest.mark.asyncio
+async def test_ac3_malformed_jwks_does_not_extend_last_good_keys(opener):
+    """issue-88-jwks-outage AC3：結構錯誤的回應不更新最後可用公鑰的取得時間，超過 24 小時後仍是 502。"""
+    _, bearer = await _warm(opener, b'{"keys": []}', DOWN)
+    _age_last_good(bearer, 24 * 3600 + 1)
+
+    first = await _authenticate(bearer, f"Bearer {_token('k1')}")
+    _age_failure(bearer, 31)
+    second = await _authenticate(bearer, f"Bearer {_token('k1')}")
+
+    assert (first[0], first[1]["error_code"]) == (502, "UPSTREAM_ERROR")
+    assert (second[0], second[1]["error_code"]) == (502, "UPSTREAM_ERROR")
+
+
+@pytest.mark.parametrize("down, status, error_code", [
+    (DOWN, 502, "UPSTREAM_ERROR"),
+    (_raise_connect_timeout, 504, "UPSTREAM_TIMEOUT"),
+])
+@pytest.mark.asyncio
+async def test_ac4_last_good_keys_older_than_24h_are_not_used(opener, down, status, error_code):
+    """issue-88-jwks-outage AC4：最後可用公鑰超過 24 小時，Clerk 故障照分類回 502／504。"""
+    _, bearer = await _warm(opener, down)
+    _age_last_good(bearer, 24 * 3600 + 1)
+
+    result_status, body = await _authenticate(bearer, f"Bearer {_token('k1')}")
+
+    assert (result_status, body["error_code"]) == (status, error_code)
+
+
+@pytest.mark.asyncio
+async def test_ac4_24h_counts_from_the_latest_successful_fetch(opener):
+    """issue-88-jwks-outage AC4：期間曾再成功取得時，24 小時從最後那次起算。"""
+    _, bearer = await _warm(opener, _jwks("k1"), DOWN)
+    _age_last_good(bearer, 24 * 3600 + 1)
+    assert (await _authenticate(bearer, f"Bearer {_token('k1')}"))[0] == 200
+    _expire_jwks_cache(bearer)
+
+    status, _ = await _authenticate(bearer, f"Bearer {_token('k1')}")
+
+    assert status == 200
+
+
+@pytest.mark.asyncio
+async def test_ac5_without_last_good_keys_backoff_then_recover(opener):
+    """issue-88-jwks-outage AC5：沒有最後可用公鑰：失敗後 30 秒內不再抓回 502；30 秒後抓一次，成功後不再退避。"""
+    fake = opener(_raise_connect_timeout, _jwks("k1"))
+    bearer = _bearer()
+
+    first = await _authenticate(bearer, f"Bearer {_token('k1')}")
+    second = await _authenticate(bearer, f"Bearer {_token('k1')}")
+    assert (first[0], first[1]["error_code"]) == (504, "UPSTREAM_TIMEOUT")
+    assert (second[0], second[1]["error_code"]) == (502, "UPSTREAM_ERROR")
+    assert fake.calls == 1
+
+    _age_failure(bearer, 31)
+    third = await _authenticate(bearer, f"Bearer {_token('k1')}")
+    fourth = await _authenticate(bearer, f"Bearer {_token('k1')}")
+
+    assert third[0] == 200 and fourth[0] == 200
+    assert fake.calls == 2
+
+
+@pytest.mark.asyncio
+async def test_ac6_valid_cache_in_backoff_still_authenticates(opener):
+    """issue-88-jwks-outage AC6：退避期間 JWKS 快取還沒過期，有效 token 照常通過，不向 Clerk 抓。"""
+    fake = opener(_jwks("k1"), DOWN)
+    bearer = _bearer()
+    await _authenticate(bearer, f"Bearer {_token('k1')}")
+    bearer.jwks_client._last_successful_fetch = time.monotonic() - 31
+    await _authenticate(bearer, f"Bearer {_token('k2')}")
+    assert fake.calls == 2
+
+    status, _ = await _authenticate(bearer, f"Bearer {_token('k1')}")
+
+    assert status == 200
+    assert fake.calls == 2
+
+
+@pytest.mark.parametrize("down, first_status, first_code", [
+    (DOWN, 502, "UPSTREAM_ERROR"),
+    (_raise_connect_timeout, 504, "UPSTREAM_TIMEOUT"),
+])
+@pytest.mark.asyncio
+async def test_ac7_unknown_kid_refetch_failure_then_backoff(opener, down, first_status, first_code):
+    """issue-88-jwks-outage AC7：kid 找不到、cooldown 後重新抓失敗回 502／504；30 秒內回 502 不再抓；30 秒後再抓一次。"""
+    fake = opener(_jwks("k1"), down, _jwks("k1"))
+    bearer = _bearer()
+    await _authenticate(bearer, f"Bearer {_token('k1')}")
+    bearer.jwks_client._last_successful_fetch = time.monotonic() - 31
+
+    first = await _authenticate(bearer, f"Bearer {_token('k2')}")
+    second = await _authenticate(bearer, f"Bearer {_token('k3')}")
+
+    assert (first[0], first[1]["error_code"]) == (first_status, first_code)
+    assert (second[0], second[1]["error_code"]) == (502, "UPSTREAM_ERROR")
+    assert fake.calls == 2
+
+    _age_failure(bearer, 31)
+    third = await _authenticate(bearer, f"Bearer {_token('k4')}")
+
+    assert third[0] == 401
+    assert fake.calls == 3
+
+
+@pytest.mark.parametrize("down, first_status, first_code", [
+    (DOWN, 502, "UPSTREAM_ERROR"),
+    (_raise_connect_timeout, 504, "UPSTREAM_TIMEOUT"),
+])
+@pytest.mark.asyncio
+async def test_ac8_kid_missing_from_last_good_keys_is_not_401(opener, down, first_status, first_code):
+    """issue-88-jwks-outage AC8：用最後可用公鑰時 kid 不在裡面：502／504，退避期間 502，都不是 401。"""
+    fake, bearer = await _warm(opener, down)
+
+    first = await _authenticate(bearer, f"Bearer {_token('k2')}")
+    second = await _authenticate(bearer, f"Bearer {_token('k2')}")
+
+    assert (first[0], first[1]["error_code"]) == (first_status, first_code)
+    assert (second[0], second[1]["error_code"]) == (502, "UPSTREAM_ERROR")
+    assert fake.calls == 2
+
+
+@pytest.mark.asyncio
+async def test_ac9_non_rsa_key_is_401_without_refetch(opener, caplog):
+    """issue-88-jwks-outage AC9：kid 指到 EC key 的 RS256 token 回 401（原本 500），不重新抓；log 只有 kid 與 key 類型。"""
+    jwks = json.dumps({"keys": [
+        _jwk(SIGNING_KEY, "k1"),
+        {**json.loads(ECAlgorithm.to_jwk(EC_KEY.public_key())), "kid": "e1", "use": "sig"},
+    ]}).encode()
+    fake = opener(jwks)
+    bearer = _bearer()
+    token = _token("e1")
+
+    with caplog.at_level(logging.WARNING, logger="core.security"):
+        first = await _authenticate(bearer, f"Bearer {token}")
+        bearer.jwks_client._last_successful_fetch = time.monotonic() - 31
+        second = await _authenticate(bearer, f"Bearer {token}")
+        valid = await _authenticate(bearer, f"Bearer {_token('k1')}")
+
+    assert first[0] == 401 and first[1]["error_code"] == "UNAUTHENTICATED"
+    assert second[0] == 401
+    assert valid[0] == 200
+    assert fake.calls == 1
+    messages = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert any("e1" in m and "EC" in m for m in messages)
+    assert not any(token in m for m in messages)
+
+
+@pytest.mark.asyncio
+async def test_ac10_waiting_for_jwks_does_not_block_event_loop(opener):
+    """issue-88-jwks-outage AC10：等 Clerk 回應 JWKS 時，event loop 上的其他工作照常完成。"""
+    release = threading.Event()
+    result = {}
+
+    def slow_clerk():
+        # 逾時：錯的實作卡住 event loop 時，這裡等不到 release，測試會失敗而不是卡住
+        result["released"] = release.wait(timeout=3)
+        return _jwks("k1")
+
+    opener(slow_clerk)
+    auth = asyncio.create_task(_authenticate(_bearer(), f"Bearer {_token('k1')}"))
+    await asyncio.sleep(0.1)
+    assert not auth.done()
+    release.set()
+    status, _ = await auth
+
+    assert result["released"] is True
+    assert status == 200
+
+
+async def _concurrent_requests(bearer, fake_gate, n=5):
+    started = 0
+    lock = threading.Lock()
+    all_started = fake_gate
+    original = bearer._find_signing_key
+
+    def counting(kid):
+        nonlocal started
+        with lock:
+            started += 1
+            if started == n:
+                all_started.set()
+        return original(kid)
+
+    bearer._find_signing_key = counting
+    return await asyncio.gather(*[_authenticate(bearer, f"Bearer {_token('k1')}") for _ in range(n)])
+
+
+@pytest.mark.asyncio
+async def test_ac11_concurrent_requests_fetch_once_with_last_good_keys(opener):
+    """issue-88-jwks-outage AC11：快取過期、Clerk 故障、有最後可用公鑰：5 個同時的請求只抓 1 次，全部通過。"""
+    gate = threading.Event()
+    waited = {}
+
+    def failing_after_all_started():
+        waited["ok"] = gate.wait(timeout=5)
+        return DOWN
+
+    fake, bearer = await _warm(opener, failing_after_all_started)
+    calls_before = fake.calls
+
+    results = await _concurrent_requests(bearer, gate)
+
+    assert waited["ok"] is True
+    assert [r[0] for r in results] == [200] * 5
+    assert fake.calls == calls_before + 1
+
+
+@pytest.mark.asyncio
+async def test_ac11_concurrent_requests_without_last_good_keys(opener):
+    """issue-88-jwks-outage AC11：沒有最後可用公鑰、第一次抓取逾時：1 個 504，其他 4 個 502，只抓 1 次。"""
+    gate = threading.Event()
+    waited = {}
+
+    def timing_out_after_all_started():
+        waited["ok"] = gate.wait(timeout=5)
+        return _raise_connect_timeout()
+
+    fake = opener(timing_out_after_all_started)
+    bearer = _bearer()
+
+    results = await _concurrent_requests(bearer, gate)
+
+    assert waited["ok"] is True
+    codes = sorted((r[0], r[1]["error_code"]) for r in results)
+    assert codes == [(502, "UPSTREAM_ERROR")] * 4 + [(504, "UPSTREAM_TIMEOUT")]
+    assert fake.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_ac12_jwks_fetch_uses_5_second_timeout(opener):
+    """issue-88-jwks-outage AC12：向 Clerk 抓 JWKS 的連線與讀取逾時是 5 秒。"""
+    fake = opener(_jwks("k1"))
+
+    await _authenticate(_bearer(), f"Bearer {_token('k1')}")
+
+    assert fake.timeouts == [5]
 
 
 # ---------- get_current_clerk_user ----------

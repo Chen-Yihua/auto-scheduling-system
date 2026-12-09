@@ -1,6 +1,6 @@
 # 後端 API 一覽
 
-「登入」欄為 ✅ 的 endpoint 需要帶 Clerk JWT（`Authorization: Bearer <token>`），沒帶或驗證失敗回 401 `UNAUTHENTICATED`（向 Clerk 取得公鑰失敗，而且手上沒有可以驗證這個 token 的公鑰時是 502 `UPSTREAM_ERROR` 或 504 `UPSTREAM_TIMEOUT`：沒有 24 小時內取得的公鑰，或 token 指定的公鑰不在裡面）。request / response 的欄位定義見 `backend/schemas/` 或後端的 `/docs`。
+「登入」欄為 ✅ 的 endpoint 需要帶 Clerk JWT（`Authorization: Bearer <token>`），沒帶或驗證失敗回 401 `UNAUTHENTICATED`。向 Clerk 取得公鑰失敗，而且手上沒有可以驗證這個 token 的公鑰時（沒有 24 小時內取得的公鑰，或 token 指定的公鑰不在裡面），回 502 `UPSTREAM_ERROR` 或 504 `UPSTREAM_TIMEOUT`。request / response 的欄位定義見 `backend/schemas/` 或後端的 `/docs`。
 
 ## 錯誤回應
 

@@ -332,7 +332,6 @@ async def test_unexpected_exception_outside_jwks_fetch_is_not_converted(opener, 
 
 # ---------- Clerk 故障時沿用最後可用公鑰（issue-88-jwks-outage） ----------
 
-SPEC = "issue-88-jwks-outage"
 DOWN = URLError(ConnectionRefusedError(111, "refused"))
 EC_KEY = ec.generate_private_key(ec.SECP256R1())
 
@@ -370,6 +369,28 @@ async def test_ac1_expired_cache_clerk_down_uses_last_good_keys(opener, caplog, 
     assert status == 200
     assert fake.calls == 2
     assert any(r.exc_info and r.levelno == logging.ERROR for r in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_ac1_ac11_cache_expiring_between_reads_does_not_fetch_twice(opener, monkeypatch):
+    """issue-88-jwks-outage 需求 1 第 1 步 / AC1、AC11：JWKS 快取在兩次讀取之間過期、Clerk 故障：用第 1 次讀到的快取驗證，不另外向 Clerk 抓。"""
+    fake, bearer = await _warm(opener, DOWN, DOWN)
+    cache = bearer.jwks_client.jwk_set_cache
+    original_get = cache.get
+    cache.jwk_set_with_timestamp.timestamp += 301  # 第 1 次讀取讀到未過期的資料
+    reads = []
+
+    def get_once_then_expired():
+        reads.append(1)
+        return original_get() if len(reads) == 1 else None
+
+    monkeypatch.setattr(cache, "get", get_once_then_expired)
+    calls_before = fake.calls
+
+    status, _ = await _authenticate(bearer, f"Bearer {_token('k1')}")
+
+    assert status == 200
+    assert fake.calls == calls_before  # 修正前：第 2 次讀取讀到 None，向 Clerk 抓 2 次
 
 
 @pytest.mark.asyncio
@@ -563,19 +584,10 @@ async def test_ac10_waiting_for_jwks_does_not_block_event_loop(opener):
     opener(slow_clerk)
     auth = asyncio.create_task(_authenticate(_bearer(), f"Bearer {_token('k1')}"))
     await asyncio.sleep(0.1)
-    other_done = False
-
-    async def other_work():
-        nonlocal other_done
-        await asyncio.sleep(0)
-        other_done = True
-
-    await other_work()
-    done_before_release = other_done
+    assert not auth.done()
     release.set()
     status, _ = await auth
 
-    assert done_before_release
     assert result["released"] is True
     assert status == 200
 

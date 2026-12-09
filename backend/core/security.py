@@ -75,7 +75,7 @@ class ClerkJWTBearer(ClerkHTTPBearer):
     解碼在 thread pool 執行：PyJWKClient 用同步的 urllib 抓 JWKS，直接在 event loop 上跑會卡住整個後端。
 
     依賴 fastapi-clerk-auth 0.0.9 的 __call__、_decode_token，以及 PyJWT 2.14.0 PyJWKClient 的 _client_lock、
-    _last_successful_fetch、jwk_set_cache.get()（requirements.txt 鎖定版本）；升級時要重新確認例外形式與這些私有成員。
+    _last_successful_fetch、jwk_set_cache.get()、_get_signing_keys_from_jwk_set（requirements.txt 鎖定版本）；升級時要重新確認例外形式與這些私有成員。
     回 None 時 ClerkHTTPBearer 丟 403，由 core/exception_handlers.py 補成 UNAUTHENTICATED（401）。
     """
 
@@ -115,10 +115,12 @@ class ClerkJWTBearer(ClerkHTTPBearer):
     def _cached_signing_keys(self) -> list[jwt.PyJWK] | None:
         """JWKS 快取沒過期、而且解析得出 signing keys 時回傳；否則回 None，不會向 Clerk 抓。"""
         cache = self.jwks_client.jwk_set_cache
-        if cache is None or cache.get() is None:
+        data = cache.get() if cache is not None else None
+        if not isinstance(data, dict):
             return None
+        # 不呼叫 get_signing_keys()：它會再讀一次快取，剛好過期時會自己向 Clerk 抓，繞過 _fetch_signing_keys 的 log 與退避
         try:
-            return self.jwks_client.get_signing_keys()
+            return self.jwks_client._get_signing_keys_from_jwk_set(jwt.PyJWKSet.from_dict(data))
         except _JWKS_FETCH_ERRORS:
             return None
 

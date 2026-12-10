@@ -5,8 +5,6 @@ from typing import Optional
 from zoneinfo import ZoneInfo
 
 import httpx
-from core.crypto import SecretDecryptError, encrypt_secret, decrypt_secret
-from core.errors import ReauthRequiredError
 from platforms.http_errors import fetch_error, unparsable_verify_response, verify_error, verify_request_error
 from platforms.sync import InvalidResponseError
 from core.datetimes import to_utc_datetime
@@ -132,9 +130,6 @@ async def fetch_jira_userinfo(api_key_base64: str, domain: str) -> PlatformUserI
     }
 
 
-STORED_CREDENTIALS_UNREADABLE_DETAIL = "已存的 Jira API Key 無法讀取，請重新輸入完整的憑證"
-
-
 class JiraPlatform(PlatformAdapter):
     name = "jira"
     display_name = "Jira"
@@ -147,6 +142,7 @@ class JiraPlatform(PlatformAdapter):
     not_linked_detail = "No Jira linked account"
     auth_failed_detail = "Jira 授權已失效，請重新連結帳號"
     fetch_failed_detail = "無法取得 Jira 資料，請稍後再試"
+    stored_secret_unreadable_detail = "已存的 Jira API Key 無法讀取，請重新輸入完整的憑證"
 
     collection_name = "jira_issues"
     id_type = str
@@ -172,34 +168,8 @@ class JiraPlatform(PlatformAdapter):
     def completed_at(self, item):
         return to_utc_datetime(item.get("platform_completed_at"))
 
-    async def verify_new_account(self, account):
-        info = await fetch_jira_userinfo(account["apiKey"], account["domain"])
-        return {**info, "status": "connected"}
-
-    def needs_reverify(self, changes):
-        return "apiKey" in changes or "domain" in changes
-
-    async def verify_account_update(self, changes, existing):
-        # 只改其中一個時，另一個用現有值補齊再驗證
-        domain = changes.get("domain") or existing.get("domain")
-        api_key = changes.get("apiKey")
-        if not api_key and existing.get("apiKey"):
-            try:
-                api_key = decrypt_secret(existing["apiKey"])
-            except SecretDecryptError:
-                # 不刪憑證：正式和開發環境共用 DB，可能是另一個環境用它自己的金鑰加密的
-                logger.warning("已存的 Jira API key 解密失敗 account=%s", existing.get("_id"))
-                raise ReauthRequiredError(STORED_CREDENTIALS_UNREADABLE_DETAIL)
-
-        if api_key and domain:
-            info = await fetch_jira_userinfo(api_key, domain)
-            changes["username"] = info["username"]
-            changes["avatar_url"] = info["avatar_url"]
-            changes["status"] = "connected"
-
-        if "apiKey" in changes:
-            changes["apiKey"] = encrypt_secret(changes["apiKey"])
-        return changes
+    async def verify_credentials(self, credentials):
+        return dict(await fetch_jira_userinfo(credentials["apiKey"], credentials["domain"]))
 
 
 JIRA = JiraPlatform()

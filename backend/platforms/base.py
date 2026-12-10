@@ -4,11 +4,16 @@
 新增平台：在 platforms/ 寫一個 PlatformAdapter 子類別，再到 platforms/__init__.py
 的 PLATFORMS 註冊。
 """
+import logging
 from abc import ABC, abstractmethod
 from datetime import datetime
 from typing import Callable, Optional, TypedDict
 
 from core import database
+from core.crypto import SecretDecryptError, decrypt_secret, encrypt_secret
+from core.errors import ReauthRequiredError
+
+logger = logging.getLogger(__name__)
 
 
 class PlatformUserInfo(TypedDict):
@@ -31,6 +36,7 @@ class PlatformAdapter(ABC):
     not_linked_detail: str
     auth_failed_detail: str
     fetch_failed_detail: str
+    stored_secret_unreadable_detail: str  # 更新帳號時，已存的密鑰解不開
 
     # ---------- 資料儲存 ----------
     collection_name: str
@@ -38,8 +44,14 @@ class PlatformAdapter(ABC):
     id_type: type = str
 
     # ---------- 連結帳號 ----------
-    required_create_fields: tuple[str, ...]  # 建立連結時必填的欄位
+    required_create_fields: tuple[str, ...]  # 建立連結時必填的欄位，也是向平台驗證用的憑證
     secret_field: str                        # 要加密的欄位（apiKey 或 password）
+
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        missing = [name for name in PlatformAdapter.__annotations__ if not hasattr(cls, name)]
+        if missing:
+            raise TypeError(f"{cls.__name__} 缺少類別屬性：{', '.join(missing)}")
 
     @property
     def collection(self):
@@ -72,24 +84,53 @@ class PlatformAdapter(ABC):
     # ---------- 連結帳號時的驗證 ----------
 
     @abstractmethod
-    async def verify_new_account(self, account: dict) -> dict:
+    async def verify_credentials(self, credentials: dict) -> dict:
         """
-        用明文憑證實際呼叫平台驗證，回傳要一併存入的欄位（username、avatar_url 等）。
-        驗證失敗丟 core/errors.py 的例外。
+        用明文憑證（key 是 required_create_fields）實際呼叫平台驗證，
+        回傳要一併存入的欄位（username、avatar_url 等）。驗證失敗丟 core/errors.py 的例外。
         """
         ...
 
-    def needs_reverify(self, changes: dict) -> bool:
-        """預設只有改到 secret_field 才重新驗證；還有其他憑證欄位的平台（例如 Jira 的 domain）要覆寫。"""
-        return self.secret_field in changes
+    async def verify_new_account(self, account: dict) -> dict:
+        """account 的憑證是明文。回傳要一併存入的欄位。"""
+        info = await self.verify_credentials({field: account[field] for field in self.required_create_fields})
+        return {**info, "status": "connected"}
 
-    @abstractmethod
+    def needs_reverify(self, changes: dict) -> bool:
+        return any(field in changes for field in self.required_create_fields)
+
     async def verify_account_update(self, changes: dict, existing: dict) -> dict:
         """
         needs_reverify 為 True 時呼叫：重新驗證，回傳加密好、可直接寫入 DB 的欄位。
-        existing 是現有的帳號資料（憑證是密文），用來補齊這次沒改到的欄位。
+        existing 是現有的帳號資料（憑證是密文），用來補齊這次沒改到的欄位；補不齊時不驗證。
         """
-        ...
+        credentials = {}
+        for field in self.required_create_fields:
+            # 帶了空值也要拿去驗證：改用已存的值會驗證通過，最後卻存進空值
+            if field in changes:
+                credentials[field] = changes[field]
+            elif field == self.secret_field:
+                credentials[field] = self._stored_secret(existing)
+            else:
+                credentials[field] = existing.get(field) or None
+
+        result = dict(changes)
+        if all(value is not None for value in credentials.values()):
+            result.update(await self.verify_credentials(credentials))
+            result["status"] = "connected"
+        if self.secret_field in result:
+            result[self.secret_field] = encrypt_secret(result[self.secret_field])
+        return result
+
+    def _stored_secret(self, existing: dict) -> Optional[str]:
+        if not existing.get(self.secret_field):
+            return None
+        try:
+            return decrypt_secret(existing[self.secret_field])
+        except SecretDecryptError:
+            # 不刪憑證：正式和開發環境共用 DB，可能是另一個環境用它自己的金鑰加密的
+            logger.warning("已存的 %s 密鑰解密失敗 account=%s", self.display_name, existing.get("_id"))
+            raise ReauthRequiredError(self.stored_secret_unreadable_detail)
 
     def __repr__(self) -> str:
         return f"<{type(self).__name__} {self.name}>"

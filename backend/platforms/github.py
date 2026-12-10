@@ -2,7 +2,6 @@
 import logging
 
 import httpx
-from core.crypto import encrypt_secret
 from platforms.http_errors import fetch_error, unparsable_verify_response, verify_error, verify_request_error
 from platforms.sync import InvalidResponseError
 from core.datetimes import to_utc_datetime
@@ -116,6 +115,7 @@ class GithubPlatform(PlatformAdapter):
     not_linked_detail = "No GitHub token linked"
     auth_failed_detail = "GitHub 授權已失效，請重新連結帳號"
     fetch_failed_detail = "無法取得 GitHub 資料，請稍後再試"
+    stored_secret_unreadable_detail = "已存的 GitHub token 無法讀取，請重新輸入"
 
     collection_name = "github_issues"
     id_type = int
@@ -141,17 +141,8 @@ class GithubPlatform(PlatformAdapter):
     def completed_at(self, item):
         return to_utc_datetime(item.get("platform_completed_at"))
 
-    async def verify_new_account(self, account):
-        info = await fetch_github_userinfo(account["apiKey"])
-        return {**info, "status": "connected"}
-
-    async def verify_account_update(self, changes, existing):
-        info = await fetch_github_userinfo(changes["apiKey"])
-        changes["username"] = info["username"]
-        changes["avatar_url"] = info["avatar_url"]
-        changes["status"] = "connected"
-        changes["apiKey"] = encrypt_secret(changes["apiKey"])
-        return changes
+    async def verify_credentials(self, credentials):
+        return dict(await fetch_github_userinfo(credentials["apiKey"]))
 
 
 GITHUB = GithubPlatform()

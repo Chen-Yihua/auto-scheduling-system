@@ -81,7 +81,7 @@ from tests.integration.platform_http_fakes import (
 OLD_JIRA_ITEM = jira_platform.transform_jira_item({"id": "10001", "key": "P-1", "fields": {"summary": "舊資料"}})
 
 JIRA_FETCH_CASES = [
-    pytest.param(response(429), 2, 429, "RATE_LIMITED", False, id="429"),
+    pytest.param(response(429), 1, 429, "RATE_LIMITED", False, id="429"),
     pytest.param(response(401), 1, 409, "REAUTH_REQUIRED", True, id="401"),
     pytest.param(response(403), 1, 409, "REAUTH_REQUIRED", True, id="403"),
     pytest.param(response(404), 1, 409, "REAUTH_REQUIRED", True, id="404"),
@@ -98,7 +98,7 @@ JIRA_FETCH_CASES = [
 @pytest.mark.asyncio
 @pytest.mark.parametrize("outcome, attempts, status_code, error_code, _", JIRA_FETCH_CASES)
 async def test_jira_fetch_error_without_cached_data(monkeypatch, logged_in_user, outcome, attempts, status_code, error_code, _):
-    """AC28：POST /jira/sync 沒有舊資料時，每種 Jira 錯誤的重試次數不變，狀態碼照 error_code 查表；detail 不帶 Jira 回應原文。"""
+    """AC28：POST /jira/sync 沒有舊資料時，每種 Jira 錯誤的重試次數不變，狀態碼照 error_code 查表；detail 不帶 Jira 回應原文；429 只送 1 次見 rate-limit-no-retry AC1。"""
     await link_account("jira", {"apiKey": "jira-key", "domain": "team.atlassian.net"})
     await reset_items(database.db.jira_issues, None)
     skip_retry_delay(monkeypatch)

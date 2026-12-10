@@ -16,7 +16,7 @@ logger = logging.getLogger(__name__)
 
 class NonRetryableError(Exception):
     """
-    重試也沒用的失敗，不重試直接退回舊資料；沒有舊資料時 router 依 error_code 回錯誤。
+    馬上重試也沒用的失敗（憑證被拒、限流、我方送錯請求），不重試直接退回舊資料；沒有舊資料時 router 依 error_code 回錯誤。
 
     重試和原因分開判斷：error_code 是原因（ADR 0002），只有 REAUTH_REQUIRED 算憑證失效
     （有舊資料時設 X-Auth-Error）。message 可能帶第三方回應原文，只記 log；detail 會回給前端。
@@ -42,7 +42,7 @@ class NonRetryableError(Exception):
 
 
 class UpstreamError(Exception):
-    """外部平台暫時性失敗（5xx、限流、連不上），會重試；沒有舊資料時 router 依 error_code 回錯誤。message 只記 log。"""
+    """外部平台回了錯誤，但不屬於 NonRetryableError（例如 5xx、3xx、其他 4xx、Moodle 爬取失敗），會重試；沒有舊資料時 router 依 error_code 回錯誤。message 只記 log。"""
 
     def __init__(self, message: str, *, error_code: str = "UPSTREAM_ERROR", headers: dict[str, str] | None = None):
         super().__init__(message)
@@ -61,7 +61,8 @@ async def fetch_with_retry(
     retry_delay_seconds: float = 1.0,
 ) -> list[dict]:
     """
-    即時抓資料，失敗就以指數退避重試（NonRetryableError 不重試）；
+    即時抓資料，失敗就以指數退避重試。只有 NonRetryableError 不重試，其他例外都會重試，
+    包括連不上（httpx 原本的例外）與程式本身的錯誤；
     最後仍失敗就把最後一次的例外往外拋，由呼叫端決定要不要退回舊資料。
     """
     last_exc: Optional[Exception] = None

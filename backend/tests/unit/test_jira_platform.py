@@ -220,7 +220,7 @@ def test_transform_jira_item_fields_are_the_documented_set():
     (301, True, "UPSTREAM_ERROR"),
 ])
 async def test_fetch_jira_classifies_error_responses(monkeypatch, status_code, retryable, error_code):
-    """AC6：Jira 的錯誤回應依需求 5 分類；404 算憑證失效，detail 請使用者確認網域。"""
+    """AC6：Jira 的錯誤回應依需求 5 分類；404 算憑證失效，detail 請使用者確認網域；429 不重試見 rate-limit-no-retry AC1。"""
     mock_http(monkeypatch, httpx.Response(status_code, json={"errorMessages": ["x"]}))
 
     with pytest.raises((NonRetryableError, UpstreamError)) as exc_info:

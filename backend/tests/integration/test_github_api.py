@@ -114,7 +114,7 @@ GITHUB_FETCH_CASES = [
 @pytest.mark.asyncio
 @pytest.mark.parametrize("outcome, attempts, status_code, error_code, _", GITHUB_FETCH_CASES)
 async def test_github_fetch_error_without_cached_data(monkeypatch, logged_in_user, outcome, attempts, status_code, error_code, _):
-    """AC28：POST /github/sync 沒有舊資料時，每種 GitHub 錯誤的重試次數不變，狀態碼照 error_code 查表；detail 不帶 GitHub 回應原文。"""
+    """AC28：POST /github/sync 沒有舊資料時，每種 GitHub 錯誤的重試次數不變，狀態碼照 error_code 查表；detail 不帶 GitHub 回應原文；429 只送 1 次見 rate-limit-no-retry AC1。"""
     await link_account("github", {"apiKey": "gh-token"})
     await reset_items(database.db.github_issues, None)
     skip_retry_delay(monkeypatch)

@@ -211,7 +211,7 @@ def test_github_is_done_reads_platform_status():
 ], ids=["403-remaining-0", "403-retry-after", "403-secondary", "429", "401", "403-no-rate-limit",
         "400", "404", "500", "other-4xx", "3xx"])
 async def test_fetch_github_classifies_error_responses(monkeypatch, status_code, headers, body, retryable, error_code):
-    """AC5、AC6：GitHub 的錯誤回應依需求 5 分成可否重試與 error_code；只有 REAUTH_REQUIRED 算憑證失效。"""
+    """AC5、AC6：GitHub 的錯誤回應依需求 5 分成可否重試與 error_code；只有 REAUTH_REQUIRED 算憑證失效；429 不重試見 rate-limit-no-retry AC1。"""
     mock_http(monkeypatch, httpx.Response(status_code, headers=headers, json=body))
 
     with pytest.raises((NonRetryableError, UpstreamError)) as exc_info:

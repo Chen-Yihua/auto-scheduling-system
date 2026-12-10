@@ -8,6 +8,7 @@ from httpx._transports.asgi import ASGITransport
 import platforms.account_sync as account_sync
 from core.database import db
 from main import app
+from platforms import PLATFORMS
 from platforms.github import GITHUB, transform_github_item
 from platforms.jira import JIRA, transform_jira_item
 from platforms.moodle import MOODLE
@@ -511,3 +512,8 @@ async def test_ac5_ac6_ac7_synced_document_has_exactly_the_platform_fields(monke
     assert res.status_code == 200
     doc = await platform.collection.find_one({"id": item["id"]})
     assert set(doc) - {"_id", "user_id", "synced_at"} == expected
+
+
+def test_platform_cases_cover_every_registered_platform():
+    """PLATFORMS 裡的每個平台都要列進 PLATFORM_CASES，否則新平台不會跑到這裡的共用流程測試。"""
+    assert {case.values[0].name for case in PLATFORM_CASES} == set(PLATFORMS)

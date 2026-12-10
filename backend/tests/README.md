@@ -56,7 +56,7 @@ pytest                     # 全部（CI 用這個）
   `test_unhandled_error_handling.py`（兜底：沒預期的例外回帶 CORS 的 JSON 500）、
   `test_cors.py`、`test_rate_limit.py`、`test_google_endpoints_rate_limit_api.py`（可能呼叫 Google 的 8 個 endpoint 的限流）。
 - `unit/`（不走 HTTP）：`test_security.py`（登入驗證）、`test_cache.py`、`test_crypto.py`、
-  `test_db_indexes.py`、`test_app_lifespan.py`（app 啟動時建立連線、關閉時釋放）、`test_platform_sync.py`、`test_logging.py`、`test_ci_env_requirements.py`、
+  `test_db_indexes.py`、`test_platform_adapter.py`（新平台少寫屬性時 import 就失敗）、`test_app_lifespan.py`（app 啟動時建立連線、關閉時釋放）、`test_platform_sync.py`、`test_logging.py`、`test_ci_env_requirements.py`、
   `test_datetimes.py`（時間轉成帶時區的 UTC）等。
 
 ## 資料庫與外部服務怎麼換成假的

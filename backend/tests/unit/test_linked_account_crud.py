@@ -309,6 +309,41 @@ async def test_update_moodle_wrong_password_raises_401(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_update_jira_with_empty_apikey_verifies_the_empty_key(monkeypatch):
+    """帶空的 apiKey → 拿空值去驗證（平台會拒絕），不能改用已存的 key 驗證通過後存進空的 key。"""
+    await db.linkedAccounts.insert_one(
+        {"_id": "uid123_jira", "apiKey": encrypt_secret("existingkey"), "domain": "existing.atlassian.net"}
+    )
+    verify_calls = []
+
+    async def mock_fetch_jira_userinfo(api_key, domain):
+        verify_calls.append((api_key, domain))
+        return {"username": "jira_user", "avatar_url": "https://avatar"}
+
+    monkeypatch.setattr(jira_platform, "fetch_jira_userinfo", mock_fetch_jira_userinfo)
+
+    await update_linked_account_by_clerk_id("uid123", "jira", {"apiKey": ""})
+
+    assert verify_calls == [("", "existing.atlassian.net")]
+
+
+@pytest.mark.asyncio
+async def test_update_moodle_without_stored_password_skips_verify_but_stays_connected(monkeypatch):
+    """只改 Moodle 帳號、沒有已存的密碼 → 補不齊憑證所以不驗證，status 仍設成 connected（Moodle 的既有行為）。"""
+    await db.linkedAccounts.insert_one({"_id": "uid123_moodle", "username": "stu001", "status": "error"})
+
+    def fail_if_called(username, password):
+        raise AssertionError("不該呼叫 Moodle 驗證")
+
+    monkeypatch.setattr(moodle_platform, "verify_moodle_login", fail_if_called)
+
+    result = await update_linked_account_by_clerk_id("uid123", "moodle", {"username": "stu002"})
+
+    assert result is True
+    assert (await db.linkedAccounts.find_one({"_id": "uid123_moodle"}))["status"] == "connected"
+
+
+@pytest.mark.asyncio
 async def test_delete_linked_account_success():
     """刪除綁定帳號成功 → 資料庫裡沒有這筆。"""
     await db.linkedAccounts.insert_one({"_id": "uid123_github"})

@@ -13,10 +13,9 @@ import platforms.account_sync as account_sync
 import platforms.router as platform_router
 from core.database import db
 from core.errors import AppError
+from platforms import PLATFORMS
 from platforms.account_sync import SyncOutcome, SyncResult
 from platforms.github import GITHUB
-from platforms.jira import JIRA
-from platforms.moodle import MOODLE
 from platforms.sync import InvalidResponseError, NonRetryableError, UpstreamError
 from tests.unit.sync_fakes import (
     ACCOUNT_ID,
@@ -54,7 +53,7 @@ def _failed(error: Exception, error_code: str) -> SyncResult:
 # ---------- 成功 ----------
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("platform", [GITHUB, JIRA, MOODLE], ids=lambda p: p.name)
+@pytest.mark.parametrize("platform", list(PLATFORMS.values()), ids=lambda p: p.name)
 async def test_sync_success_returns_fetched_items_and_headers(monkeypatch, platform):
     """AC24：立即同步成功 → 回傳這次抓到的項目，X-Data-Stale 為 false，X-Synced-At 是這次的時間。"""
     calls = []
@@ -75,7 +74,7 @@ async def test_sync_success_returns_fetched_items_and_headers(monkeypatch, platf
 # ---------- 抓取失敗、沒有舊資料：照原因回錯誤（AC28） ----------
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("platform", [GITHUB, JIRA, MOODLE], ids=lambda p: p.name)
+@pytest.mark.parametrize("platform", list(PLATFORMS.values()), ids=lambda p: p.name)
 async def test_reauth_failure_without_old_data(monkeypatch, platform):
     """AC28：平台拒絕憑證而且沒有舊資料 → REAUTH_REQUIRED 和該平台「請重新連結」的說明。"""
     await link_github()

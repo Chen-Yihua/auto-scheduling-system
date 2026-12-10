@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 
 from urllib.parse import urlparse
 
-from core.errors import AppError, ReauthRequiredError, upstream_detail
+from core.errors import AppError, upstream_detail
 from fastapi.concurrency import run_in_threadpool
 from selenium import webdriver
 from selenium.common.exceptions import TimeoutException, WebDriverException
@@ -19,7 +19,6 @@ from selenium.webdriver.chrome.options import Options
 from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
 
-from core.crypto import SecretDecryptError, encrypt_secret, decrypt_secret
 from platforms.sync import NonRetryableError, UpstreamError
 from platforms.base import PlatformAdapter
 from schemas.moodle import MoodleAssignment
@@ -202,6 +201,7 @@ class MoodlePlatform(PlatformAdapter):
     not_linked_detail = "No Moodle linked account"
     auth_failed_detail = "無法取得 Moodle 資料，請確認帳號密碼是否正確"
     fetch_failed_detail = "無法取得 Moodle 資料，請稍後再試"
+    stored_secret_unreadable_detail = "已存的 Moodle 密碼無法讀取，請重新輸入帳號與密碼"
 
     collection_name = "moodle_assignments"
     id_type = str
@@ -225,7 +225,8 @@ class MoodlePlatform(PlatformAdapter):
 
     # 爬不到提交狀態，沿用預設的 is_done，只靠使用者手動標記完成
 
-    async def _verify(self, username: str, password: str) -> None:
+    async def verify_credentials(self, credentials):
+        username, password = credentials["username"], credentials["password"]
         try:
             await run_in_threadpool(verify_moodle_login, username, password)
         except NonRetryableError as e:
@@ -239,33 +240,13 @@ class MoodlePlatform(PlatformAdapter):
         except WebDriverException as e:
             logger.error("Moodle 驗證發生非預期錯誤: %s", e)
             raise AppError(upstream_detail("Moodle", "UPSTREAM_ERROR"), error_code="UPSTREAM_ERROR")
-
-    async def verify_new_account(self, account):
-        await self._verify(account["username"], account["password"])
-        return {"avatar_url": "", "status": "connected"}
-
-    def needs_reverify(self, changes):
-        return "username" in changes or "password" in changes
+        return {"avatar_url": ""}
 
     async def verify_account_update(self, changes, existing):
-        # 只改其中一個時，另一個用現有值補齊再驗證
-        username = changes.get("username") or existing.get("username")
-        password = changes.get("password")
-        if not password and existing.get("password"):
-            try:
-                password = decrypt_secret(existing["password"])
-            except SecretDecryptError:
-                # 不刪憑證：正式和開發環境共用 DB，可能是另一個環境用它自己的金鑰加密的
-                logger.warning("已存的 Moodle 密碼解密失敗 account=%s", existing.get("_id"))
-                raise ReauthRequiredError("已存的 Moodle 密碼無法讀取，請重新輸入帳號與密碼")
-
-        if username and password:
-            await self._verify(username, password)
-
-        if "password" in changes:
-            changes["password"] = encrypt_secret(changes["password"])
-        changes["status"] = "connected"
-        return changes
+        result = await super().verify_account_update(changes, existing)
+        # 憑證補不齊、沒有驗證時也設成 connected，和其他平台不同；這是刻意維持的行為，改之前先確認
+        result["status"] = "connected"
+        return result
 
 
 MOODLE = MoodlePlatform()

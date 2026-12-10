@@ -200,7 +200,7 @@ def test_github_is_done_reads_platform_status():
     (403, {"x-ratelimit-remaining": "0"}, {"message": "API rate limit exceeded"}, False, "RATE_LIMITED"),
     (403, {"retry-after": "60"}, {"message": "slow down"}, False, "RATE_LIMITED"),
     (403, {}, {"message": "You have exceeded a secondary rate limit. Please wait."}, False, "RATE_LIMITED"),
-    (429, {}, {"message": "too many"}, True, "RATE_LIMITED"),
+    (429, {}, {"message": "too many"}, False, "RATE_LIMITED"),
     (401, {}, {"message": "Bad credentials"}, False, "REAUTH_REQUIRED"),
     (403, {"x-ratelimit-remaining": "42"}, {"message": "Resource not accessible by personal access token"}, False, "REAUTH_REQUIRED"),
     (400, {}, {"message": "bad"}, False, "INTERNAL_ERROR"),

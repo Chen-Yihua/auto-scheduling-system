@@ -32,7 +32,7 @@ def _is_rate_limited(response: httpx.Response) -> bool:
 
 def fetch_error(response: httpx.Response, label: str, *, not_found_detail: str | None = None) -> Exception:
     """
-    抓項目時的非 200 回應。400、401、403、404 不重試，其他會重試。
+    抓項目時的非 200 回應。400、401、403、404 與限流不重試，其他會重試。
     not_found_detail 有給時，404 代表已存的網域失效，算憑證被拒（Jira）。
     """
     status = response.status_code
@@ -46,7 +46,8 @@ def fetch_error(response: httpx.Response, label: str, *, not_found_detail: str |
         stored_credentials=True,
     )
     headers = retry_after_header(response.headers) if rate_limited else {}
-    if status in _NON_RETRYABLE_STATUSES:
+    # 限流不重試：重試只隔 1 秒，等不到對方要求的時間，只會多用掉一次額度
+    if status in _NON_RETRYABLE_STATUSES or rate_limited:
         return NonRetryableError(message, error_code=error_code, detail=not_found_detail if domain_gone else None, headers=headers)
     return UpstreamError(message, error_code=error_code, headers=headers)
 

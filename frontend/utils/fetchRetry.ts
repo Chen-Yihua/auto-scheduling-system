@@ -6,7 +6,7 @@ import type { FetchContext, FetchOptions } from 'ofetch';
 export const MAX_ATTEMPTS = 3;
 const RETRY_DELAYS_MS = [500, 1000];
 
-// 本後端暫時不能用、重送可能成功的原因；UPSTREAM_ERROR 不算：同一個 code 也涵蓋外部的 4xx，而外部的暫時性錯誤後端已經重試過
+// 重送可能成功的原因：本後端暫時不能用，或外部服務逾時。UPSTREAM_ERROR 不算：同一個 code 也涵蓋外部的 4xx，前端分不出是不是暫時性的
 const TRANSIENT_ERROR_CODES = new Set(['SERVICE_UNAVAILABLE', 'UPSTREAM_TIMEOUT']);
 // 沒有 error_code 的 502、503、504 是 Cloud Run 冷啟動或過載
 const TRANSIENT_STATUSES_WITHOUT_CODE = new Set([502, 503, 504]);

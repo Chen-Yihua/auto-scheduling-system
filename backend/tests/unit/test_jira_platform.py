@@ -214,7 +214,7 @@ def test_transform_jira_item_fields_are_the_documented_set():
     (403, False, "REAUTH_REQUIRED"),
     (404, False, "REAUTH_REQUIRED"),
     (400, False, "INTERNAL_ERROR"),
-    (429, True, "RATE_LIMITED"),
+    (429, False, "RATE_LIMITED"),
     (500, True, "UPSTREAM_ERROR"),
     (409, True, "UPSTREAM_ERROR"),
     (301, True, "UPSTREAM_ERROR"),

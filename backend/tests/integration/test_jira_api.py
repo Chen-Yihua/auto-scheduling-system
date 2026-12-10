@@ -81,7 +81,7 @@ from tests.integration.platform_http_fakes import (
 OLD_JIRA_ITEM = jira_platform.transform_jira_item({"id": "10001", "key": "P-1", "fields": {"summary": "舊資料"}})
 
 JIRA_FETCH_CASES = [
-    pytest.param(response(429), 2, 429, "RATE_LIMITED", False, id="429"),
+    pytest.param(response(429), 1, 429, "RATE_LIMITED", False, id="429"),
     pytest.param(response(401), 1, 409, "REAUTH_REQUIRED", True, id="401"),
     pytest.param(response(403), 1, 409, "REAUTH_REQUIRED", True, id="403"),
     pytest.param(response(404), 1, 409, "REAUTH_REQUIRED", True, id="404"),

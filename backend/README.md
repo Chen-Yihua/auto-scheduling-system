@@ -246,12 +246,15 @@ app.include_router(note.router)
 排程整合、帳號連結、資料庫索引——都讀 `PLATFORMS` 註冊表，不用跟著改。
 
 1. `schemas/gitlab.py`：API 回傳格式（Pydantic model）
-2. `platforms/gitlab.py`：繼承 `PlatformAdapter`（見 `platforms/base.py` 每個欄位的說明），
-   填好所有類別屬性，實作 `credentials_from_account`、`fetch_items`、`verify_credentials`；
-   平台能回報完成狀態的話再覆寫 `is_done`。少寫屬性或方法時，import 就會丟 `TypeError`
+2. `platforms/gitlab.py`：繼承 `PlatformAdapter`（見 `platforms/base.py` 每個欄位的說明）。
+   - 填好所有類別屬性。
+   - 實作 `credentials_from_account`、`fetch_items`、`verify_credentials`。
+   - 平台能回報完成狀態的話，再覆寫 `is_done`。
 3. `platforms/__init__.py`：把 `GITLAB` 加進 `PLATFORMS`
 4. 測試：抓資料、轉格式、帳號驗證寫在 `tests/unit/test_gitlab_crud.py`；
    共用流程的測試（`tests/integration/test_platform_sync_api.py`）把新平台加進 `PLATFORM_CASES` 就會一起跑，漏加的話測試會失敗
+
+少寫類別屬性或方法時，import 就會丟 `TypeError`。
 
 前端另外要加這個平台的顯示元件和帳號設定欄位。
 

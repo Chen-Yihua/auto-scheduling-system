@@ -104,16 +104,15 @@ class PlatformAdapter(ABC):
         needs_reverify 為 True 時呼叫：重新驗證，回傳加密好、可直接寫入 DB 的欄位。
         existing 是現有的帳號資料（憑證是密文），用來補齊這次沒改到的欄位；補不齊時不驗證。
         """
-        credentials = {
-            field: changes.get(field) or existing.get(field) or None
-            for field in self.required_create_fields
-            if field != self.secret_field
-        }
-        # 帶了空的密鑰也要拿去驗證：改用已存的密鑰會驗證通過，最後卻存進空的密鑰
-        if self.secret_field in changes:
-            credentials[self.secret_field] = changes[self.secret_field]
-        else:
-            credentials[self.secret_field] = self._stored_secret(existing)
+        credentials = {}
+        for field in self.required_create_fields:
+            # 帶了空值也要拿去驗證：改用已存的值會驗證通過，最後卻存進空值
+            if field in changes:
+                credentials[field] = changes[field]
+            elif field == self.secret_field:
+                credentials[field] = self._stored_secret(existing)
+            else:
+                credentials[field] = existing.get(field) or None
 
         result = dict(changes)
         if all(value is not None for value in credentials.values()):

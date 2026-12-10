@@ -309,22 +309,32 @@ async def test_update_moodle_wrong_password_raises_401(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_update_jira_with_empty_apikey_verifies_the_empty_key(monkeypatch):
-    """帶空的 apiKey → 拿空值去驗證（平台會拒絕），不能改用已存的 key 驗證通過後存進空的 key。"""
-    await db.linkedAccounts.insert_one(
-        {"_id": "uid123_jira", "apiKey": encrypt_secret("existingkey"), "domain": "existing.atlassian.net"}
-    )
+@pytest.mark.parametrize(("changes", "expected_verify"), [
+    ({"apiKey": ""}, ("", "existing.atlassian.net")),
+    ({"domain": ""}, ("existingkey", "")),
+], ids=["empty-apikey", "empty-domain"])
+async def test_update_jira_with_empty_credential_is_rejected_and_keeps_stored_account(monkeypatch, changes, expected_verify):
+    """帶了空的憑證欄位 → 拿空值去驗證，平台拒絕；不能改用已存的值驗證通過後存進空值，已存的帳號不變。"""
+    stored_key = encrypt_secret("existingkey")
+    await db.linkedAccounts.insert_one({"_id": "uid123_jira", "apiKey": stored_key, "domain": "existing.atlassian.net"})
     verify_calls = []
 
     async def mock_fetch_jira_userinfo(api_key, domain):
         verify_calls.append((api_key, domain))
+        if not api_key or not domain:
+            raise AppError("Jira 驗證失敗", error_code="INVALID_CREDENTIALS")
         return {"username": "jira_user", "avatar_url": "https://avatar"}
 
     monkeypatch.setattr(jira_platform, "fetch_jira_userinfo", mock_fetch_jira_userinfo)
 
-    await update_linked_account_by_clerk_id("uid123", "jira", {"apiKey": ""})
+    with pytest.raises(AppError) as exc_info:
+        await update_linked_account_by_clerk_id("uid123", "jira", changes)
 
-    assert verify_calls == [("", "existing.atlassian.net")]
+    assert exc_info.value.error_code == "INVALID_CREDENTIALS"
+    assert verify_calls == [expected_verify]
+    stored = await db.linkedAccounts.find_one({"_id": "uid123_jira"})
+    assert stored["apiKey"] == stored_key
+    assert stored["domain"] == "existing.atlassian.net"
 
 
 @pytest.mark.asyncio

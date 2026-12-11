@@ -39,7 +39,7 @@ backend/
 │   ├── linked_account.py    # 連結帳號：使用者在 GitHub、Jira、Moodle 的帳號與憑證
 │   ├── manual_task.py       # 手動任務
 │   ├── schedulable_items.py # 手動任務 + 外部平台項目合併成「可排程任務」
-│   └── google_tokens.py     # Google Calendar 授權 token 的存取與換新（不是連結帳號）
+│   └── google_tokens.py     # Google Calendar 授權 token 的存取，加密後存入（不是連結帳號）
 ├── services/                # 不屬於單一資料表的商業邏輯
 │   ├── scheduler.py         # 排程演算法（pure function，不碰資料庫）
 │   ├── task_inference.py    # 用 Gemini 推斷任務優先度/時長
@@ -101,7 +101,11 @@ backend/
 | `services/google/api_errors.py` | 看懂 Google 的錯誤回應 |
 | `platforms/platform_fetch_retry.py` | 抓平台資料失敗時要不要重試 |
 
-外部平台的同步大多在背景執行，沒有前端在等，所以由後端重試（`platform_fetch_retry.py`）。其他呼叫外部服務的地方（例如 Google Calendar）後端不重試，由前端的 `utils/fetchRetry.ts` 重送整個請求，避免前後端的重試次數相乘。Google 的 access_token 過期時換新後再呼叫一次，這是換新憑證，不算重試。
+重試：
+
+- 後端只在抓外部平台（GitHub、Jira、Moodle）的資料時重試，最多 2 次（`platforms/platform_fetch_retry.py`）。定時同步、立即同步、連結帳號後的同步都經過這裡。
+- 其他呼叫外部服務的地方（例如 Google Calendar、Gemini），後端不重試。Google 的 access_token 過期時，換新後再呼叫一次，這是換新憑證，不算重試。
+- 前端（`frontend/utils/fetchRetry.ts`）只重送 GET 和帶 `Idempotency-Key` 的 POST，而且只在沒有收到回應，或 `error_code` 是 `SERVICE_UNAVAILABLE`、`UPSTREAM_TIMEOUT` 時重送，總共最多 3 次。
 
 - 所有層（routers、crud、services、platforms）都丟 `core/errors.py` 的例外，不用 `HTTPException`，由 `core/exception_handlers.py` 轉成 `{"detail", "error_code"}` 的回應。
 - 丟例外時只選 `error_code`，照 [ADR 0005](../docs/decisions/0005-merge-api-error-codes.md) 的對照表選原因：類別的預設 `error_code` 不是實際原因時，建構時用 `error_code=` 指定。狀態碼一律由 `core/errors.py` 的對照表決定，丟例外的地方不指定；新增原因時同時更新對照表與 ADR 0005，對照表沒有的 `error_code` 會被當成 500 `INTERNAL_ERROR`。`detail` 只能是固定的文字或使用者自己送出、非機密的值，第三方回應原文只記 log。

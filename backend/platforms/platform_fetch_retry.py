@@ -1,4 +1,4 @@
-"""外部平台抓資料失敗時丟的例外、重試規則與失敗原因的分類。平台 adapter 丟這裡的例外，同步流程（platforms/linked_account_sync.py）依它決定重試與記錄。"""
+"""外部平台抓資料失敗時丟的例外、重試規則與失敗原因的分類。平台 adapter 丟這裡的例外；同步流程在 platforms/linked_account_sync.py。"""
 import asyncio
 import logging
 from typing import Awaitable, Callable, Optional

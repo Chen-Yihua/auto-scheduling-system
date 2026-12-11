@@ -1,5 +1,5 @@
 """
-GitHub、Jira 錯誤回應的判斷：這裡只判斷限流與憑證被拒，對外的 error_code 由 core/errors.py 的共用規則決定。
+GitHub、Jira 錯誤回應的判斷：這裡只判斷限流與憑證被拒，對外的 error_code 由 core/upstream_errors.py 的共用規則決定。
 
 抓項目時丟 platforms/fetch_errors.py 的例外（決定重試）；連結帳號時丟 AppError。
 限流時帶出對方回應的 Retry-After。第三方回應原文只放進例外訊息與 log，detail 都是固定的文字。
@@ -9,7 +9,8 @@ import socket
 
 import httpx
 
-from core.errors import AppError, request_error_code, retry_after_header, upstream_detail, upstream_error_code
+from core.errors import AppError
+from core.upstream_errors import request_error_code, retry_after_header, upstream_detail, upstream_error_code
 from platforms.fetch_errors import NonRetryableError, UpstreamError
 
 logger = logging.getLogger(__name__)

@@ -9,7 +9,8 @@ from zoneinfo import ZoneInfo
 
 from urllib.parse import urlparse
 
-from core.errors import AppError, upstream_detail
+from core.errors import AppError
+from core.upstream_errors import upstream_detail
 from fastapi.concurrency import run_in_threadpool
 from selenium import webdriver
 from selenium.common.exceptions import TimeoutException, WebDriverException

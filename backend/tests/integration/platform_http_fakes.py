@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import httpx
 
 import platforms.fetch_errors as fetch_errors
-from core.crypto import encrypt_secret
+from core.credential_crypto import encrypt_secret
 from core.database import db
 
 USER_ID = "test_user_123"

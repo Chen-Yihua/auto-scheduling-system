@@ -55,7 +55,7 @@ pytest                     # 全部（CI 用這個）
 - `integration/`（走 HTTP）：`test_db_error_handling.py`（資料庫例外集中處理：連線類錯誤 503、其他 500）、
   `test_unhandled_error_handling.py`（兜底：沒預期的例外回帶 CORS 的 JSON 500）、
   `test_cors.py`、`test_rate_limit.py`、`test_google_endpoints_rate_limit_api.py`（可能呼叫 Google 的 8 個 endpoint 的限流）。
-- `unit/`（不走 HTTP）：`test_security.py`（登入驗證）、`test_cache.py`、`test_crypto.py`、
+- `unit/`（不走 HTTP）：`test_user_login.py`（登入驗證）、`test_cache.py`、`test_credential_crypto.py`、
   `test_db_indexes.py`、`test_platform_adapter.py`（新平台少寫屬性時 import 就失敗）、`test_app_lifespan.py`（app 啟動時建立連線、關閉時釋放）、`test_logging.py`、`test_ci_env_requirements.py`、
   `test_datetimes.py`（時間轉成帶時區的 UTC）等。
 
@@ -69,7 +69,7 @@ pytest                     # 全部（CI 用這個）
 2. **GitHub、Jira、Google、Discord 這類 HTTP 服務**：測送出的請求與回應處理的函式（例如 `platforms/github.py`、`services/google_calendar_client.py`）用 `tests/http_mock.py` 的 `mock_http`。它讓程式照常建立 `httpx.AsyncClient`，只換掉送出請求的那一段，回傳收到的請求給測試檢查網址、參數、header、timeout。不要自己寫假的 client 類別。測上一層的函式時，直接把這些函式換成回傳固定值或丟例外的假函式。
 3. **Moodle（Selenium）**：換掉 `webdriver.Chrome` 或 `_login_to_moodle`。
 4. **Gemini**：換掉 `client.models.generate_content`（PR 摘要是 `client.aio.models.generate_content`）。
-5. **登入（Clerk）**：用 `logged_in_user` fixture。只有測 JWT 驗證本身（`test_security.py`）才自己簽 token。
+5. **登入（Clerk）**：用 `logged_in_user` fixture。只有測 JWT 驗證本身（`test_user_login.py`）才自己簽 token。
 6. **連結帳號後的同步**：會呼叫 `create_linked_account`、`update_linked_account_by_clerk_id` 或連結帳號 API 的測試，要用 `no_sync_after_link` fixture；不用的話會拿測試的假憑證真的去抓平台。
 
 `_api.py` 測的是「接線」，所以也可以直接換掉 crud 函式（`monkeypatch` 或 `@patch`）；`_scenario.py` 要串起多個步驟，用真的 crud 加記憶體資料庫。

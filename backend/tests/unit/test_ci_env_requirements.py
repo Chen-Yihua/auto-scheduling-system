@@ -26,17 +26,17 @@ def _run_import_in_clean_process(code: str, env_overrides: dict) -> subprocess.C
 
 
 def test_missing_clerk_env_vars_breaks_import():
-    """沒有 CLERK_JWKS_URL / CLERK_ISSUER 時，import core.security 要失敗。"""
-    result = _run_import_in_clean_process("import core.security", env_overrides={})
+    """沒有 CLERK_JWKS_URL / CLERK_ISSUER 時，import core.user_login 要失敗。"""
+    result = _run_import_in_clean_process("import core.user_login", env_overrides={})
 
     assert result.returncode != 0
     assert "Missing environment variable" in result.stderr
 
 
 def test_clerk_env_vars_present_allows_import():
-    """兩個 Clerk 環境變數都有時，import core.security 要成功。"""
+    """兩個 Clerk 環境變數都有時，import core.user_login 要成功。"""
     result = _run_import_in_clean_process(
-        "import core.security",
+        "import core.user_login",
         env_overrides={
             "CLERK_JWKS_URL": "https://fake.clerk.dev/.well-known/jwks.json",
             "CLERK_ISSUER": "https://fake.clerk.dev",
@@ -80,5 +80,5 @@ def test_backend_test_job_has_required_env_vars_wired_in_ci():
     for var in REQUIRED_ENV_VARS:
         assert var in job_block, (
             f"{var} 沒有出現在 backend-test job 裡——main.py 的 import chain 需要它，"
-            "少了它 pytest 連收集測試都會失敗（見 core/security.py）"
+            "少了它 pytest 連收集測試都會失敗（見 core/user_login.py）"
         )

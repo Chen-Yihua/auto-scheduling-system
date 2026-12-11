@@ -9,7 +9,7 @@ from httpx._transports.asgi import ASGITransport
 
 import platforms.linked_account_sync as linked_account_sync
 import routers.scheduled_sync as scheduled_sync_router
-from core.crypto import encrypt_secret
+from core.credential_crypto import encrypt_secret
 from core.database import db
 from main import app
 from platforms.github import GITHUB

@@ -3,7 +3,7 @@ import secrets
 from contextlib import asynccontextmanager
 from fastapi import APIRouter, Depends, Request
 from core.errors import AppError, ConflictError, InvalidRequestError, NotFoundError
-from core.security import get_current_clerk_user
+from core.user_login import get_current_clerk_user
 from crud.manual_task import get_manual_task_by_id, get_subtasks
 from platforms import PLATFORMS
 from routers.manual_task import _calendar_events_to_delete, _delete_task_records

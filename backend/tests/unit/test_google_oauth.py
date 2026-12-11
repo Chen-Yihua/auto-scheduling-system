@@ -7,7 +7,7 @@ import pytest
 from pymongo.errors import PyMongoError
 
 import services.google_oauth as google_oauth
-from core.crypto import decrypt_secret, encrypt_secret
+from core.credential_crypto import decrypt_secret, encrypt_secret
 from core.database import db
 from core.errors import status_for_error_code
 from core.errors import AppError, ConfigurationError, ExternalServiceError, ReauthRequiredError

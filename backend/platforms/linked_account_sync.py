@@ -14,7 +14,7 @@ from datetime import datetime, timedelta, timezone
 from enum import Enum
 from typing import Optional
 
-from core.crypto import SecretDecryptError, decrypt_secret
+from core.credential_crypto import SecretDecryptError, decrypt_secret
 from core import database
 from platforms.base import PlatformAdapter
 from platforms.fetch_errors import fetch_error_code, fetch_with_retry

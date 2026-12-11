@@ -5,7 +5,7 @@ from typing import Awaitable, Callable, Optional
 
 import httpx
 
-from core.errors import request_error_code
+from core.upstream_errors import request_error_code
 
 logger = logging.getLogger(__name__)
 

@@ -24,12 +24,13 @@ backend/
 ├── Dockerfile               # 正式環境用的 image（Cloud Run 部署用這個 build）
 ├── core/                    # 所有功能（登入、外部服務、任務、排程）共用、跟業務無關的基礎設施
 │   ├── database.py          # Mongo 連線設定、啟動時建索引（ensure_indexes）
-│   ├── security.py          # 系統使用者登入：驗證 Clerk JWT（取得 JWKS 失敗和 token 無效分開回應）
-│   ├── crypto.py            # 外部服務憑證（平台 key、密碼、Google token）的加解密與遮罩
+│   ├── user_login.py        # 系統使用者登入：驗證 Clerk JWT（取得 JWKS 失敗和 token 無效分開回應）
+│   ├── credential_crypto.py # 外部服務憑證（平台 key、密碼、Google token）的加解密與遮罩
 │   ├── cache.py             # 通用 TTL 快取（Redis，沒設定就退回記憶體）
 │   ├── rate_limit.py        # 流量限制（slowapi），key 用 Authorization header 雜湊
 │   ├── datetimes.py         # 時間一律轉成帶時區的 UTC
-│   ├── errors.py            # 各層丟的例外、error_code → 狀態碼的對照表（ADR 0005），以及外部服務錯誤回應對應到 error_code 的共用規則
+│   ├── errors.py            # 各層丟的例外，以及 error_code → 狀態碼的對照表（ADR 0005），唯一決定錯誤狀態碼的地方
+│   ├── upstream_errors.py   # 外部服務（GitHub、Jira、Moodle、Google）的錯誤對應到哪個 error_code、給使用者看的說明
 │   ├── exception_handlers.py # 集中處理錯誤：所有例外轉成 {detail, error_code}，狀態碼查 errors.py 的對照表
 │   └── logging_config.py    # logging 設定
 ├── schemas/                 # Pydantic 資料結構（輸入/輸出，每個資源分開定義）
@@ -80,7 +81,7 @@ backend/
 
 - 所有層（routers、crud、services、platforms）都丟 `core/errors.py` 的例外，不用 `HTTPException`，由 `core/exception_handlers.py` 轉成 `{"detail", "error_code"}` 的回應。
 - 丟例外時只選 `error_code`，照 [ADR 0005](../docs/decisions/0005-merge-api-error-codes.md) 的對照表選原因：類別的預設 `error_code` 不是實際原因時，建構時用 `error_code=` 指定。狀態碼一律由 `core/errors.py` 的對照表決定，丟例外的地方不指定；新增原因時同時更新對照表與 ADR 0005，對照表沒有的 `error_code` 會被當成 500 `INTERNAL_ERROR`。`detail` 只能是固定的文字或使用者自己送出、非機密的值，第三方回應原文只記 log。
-- 外部服務的錯誤用 `core/errors.py` 的 `upstream_error_code`（錯誤回應）、`request_error_code`（連不上、逾時）決定 `error_code`，`upstream_detail` 產生說明；各平台只判斷是不是限流、是不是憑證被拒，不為單一平台新增 `error_code`。限流時用 `retry_after_header` 帶出對方的 `Retry-After`（`headers=`）。
+- 外部服務的錯誤用 `core/upstream_errors.py` 的 `upstream_error_code`（錯誤回應）、`request_error_code`（連不上、逾時）決定 `error_code`，`upstream_detail` 產生說明；各平台只判斷是不是限流、是不是憑證被拒，不為單一平台新增 `error_code`。限流時用 `retry_after_header` 帶出對方的 `Retry-After`（`headers=`）。
 - 資料庫錯誤、Redis 錯誤和未預期的例外不用自己 `try/except`，由全域 handler 處理：資料庫連不上與 Redis 故障回 503，其他資料庫錯誤與未預期的例外回 500。
 - 重送原則：只有暫時性錯誤（沒有回應、逾時、依賴暫時不能用）才重送，重送多少次都不會成功的錯誤（4xx、程式錯誤）不重送；遵守限流，不在限流時重送，對方給了 `Retry-After` 就至少等那麼久。同步呼叫（前端呼叫本後端）每次總共最多 3 次；之後新增非同步工作時，每個工作總共最多 5 次。後端呼叫外部平台的重試另見 `platforms/fetch_errors.py`。
 
@@ -222,7 +223,7 @@ async def create_note(user_id: str, note: NoteCreate) -> dict:
 ```python
 from fastapi import APIRouter, Depends
 from crud import note as note_crud
-from core.security import get_current_clerk_user
+from core.user_login import get_current_clerk_user
 from schemas.note import NoteCreate, NoteOut
 
 router = APIRouter(prefix="/notes", tags=["notes"])

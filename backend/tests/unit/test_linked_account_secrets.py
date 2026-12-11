@@ -9,7 +9,7 @@ from crud.linked_account import (
     get_linked_accounts_by_clerk_id,
     update_linked_account_by_clerk_id,
 )
-from core.crypto import encrypt_secret, decrypt_secret
+from core.credential_crypto import encrypt_secret, decrypt_secret
 from platforms.fetch_errors import NonRetryableError
 from schemas.linked_account import LinkedAccountCreate
 

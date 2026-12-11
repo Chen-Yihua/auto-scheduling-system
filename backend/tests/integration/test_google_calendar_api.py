@@ -7,7 +7,7 @@ from httpx import AsyncClient
 from httpx._transports.asgi import ASGITransport
 
 from main import app
-from core.crypto import encrypt_secret
+from core.credential_crypto import encrypt_secret
 from core.database import db
 from tests.http_mock import mock_http
 

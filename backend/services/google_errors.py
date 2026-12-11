@@ -1,10 +1,10 @@
 """
 Google 錯誤回應的判斷：這裡只依狀態碼與 error.errors[].reason 判斷限流與權限不足，
-對外的 error_code 由 core/errors.py 的共用規則決定。
+對外的 error_code 由 core/upstream_errors.py 的共用規則決定。
 """
 import httpx
 
-from core.errors import retry_after_header, upstream_detail, upstream_error_code
+from core.upstream_errors import retry_after_header, upstream_detail, upstream_error_code
 
 # Google Calendar API 用 403 或 429 加這些 reason 回報限流與用量上限；dailyLimitExceeded 是舊文件的 reason
 RATE_LIMIT_REASONS = {"rateLimitExceeded", "userRateLimitExceeded", "quotaExceeded", "dailyLimitExceeded"}

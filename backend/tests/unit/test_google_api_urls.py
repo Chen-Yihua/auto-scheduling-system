@@ -5,7 +5,7 @@ import pytest
 import routers.google_calendar as google_calendar_router
 import services.google_calendar_client as gcal
 import services.google_oauth as google_oauth
-from core.crypto import encrypt_secret
+from core.credential_crypto import encrypt_secret
 from core.database import db
 from services import google_api_urls
 from tests.http_mock import mock_http

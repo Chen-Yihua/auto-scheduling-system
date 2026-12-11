@@ -14,7 +14,7 @@ from schemas.manual_task import (
     SubtaskCreate,
     SubtaskInput,
 )
-from core.security import get_current_clerk_user
+from core.user_login import get_current_clerk_user
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 from core.rate_limit import consume_hourly_quota, limiter

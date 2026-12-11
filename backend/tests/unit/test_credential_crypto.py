@@ -1,5 +1,5 @@
 import pytest
-from core.crypto import encrypt_secret, decrypt_secret, mask_secret
+from core.credential_crypto import encrypt_secret, decrypt_secret, mask_secret
 
 
 def test_encrypt_decrypt_roundtrip():

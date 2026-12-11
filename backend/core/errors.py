@@ -1,13 +1,12 @@
 """
 API 錯誤的規則：所有層（routers、crud、services、platforms）丟的例外，以及 error_code → 狀態碼的對照表。
+外部服務的錯誤回應要對應到哪個 error_code，見 core/upstream_errors.py。
 例外由 core/exception_handlers.py 轉成錯誤回應；不用 HTTPException。
 
 丟例外時只決定 error_code（照 ADR 0005 的對照表選原因），狀態碼由這裡的 STATUS_BY_ERROR_CODE 決定；
 原因和類別預設不同時在建構時另外指定 error_code。
 """
 from collections.abc import Mapping
-
-import httpx
 
 # 程式裡唯一決定錯誤狀態碼的地方。內容和 ADR 0005（docs/decisions/0005-merge-api-error-codes.md）的「對照表」相同；
 # 新增錯誤原因時兩邊一起改
@@ -81,45 +80,3 @@ class RateLimitedError(AppError):
 class ExternalServiceError(AppError):
     """外部服務故障或連不上。"""
     default_error_code = "UPSTREAM_ERROR"
-
-
-def retry_after_header(upstream_headers: Mapping[str, str]) -> dict[str, str]:
-    """
-    外部回應的 Retry-After 是非負整數秒數時原樣轉送；日期格式或其他值不帶。
-    不從 x-ratelimit-reset 等 header 換算：要依賴伺服器時鐘，換算錯了反而誤導呼叫者。
-    upstream_headers 要能不分大小寫查詢（例如 httpx.Headers）。
-    """
-    value = (upstream_headers.get("retry-after") or "").strip()
-    return {"Retry-After": value} if value.isascii() and value.isdigit() else {}
-
-
-def upstream_error_code(status: int, *, rate_limited: bool, credentials_rejected: bool, stored_credentials: bool) -> str:
-    """
-    外部服務錯誤回應對外的 error_code，GitHub、Jira、Moodle、Google 共用。
-    各平台只判斷「是不是限流」「是不是憑證被拒」（判斷方式各平台不同），其他依狀態碼。
-    stored_credentials：用已存的憑證抓資料時被拒要重新連結；連結時驗證被拒，使用者直接修正表單。
-    """
-    if rate_limited:
-        return "RATE_LIMITED"
-    if credentials_rejected:
-        return "REAUTH_REQUIRED" if stored_credentials else "INVALID_CREDENTIALS"
-    if status == 400:
-        # 我們送錯了請求
-        return "INTERNAL_ERROR"
-    return "UPSTREAM_ERROR"
-
-
-def request_error_code(exc: httpx.RequestError) -> str:
-    """連不上或逾時的 error_code。"""
-    return "UPSTREAM_TIMEOUT" if isinstance(exc, httpx.TimeoutException) else "UPSTREAM_ERROR"
-
-
-def upstream_detail(label: str, error_code: str) -> str:
-    """外部服務失敗時給使用者看的說明；憑證被拒的說明各平台不同，由呼叫端給。"""
-    if error_code == "RATE_LIMITED":
-        return f"{label} 請求太頻繁，請稍後再試"
-    if error_code == "UPSTREAM_TIMEOUT":
-        return f"{label} 回應逾時，請稍後再試"
-    if error_code == "INTERNAL_ERROR":
-        return f"伺服器處理 {label} 請求時發生錯誤，請稍後再試"
-    return f"{label} 暫時無法處理請求，請稍後再試"

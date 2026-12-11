@@ -8,7 +8,7 @@ from httpx._transports.asgi import ASGITransport
 
 import platforms.linked_account_sync as linked_account_sync
 import platforms.github as github_platform
-from core.crypto import SecretDecryptError, encrypt_secret
+from core.credential_crypto import SecretDecryptError, encrypt_secret
 from core.database import db
 from main import app
 from platforms.fetch_errors import NonRetryableError

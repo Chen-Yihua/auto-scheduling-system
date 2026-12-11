@@ -1,4 +1,4 @@
-"""core/security.py：Clerk JWT 驗證失敗時的狀態碼與 error_code，以及 get_current_clerk_user。"""
+"""core/user_login.py：Clerk JWT 驗證失敗時的狀態碼與 error_code，以及 get_current_clerk_user。"""
 import http.client
 import io
 import asyncio
@@ -17,11 +17,11 @@ from jwt.algorithms import ECAlgorithm, RSAAlgorithm
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import Request
 
-import core.security as security
+import core.user_login as user_login
 from core.errors import AppError
 from core.exception_handlers import app_error_handler, http_exception_handler
 
-ISSUER = security.CLERK_ISSUER
+ISSUER = user_login.CLERK_ISSUER
 SECRET_TEXT = "jwks-internal-detail-10.0.0.5"
 
 
@@ -99,7 +99,7 @@ def opener(monkeypatch):
 
 def _bearer():
     # 每個測試自己建 instance：JWKS 快取與上次成功抓取的時間不能跨測試共用
-    return security.ClerkJWTBearer(config=security.clerk_config, auto_error=True)
+    return user_login.ClerkJWTBearer(config=user_login.clerk_config, auto_error=True)
 
 
 def _request(authorization: str | None) -> Request:
@@ -144,7 +144,7 @@ def _http_error(status: int) -> HTTPError:
 
 def test_module_auth_uses_wrapped_bearer():
     """AC4：全站用的 clerk_auth 是包裝後的子類別，失敗回應才會照下面的規則。"""
-    assert isinstance(security.clerk_auth, security.ClerkJWTBearer)
+    assert isinstance(user_login.clerk_auth, user_login.ClerkJWTBearer)
 
 
 # ---------- 401 UNAUTHENTICATED ----------
@@ -306,7 +306,7 @@ async def test_jwks_fetch_failure_is_upstream_error(opener, caplog, outcome, sta
     """AC4：抓 Clerk JWKS 連不上、中斷、不是 JSON、沒有 key、key 格式錯 → 502；逾時 → 504。detail 不帶例外內容，log 有例外。"""
     opener(outcome)
 
-    with caplog.at_level(logging.WARNING, logger="core.security"):
+    with caplog.at_level(logging.WARNING, logger="core.user_login"):
         result_status, body = await _authenticate(_bearer(), f"Bearer {_token('k1')}")
 
     assert result_status == status
@@ -363,7 +363,7 @@ async def test_ac1_expired_cache_clerk_down_uses_last_good_keys(opener, caplog, 
     """issue-88-jwks-outage AC1：JWKS 快取過期、Clerk 故障：用最後可用公鑰通過，只抓 1 次並記 error log。"""
     fake, bearer = await _warm(opener, down)
 
-    with caplog.at_level(logging.ERROR, logger="core.security"):
+    with caplog.at_level(logging.ERROR, logger="core.user_login"):
         status, _ = await _authenticate(bearer, f"Bearer {_token('k1')}")
 
     assert status == 200
@@ -555,7 +555,7 @@ async def test_ac9_non_rsa_key_is_401_without_refetch(opener, caplog):
     bearer = _bearer()
     token = _token("e1")
 
-    with caplog.at_level(logging.WARNING, logger="core.security"):
+    with caplog.at_level(logging.WARNING, logger="core.user_login"):
         first = await _authenticate(bearer, f"Bearer {token}")
         bearer.jwks_client._last_successful_fetch = time.monotonic() - 31
         second = await _authenticate(bearer, f"Bearer {token}")
@@ -677,7 +677,7 @@ async def test_ac48_rate_limit_key_is_the_clerk_user_id_after_login(authorizatio
     request = _plain_request(authorization)
     credentials = HTTPAuthorizationCredentials(scheme="Bearer", credentials="x", decoded={"sub": "uid123"})
 
-    await security.get_current_clerk_user(request=request, credentials=credentials)
+    await user_login.get_current_clerk_user(request=request, credentials=credentials)
 
     assert rate_limit_key(request) == "user:uid123"
 
@@ -688,7 +688,7 @@ async def test_get_current_clerk_user_returns_decoded_payload_on_success():
         scheme="Bearer", credentials="valid-token", decoded={"sub": "uid123", "email": "a@b.com"}
     )
 
-    result = await security.get_current_clerk_user(request=_plain_request(), credentials=credentials)
+    result = await user_login.get_current_clerk_user(request=_plain_request(), credentials=credentials)
 
     assert result == {"sub": "uid123", "email": "a@b.com"}
 
@@ -706,7 +706,7 @@ async def test_get_current_clerk_user_returns_decoded_payload_on_success():
 async def test_get_current_clerk_user_raises_401_when_credentials_missing(credentials):
     """Missing credentials or decoded payload raises 401 UNAUTHENTICATED with a Bearer challenge."""
     with pytest.raises(AppError) as exc_info:
-        await security.get_current_clerk_user(request=_plain_request(), credentials=credentials)
+        await user_login.get_current_clerk_user(request=_plain_request(), credentials=credentials)
 
     assert exc_info.value.error_code == "UNAUTHENTICATED"
     assert exc_info.value.detail == "Invalid authentication credentials"

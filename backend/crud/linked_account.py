@@ -2,7 +2,7 @@ import logging
 import secrets
 
 from core import database
-from core.crypto import SecretDecryptError, encrypt_secret, decrypt_secret, mask_secret
+from core.credential_crypto import SecretDecryptError, encrypt_secret, decrypt_secret, mask_secret
 from schemas.linked_account import LinkedAccountCreate
 from platforms import PLATFORMS
 from platforms.linked_account_sync import SyncOutcome, sync_account

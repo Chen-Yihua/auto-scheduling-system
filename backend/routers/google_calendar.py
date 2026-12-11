@@ -5,14 +5,15 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from crud.google_tokens import save_google_calendar_token, is_google_calendar_connected
-from core.errors import AppError, ExternalServiceError, request_error_code
+from core.errors import AppError, ExternalServiceError
+from core.upstream_errors import request_error_code
 from services import google_api_urls
 from services.google_calendar import list_calendars_for_user
 from services.google_errors import google_detail, is_rate_limited, rate_limit_headers
 from services.google_oauth import google_oauth_error, google_token_payload
 from services.google_calendar_client import GOOGLE_HTTP_TIMEOUT
 from core.rate_limit import limiter
-from core.security import get_current_clerk_user
+from core.user_login import get_current_clerk_user
 import httpx
 import os
 

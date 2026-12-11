@@ -4,10 +4,11 @@ import os
 from typing import cast
 
 import httpx
-from core.errors import AppError, ConfigurationError, ExternalServiceError, ReauthRequiredError, request_error_code
+from core.errors import AppError, ConfigurationError, ExternalServiceError, ReauthRequiredError
+from core.upstream_errors import request_error_code
 from pymongo.errors import PyMongoError
 
-from core.crypto import SecretDecryptError
+from core.credential_crypto import SecretDecryptError
 from crud.google_tokens import delete_google_calendar_token, get_google_refresh_token, update_google_calendar_token
 from services import google_api_urls
 from services.google_calendar_client import GOOGLE_HTTP_TIMEOUT

@@ -1,7 +1,7 @@
 import pytest
 from core.errors import AppError, ConflictError, ExternalServiceError, InvalidRequestError, NotFoundError, ReauthRequiredError
 import crud.linked_account as linked_mod
-from core.crypto import decrypt_secret, encrypt_secret
+from core.credential_crypto import decrypt_secret, encrypt_secret
 from core.database import db
 import platforms.github as github_platform
 import platforms.jira as jira_platform

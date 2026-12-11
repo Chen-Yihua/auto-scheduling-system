@@ -10,7 +10,7 @@ from datetime import datetime
 from typing import Callable, Optional, TypedDict
 
 from core import database
-from core.crypto import SecretDecryptError, decrypt_secret, encrypt_secret
+from core.credential_crypto import SecretDecryptError, decrypt_secret, encrypt_secret
 from core.errors import ReauthRequiredError
 
 logger = logging.getLogger(__name__)

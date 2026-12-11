@@ -1,7 +1,7 @@
 """使用者 Google Calendar 授權 token 的存取，token 一律加密後存入。"""
 from datetime import datetime, timezone
 
-from core.crypto import encrypt_secret, decrypt_secret
+from core.credential_crypto import encrypt_secret, decrypt_secret
 from core import database
 
 

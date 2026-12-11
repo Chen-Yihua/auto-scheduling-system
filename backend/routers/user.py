@@ -10,7 +10,7 @@ from crud import user as user_crud
 from schemas.schedule import SavedSchedulePreferences
 from schemas.user import UserCreate, UserOut, UserUpdate
 from typing import Optional
-from core.security import get_current_clerk_user
+from core.user_login import get_current_clerk_user
 
 logger = logging.getLogger(__name__)
 

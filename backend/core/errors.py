@@ -1,12 +1,40 @@
 """
-所有層（routers、crud、services、platforms）丟的例外，由 core/exception_handlers.py 轉成錯誤回應；不用 HTTPException。
+API 錯誤的規則：所有層（routers、crud、services、platforms）丟的例外，以及 error_code → 狀態碼的對照表。
+例外由 core/exception_handlers.py 轉成錯誤回應；不用 HTTPException。
 
-丟例外時只決定 error_code（照 ADR 0005 的對照表選原因），狀態碼由 core/error_codes.py 的對照表決定；
+丟例外時只決定 error_code（照 ADR 0005 的對照表選原因），狀態碼由這裡的 STATUS_BY_ERROR_CODE 決定；
 原因和類別預設不同時在建構時另外指定 error_code。
 """
 from collections.abc import Mapping
 
 import httpx
+
+# 程式裡唯一決定錯誤狀態碼的地方。內容和 ADR 0005（docs/decisions/0005-merge-api-error-codes.md）的「對照表」相同；
+# 新增錯誤原因時兩邊一起改
+STATUS_BY_ERROR_CODE: dict[str, int] = {
+    "INVALID_REQUEST": 400,
+    "INVALID_CREDENTIALS": 400,
+    "UNAUTHENTICATED": 401,
+    "NOT_FOUND": 404,
+    "METHOD_NOT_ALLOWED": 405,
+    "NOT_LINKED": 409,
+    "REAUTH_REQUIRED": 409,
+    "ALREADY_EXISTS": 409,
+    "SUGGESTION_EXPIRED": 409,
+    "IDEMPOTENCY_KEY_REUSED": 409,
+    "REQUEST_IN_PROGRESS": 409,
+    "VALIDATION_ERROR": 422,
+    "RATE_LIMITED": 429,
+    "INTERNAL_ERROR": 500,
+    "UPSTREAM_ERROR": 502,
+    "SERVICE_UNAVAILABLE": 503,
+    "UPSTREAM_TIMEOUT": 504,
+}
+
+
+def status_for_error_code(error_code: str) -> int | None:
+    """查不到時回 None，由 core/exception_handlers.py 改回固定的 500。"""
+    return STATUS_BY_ERROR_CODE.get(error_code)
 
 
 class AppError(Exception):

@@ -1,4 +1,4 @@
-"""core/error_codes.py 的對照表、core/errors.py 的 error_code 預設值，以及 core/exception_handlers.py 各 handler 回的格式。"""
+"""core/errors.py 的對照表與 error_code 預設值，以及 core/exception_handlers.py 各 handler 回的格式。"""
 import inspect
 import json
 import logging
@@ -8,8 +8,9 @@ from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import Request
 
-from core.error_codes import STATUS_BY_ERROR_CODE, status_for_error_code
 from core.errors import (
+    STATUS_BY_ERROR_CODE,
+    status_for_error_code,
     AppError,
     ConfigurationError,
     ConflictError,

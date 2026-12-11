@@ -699,7 +699,7 @@ async def test_ac38_update_cannot_change_parent_id_stage_or_is_parent(stage_db, 
 # ---------- 刪除（issue-30：任務和它在 Google Calendar 上的事件一起刪）----------
 
 import asyncio
-from core.error_codes import status_for_error_code
+from core.errors import status_for_error_code
 from core.errors import ConflictError, ExternalServiceError, ReauthRequiredError
 from pymongo.errors import PyMongoError
 import services.google_calendar as calendar_service

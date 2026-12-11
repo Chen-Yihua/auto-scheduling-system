@@ -1,7 +1,7 @@
 """token 換新和錯誤處理由各功能共用，這裡透過 get_free_slots_for_user 測試。"""
 import pytest
 import pytest_asyncio
-from core.error_codes import status_for_error_code
+from core.errors import status_for_error_code
 from core.errors import AppError, ExternalServiceError, InvalidRequestError, NotFoundError, ReauthRequiredError
 import logging
 

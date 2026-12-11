@@ -1,7 +1,7 @@
 import pytest
 
 import crud.google_tokens as google_tokens
-from core.crypto import decrypt_secret, encrypt_secret
+from core.credential_crypto import decrypt_secret, encrypt_secret
 from core.database import db
 
 

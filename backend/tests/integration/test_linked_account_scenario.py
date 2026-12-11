@@ -87,7 +87,7 @@ async def test_github_linked_account_full_lifecycle(monkeypatch):
 @pytest.mark.asyncio
 async def test_moodle_linked_account_rejects_wrong_password_and_leaves_nothing_behind(monkeypatch):
     """Moodle 帳密錯誤 → 400 INVALID_CREDENTIALS，且沒有寫入任何資料。"""
-    from platforms.sync import NonRetryableError
+    from platforms.platform_fetch_retry import NonRetryableError
 
     # 原函式是同步的（透過 run_in_threadpool 呼叫），mock 也要是同步的
     def mock_verify_login_fails(username, password):

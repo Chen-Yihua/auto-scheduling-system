@@ -2,8 +2,8 @@
 import httpx
 import pytest
 
-from platforms.http_errors import fetch_error, verify_error
-from services.google_errors import google_error_code
+from platforms.platform_api_errors import fetch_error, verify_error
+from services.google.api_errors import google_error_code
 
 
 def _github(status: int, headers: dict | None = None) -> httpx.Response:

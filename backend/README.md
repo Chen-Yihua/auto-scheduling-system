@@ -22,35 +22,58 @@ backend/
 ├── requirements-dev.txt     # 本機開發與 CI 用：正式環境套件 + 測試工具（pytest、假資料庫）
 ├── .env.example             # 環境變數範本（複製成 .env 並填值）
 ├── Dockerfile               # 正式環境用的 image（Cloud Run 部署用這個 build）
-├── core/                    # 跟業務無關的基礎設施
+├── core/                    # 所有功能（登入、外部服務、任務、排程）共用、跟業務無關的基礎設施
 │   ├── database.py          # Mongo 連線設定、啟動時建索引（ensure_indexes）
-│   ├── security.py          # 驗證 Clerk JWT（取得 JWKS 失敗和 token 無效分開回應）
-│   ├── crypto.py            # 第三方帳密加解密/遮罩
+│   ├── user_login.py        # 系統使用者登入：驗證 Clerk JWT（取得 JWKS 失敗和 token 無效分開回應）
+│   ├── credential_crypto.py # 外部服務憑證（平台 key、密碼、Google token）的加解密與遮罩
 │   ├── cache.py             # 通用 TTL 快取（Redis，沒設定就退回記憶體）
 │   ├── rate_limit.py        # 流量限制（slowapi），key 用 Authorization header 雜湊
-│   ├── error_codes.py       # error_code → 狀態碼的對照表（ADR 0005），唯一決定錯誤狀態碼的地方
-│   ├── exception_handlers.py # 集中處理錯誤：所有例外轉成 {detail, error_code}，狀態碼查 error_codes.py
+│   ├── datetimes.py         # 時間一律轉成帶時區的 UTC
+│   ├── errors.py            # 各層丟的例外，以及 error_code → 狀態碼的對照表（ADR 0005），唯一決定錯誤狀態碼的地方
+│   ├── upstream_errors.py   # 外部服務（GitHub、Jira、Moodle、Google）的錯誤對應到哪個 error_code、給使用者看的說明
+│   ├── exception_handlers.py # 集中處理錯誤：所有例外轉成 {detail, error_code}，狀態碼查 errors.py 的對照表
 │   └── logging_config.py    # logging 設定
 ├── schemas/                 # Pydantic 資料結構（輸入/輸出，每個資源分開定義）
 ├── crud/                    # 資料庫讀寫
-│   ├── user.py / manual_task.py / linked_account.py
+│   ├── user.py              # 系統使用者（Clerk 登入的人）
+│   ├── linked_account.py    # 連結帳號：使用者在 GitHub、Jira、Moodle 的帳號與憑證
+│   ├── manual_task.py       # 手動任務
 │   ├── schedulable_items.py # 手動任務 + 外部平台項目合併成「可排程任務」
-│   └── google_tokens.py     # Google Calendar 授權 token 的存取與換新
+│   └── google_tokens.py     # Google Calendar 授權 token 的存取，加密後存入（不是連結帳號）
 ├── services/                # 不屬於單一資料表的商業邏輯
 │   ├── scheduler.py         # 排程演算法（pure function，不碰資料庫）
 │   ├── task_inference.py    # 用 Gemini 推斷任務優先度/時長
-│   ├── google_calendar.py   # 以使用者為單位操作 Google Calendar（空檔查詢、寫入排程）
-│   └── google_calendar_client.py # Google Calendar API 的封裝
+│   ├── productivity.py      # 工作效率統計
+│   └── google/              # Google Calendar
+│       ├── calendar_service.py # 以使用者為單位操作 Google Calendar（空檔查詢、寫入排程）
+│       ├── calendar_client.py  # Google Calendar API 的封裝
+│       ├── oauth.py            # 向 Google 換新 access_token
+│       ├── api_errors.py       # 判斷 Google 錯誤回應是不是限流、權限不足
+│       └── api_urls.py         # Google API 的網址
 ├── platforms/               # 外部平台（GitHub/Jira/Moodle），每個平台一個 adapter，見下方「如何新增外部平台」
 │   ├── base.py              # PlatformAdapter：一個平台要提供的所有東西
 │   ├── __init__.py          # PLATFORMS 註冊表
-│   ├── router.py            # 所有平台共用的「取得項目」API，路由依註冊表自動產生
-│   ├── sync.py              # 共用的「即時抓 + 失敗退回舊資料」同步邏輯（含 NonRetryableError）
+│   ├── router.py            # 所有平台共用的「取得項目」「立即同步」API，路由依註冊表自動產生
+│   ├── linked_account_sync.py # 一個連結帳號一次同步的流程（鎖、記錄結果），以及平台項目的資料庫讀寫
+│   ├── platform_fetch_retry.py # 抓資料失敗時丟的例外、重試規則與失敗原因的分類
+│   ├── platform_api_errors.py  # 判斷 GitHub、Jira 錯誤回應是不是限流、憑證被拒
 │   └── github.py / jira.py / moodle.py
 ├── prompts/                 # LLM prompt 模板
 ├── routers/                 # API 路由層，只管 HTTP、驗證、rate limit
 └── tests/                   # pytest：unit/（不碰 HTTP）與 integration/（走 HTTP），見下方「測試」
 ```
+
+命名：`user` 指系統使用者（Clerk 登入的人）；`linked_account` 指使用者在外部平台（GitHub、Jira、Moodle）的帳號。Google Calendar 的授權另外叫 `google_tokens`，不算連結帳號。
+
+外部服務的程式在哪：
+
+| 外部服務 | 程式 |
+|---|---|
+| GitHub、Jira、Moodle（任務來源） | `platforms/` |
+| Google Calendar | `services/google/`、`crud/google_tokens.py`、`routers/google_calendar.py` |
+| Gemini | `services/task_inference.py`、`routers/pr_review_webhook.py` |
+| Clerk（登入） | `core/user_login.py`、`routers/user.py`（webhook） |
+| GitHub（PR 審查的開發工具） | `routers/pr_review_webhook.py` |
 
 ### 目前有的路由
 
@@ -67,11 +90,28 @@ backend/
 
 ### 錯誤處理
 
+錯誤處理的檔案：
+
+| 檔案 | 負責 |
+|---|---|
+| `core/errors.py` | 各層丟的例外，以及 error_code → 狀態碼的對照表 |
+| `core/exception_handlers.py` | 所有例外轉成 `{"detail", "error_code"}` 的回應 |
+| `core/upstream_errors.py` | 所有外部服務共用：錯誤要對應到哪個 error_code、給使用者看的說明 |
+| `platforms/platform_api_errors.py` | 看懂 GitHub、Jira 的錯誤回應 |
+| `services/google/api_errors.py` | 看懂 Google 的錯誤回應 |
+| `platforms/platform_fetch_retry.py` | 抓平台資料失敗時要不要重試 |
+
+重試：
+
+- 後端只在抓外部平台（GitHub、Jira、Moodle）的資料時重試，最多 2 次（`platforms/platform_fetch_retry.py`）。定時同步、立即同步、連結帳號後的同步都經過這裡。
+- 其他呼叫外部服務的地方（例如 Google Calendar、Gemini），後端不重試。Google 的 access_token 過期時，換新後再呼叫一次，這是換新憑證，不算重試。
+- 前端（`frontend/utils/fetchRetry.ts`）只重送 GET 和帶 `Idempotency-Key` 的 POST，而且只在沒有收到回應，或 `error_code` 是 `SERVICE_UNAVAILABLE`、`UPSTREAM_TIMEOUT` 時重送，總共最多 3 次。
+
 - 所有層（routers、crud、services、platforms）都丟 `core/errors.py` 的例外，不用 `HTTPException`，由 `core/exception_handlers.py` 轉成 `{"detail", "error_code"}` 的回應。
-- 丟例外時只選 `error_code`，照 [ADR 0005](../docs/decisions/0005-merge-api-error-codes.md) 的對照表選原因：類別的預設 `error_code` 不是實際原因時，建構時用 `error_code=` 指定。狀態碼一律由 `core/error_codes.py` 的對照表決定，丟例外的地方不指定；新增原因時同時更新對照表與 ADR 0005，對照表沒有的 `error_code` 會被當成 500 `INTERNAL_ERROR`。`detail` 只能是固定的文字或使用者自己送出、非機密的值，第三方回應原文只記 log。
-- 外部服務的錯誤用 `core/errors.py` 的 `upstream_error_code`（錯誤回應）、`request_error_code`（連不上、逾時）決定 `error_code`，`upstream_detail` 產生說明；各平台只判斷是不是限流、是不是憑證被拒，不為單一平台新增 `error_code`。限流時用 `retry_after_header` 帶出對方的 `Retry-After`（`headers=`）。
+- 丟例外時只選 `error_code`，照 [ADR 0005](../docs/decisions/0005-merge-api-error-codes.md) 的對照表選原因：類別的預設 `error_code` 不是實際原因時，建構時用 `error_code=` 指定。狀態碼一律由 `core/errors.py` 的對照表決定，丟例外的地方不指定；新增原因時同時更新對照表與 ADR 0005，對照表沒有的 `error_code` 會被當成 500 `INTERNAL_ERROR`。`detail` 只能是固定的文字或使用者自己送出、非機密的值，第三方回應原文只記 log。
+- 外部服務的錯誤用 `core/upstream_errors.py` 的 `upstream_error_code`（錯誤回應）、`request_error_code`（連不上、逾時）決定 `error_code`，`upstream_detail` 產生說明；各平台只判斷是不是限流、是不是憑證被拒，不為單一平台新增 `error_code`。限流時用 `retry_after_header` 帶出對方的 `Retry-After`（`headers=`）。
 - 資料庫錯誤、Redis 錯誤和未預期的例外不用自己 `try/except`，由全域 handler 處理：資料庫連不上與 Redis 故障回 503，其他資料庫錯誤與未預期的例外回 500。
-- 重送原則：只有暫時性錯誤（沒有回應、逾時、依賴暫時不能用）才重送，重送多少次都不會成功的錯誤（4xx、程式錯誤）不重送；遵守限流，不在限流時重送，對方給了 `Retry-After` 就至少等那麼久。同步呼叫（前端呼叫本後端）每次總共最多 3 次；之後新增非同步工作時，每個工作總共最多 5 次。後端呼叫外部平台的重試另見 `platforms/sync.py`。
+- 重送原則：只有暫時性錯誤（沒有回應、逾時、依賴暫時不能用）才重送，重送多少次都不會成功的錯誤（4xx、程式錯誤）不重送；遵守限流，不在限流時重送，對方給了 `Retry-After` 就至少等那麼久。同步呼叫（前端呼叫本後端）每次總共最多 3 次；之後新增非同步工作時，每個工作總共最多 5 次。後端呼叫外部平台的重試另見 `platforms/platform_fetch_retry.py`。
 
 ---
 
@@ -211,7 +251,7 @@ async def create_note(user_id: str, note: NoteCreate) -> dict:
 ```python
 from fastapi import APIRouter, Depends
 from crud import note as note_crud
-from core.security import get_current_clerk_user
+from core.user_login import get_current_clerk_user
 from schemas.note import NoteCreate, NoteOut
 
 router = APIRouter(prefix="/notes", tags=["notes"])

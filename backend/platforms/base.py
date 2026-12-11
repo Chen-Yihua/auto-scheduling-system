@@ -10,7 +10,7 @@ from datetime import datetime
 from typing import Callable, Optional, TypedDict
 
 from core import database
-from core.crypto import SecretDecryptError, decrypt_secret, encrypt_secret
+from core.credential_crypto import SecretDecryptError, decrypt_secret, encrypt_secret
 from core.errors import ReauthRequiredError
 
 logger = logging.getLogger(__name__)
@@ -68,7 +68,7 @@ class PlatformAdapter(ABC):
         """
         用憑證即時抓資料，並轉成 response_model 的格式。每筆都要有唯一的 "id"。
         不重試的失敗丟 NonRetryableError（401），平台暫時性失敗丟 UpstreamError（502），
-        回應無法解析丟 InvalidResponseError（500）；三者都帶 error_code（見 platforms/sync.py）。
+        回應無法解析丟 InvalidResponseError（500）；三者都帶 error_code（見 platforms/platform_fetch_retry.py）。
         其他例外會被當成程式錯誤（500）。
         """
         ...

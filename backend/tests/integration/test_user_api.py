@@ -241,7 +241,7 @@ async def test_issue182_ac17_requires_login(prefs_users):
 @pytest.mark.asyncio
 async def test_issue182_ac18_users_only_see_their_own_preferences(logged_in_user, prefs_users):
     """AC18：A 存偏好後，B 讀到自己的（沒存過就是預設值），A 的不變。"""
-    from core.security import get_current_clerk_user
+    from core.user_login import get_current_clerk_user
 
     await _put(_FULL_PREFS)
 

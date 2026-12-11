@@ -5,7 +5,7 @@ import pytest
 from httpx import AsyncClient
 from httpx._transports.asgi import ASGITransport
 
-import platforms.account_sync as account_sync
+import platforms.linked_account_sync as linked_account_sync
 from core.database import db
 from main import app
 from platforms import PLATFORMS
@@ -274,8 +274,8 @@ async def test_lock_wait_timeout(monkeypatch, logged_in_user, has_old_data):
     """AC58、AC59：等不到寫入鎖時，有舊資料回舊資料並帶 X-Data-Stale: true；沒有舊資料回 503 SERVICE_UNAVAILABLE。"""
     case = PLATFORM_CASES[0].values
     platform, fields, db_item, fetched = case[0], case[1], case[2], case[3]
-    monkeypatch.setattr(account_sync, "LOCK_WAIT_SECONDS", 0.05)
-    monkeypatch.setattr(account_sync, "LOCK_POLL_SECONDS", 0.01)
+    monkeypatch.setattr(linked_account_sync, "LOCK_WAIT_SECONDS", 0.05)
+    monkeypatch.setattr(linked_account_sync, "LOCK_POLL_SECONDS", 0.01)
     await link_account(platform.name, fields)
     await _set_account(platform, {
         "sync_lock_owner": "someone-else", "sync_lock_until": datetime.now(timezone.utc) + timedelta(minutes=5),
@@ -303,8 +303,8 @@ async def test_lock_wait_timeout(monkeypatch, logged_in_user, has_old_data):
 async def test_issue_101_lock_timeout_auth_error_follows_db(monkeypatch, logged_in_user, last_error_code, expect_auth_error):
     """issue-101 AC1、AC2：等不到寫入鎖而退回舊資料時，X-Auth-Error 照資料庫記的最近一次同步結果：REAUTH_REQUIRED 才帶。"""
     platform, fields, db_item, fetched = PLATFORM_CASES[0].values
-    monkeypatch.setattr(account_sync, "LOCK_WAIT_SECONDS", 0.05)
-    monkeypatch.setattr(account_sync, "LOCK_POLL_SECONDS", 0.01)
+    monkeypatch.setattr(linked_account_sync, "LOCK_WAIT_SECONDS", 0.05)
+    monkeypatch.setattr(linked_account_sync, "LOCK_POLL_SECONDS", 0.01)
     await link_account(platform.name, fields)
     await _set_account(platform, {
         "sync_lock_owner": "someone-else", "sync_lock_until": datetime.now(timezone.utc) + timedelta(minutes=5),
@@ -424,8 +424,8 @@ async def test_ac1_ac2_sync_response_has_no_user_fields(monkeypatch, logged_in_u
     success = await _request("POST", platform.sync_route_path)
     assert (await platform.collection.find_one({"platform_title": db_item["platform_title"]}))["priority"] == "High"
 
-    monkeypatch.setattr(account_sync, "LOCK_WAIT_SECONDS", 0.05)
-    monkeypatch.setattr(account_sync, "LOCK_POLL_SECONDS", 0.01)
+    monkeypatch.setattr(linked_account_sync, "LOCK_WAIT_SECONDS", 0.05)
+    monkeypatch.setattr(linked_account_sync, "LOCK_POLL_SECONDS", 0.01)
     await _set_account(platform, {
         "sync_lock_owner": "someone-else", "sync_lock_until": datetime.now(timezone.utc) + timedelta(minutes=5),
     })

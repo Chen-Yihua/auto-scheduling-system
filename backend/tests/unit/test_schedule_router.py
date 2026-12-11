@@ -553,7 +553,7 @@ async def test_update_schedule_task_done_delegates_to_crud(monkeypatch):
 
 from core.database import db
 from core.errors import InvalidRequestError
-import services.google_calendar as calendar_service
+import services.google.calendar_service as calendar_service
 
 STAGE_USER = {"sub": "schedule_stage_user"}
 
@@ -1449,7 +1449,7 @@ async def test_reschedule_stage_in_same_request_is_not_removed_twice(removed_goo
 async def test_reschedule_event_already_gone_on_google_still_clears_event_id():
     """AC41：Google 刪除回 404 → 當作成功，編號照樣清掉（走真正的 delete_calendar_events）。"""
     import httpx
-    import services.google_calendar as calendar_service
+    import services.google.calendar_service as calendar_service
     await _scheduled("t", "ev-t")
     request = httpx.Request("DELETE", "https://example.com")
 

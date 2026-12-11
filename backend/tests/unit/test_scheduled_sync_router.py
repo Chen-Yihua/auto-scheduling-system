@@ -6,9 +6,9 @@ import pytest
 import pytest_asyncio
 
 import routers.scheduled_sync as scheduled_sync_router
-from core.crypto import encrypt_secret
+from core.credential_crypto import encrypt_secret
 from core.database import db
-from platforms.account_sync import SyncOutcome, SyncResult
+from platforms.linked_account_sync import SyncOutcome, SyncResult
 from platforms.github import GITHUB
 
 USERS = [f"seq-u{i}" for i in range(4)]

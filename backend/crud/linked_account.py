@@ -2,10 +2,10 @@ import logging
 import secrets
 
 from core import database
-from core.crypto import SecretDecryptError, encrypt_secret, decrypt_secret, mask_secret
+from core.credential_crypto import SecretDecryptError, encrypt_secret, decrypt_secret, mask_secret
 from schemas.linked_account import LinkedAccountCreate
 from platforms import PLATFORMS
-from platforms.account_sync import SyncOutcome, sync_account
+from platforms.linked_account_sync import SyncOutcome, sync_account
 from platforms.base import PlatformAdapter
 from pymongo.errors import DuplicateKeyError
 from core.errors import ConflictError, InvalidRequestError, NotFoundError
@@ -18,7 +18,7 @@ SENSITIVE_FIELDS = ("apiKey", "password")
 
 
 def _new_link_id() -> str:
-    """每次連結、更新憑證都換一個：同步途中連結變了，那次同步就整次放棄（見 platforms/account_sync.py）。"""
+    """每次連結、更新憑證都換一個：同步途中連結變了，那次同步就整次放棄（見 platforms/linked_account_sync.py）。"""
     return secrets.token_hex(16)
 
 

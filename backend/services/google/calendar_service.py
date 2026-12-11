@@ -3,15 +3,16 @@ import logging
 from datetime import datetime
 
 import httpx
-from core.errors import AppError, ExternalServiceError, InvalidRequestError, ReauthRequiredError, request_error_code
+from core.errors import AppError, ExternalServiceError, InvalidRequestError, ReauthRequiredError
+from core.upstream_errors import request_error_code
 
-from core.crypto import SecretDecryptError
+from core.credential_crypto import SecretDecryptError
 from core.datetimes import to_utc_datetime
 from crud.google_tokens import get_google_calendar_token, is_google_calendar_connected
-from services.google_errors import google_detail, google_error_code, rate_limit_headers
-from services.google_oauth import GOOGLE_REAUTH_DETAIL, refresh_google_calendar_token
+from services.google.api_errors import google_detail, google_error_code, rate_limit_headers
+from services.google.oauth import GOOGLE_REAUTH_DETAIL, refresh_google_calendar_token
 from crud.schedulable_items import EventIdWrite, set_calendar_event_id_for_composite
-from services.google_calendar_client import (
+from services.google.calendar_client import (
     fetch_google_calendar_list,
     fetch_freebusy,
     compute_free_times,

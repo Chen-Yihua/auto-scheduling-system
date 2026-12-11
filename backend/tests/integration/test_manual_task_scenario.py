@@ -138,9 +138,9 @@ async def test_staged_task_delete_parent_fails_midway_then_retry_succeeds(monkey
     任務全部保留、第一個事件不復原 → 重試時第一個事件已經不存在（404）當作成功，主任務和子任務都刪掉。
     """
     import httpx
-    from core.crypto import encrypt_secret
+    from core.credential_crypto import encrypt_secret
     from core.database import db
-    import services.google_calendar as calendar_service
+    import services.google.calendar_service as calendar_service
 
     await db.googleCalendarTokens.update_one(
         {"_id": USER_ID},
@@ -207,8 +207,8 @@ async def test_issue30_ac13_ac14_plain_task_delete_fails_on_google_then_retry_su
     → 重試時事件已經不存在（404）當作成功，任務刪掉。
     """
     import httpx
-    from core.crypto import encrypt_secret
-    import services.google_calendar as calendar_service
+    from core.credential_crypto import encrypt_secret
+    import services.google.calendar_service as calendar_service
 
     await db.googleCalendarTokens.update_one(
         {"_id": USER_ID},

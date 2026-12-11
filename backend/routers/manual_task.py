@@ -2,7 +2,7 @@ import logging
 from fastapi import APIRouter, Depends, Header, Request
 from crud import manual_task as manual_task_crud
 from core.errors import ConflictError, InvalidRequestError
-from services.google_calendar import delete_calendar_events
+from services.google.calendar_service import delete_calendar_events
 from services.task_inference import infer_missing_subtask_fields, infer_missing_task_fields
 from schemas.manual_task import (
     MAX_SUBTASKS,
@@ -14,7 +14,7 @@ from schemas.manual_task import (
     SubtaskCreate,
     SubtaskInput,
 )
-from core.security import get_current_clerk_user
+from core.user_login import get_current_clerk_user
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 from core.rate_limit import consume_hourly_quota, limiter

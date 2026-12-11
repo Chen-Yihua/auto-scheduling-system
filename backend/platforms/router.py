@@ -12,14 +12,15 @@ import httpx
 from fastapi import APIRouter, Depends, Request, Response
 from pymongo.errors import ConnectionFailure
 
-from core.errors import AppError, ExternalServiceError, InvalidRequestError, ReauthRequiredError, upstream_detail
+from core.errors import AppError, ExternalServiceError, InvalidRequestError, ReauthRequiredError
+from core.upstream_errors import upstream_detail
 from core.rate_limit import limiter
-from core.security import get_current_clerk_user
+from core.user_login import get_current_clerk_user
 from crud.linked_account import find_linked_account
 from platforms import PLATFORMS
-from platforms.account_sync import SyncOutcome, SyncResult, sync_account
+from platforms.linked_account_sync import SyncOutcome, SyncResult, read_items, sync_account
 from platforms.base import PlatformAdapter
-from platforms.sync import InvalidResponseError, NonRetryableError, UpstreamError, fetch_error_code, read_items
+from platforms.platform_fetch_retry import InvalidResponseError, NonRetryableError, UpstreamError, fetch_error_code
 
 logger = logging.getLogger(__name__)
 

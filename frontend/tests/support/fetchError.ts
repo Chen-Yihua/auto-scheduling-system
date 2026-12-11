@@ -1,7 +1,7 @@
 // 假的 $fetch 錯誤：用 ofetch 自己的 createFetchError 產生，status、data、response 的形狀跟正式環境的 $fetch 丟出的一樣
 import { createFetchError, type FetchContext, type FetchError } from 'ofetch';
 
-// 對應後端 core/error_codes.py 的 STATUS_BY_ERROR_CODE：假錯誤的狀態碼要跟後端實際回的一致
+// 對應後端 core/errors.py 的 STATUS_BY_ERROR_CODE：假錯誤的狀態碼要跟後端實際回的一致
 const STATUS_BY_ERROR_CODE = {
   INVALID_REQUEST: 400,
   INVALID_CREDENTIALS: 400,

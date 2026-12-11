@@ -9,14 +9,14 @@ import pytest
 from fastapi import Response
 from pymongo.errors import OperationFailure, ServerSelectionTimeoutError
 
-import platforms.account_sync as account_sync
+import platforms.linked_account_sync as linked_account_sync
 import platforms.router as platform_router
 from core.database import db
 from core.errors import AppError
 from platforms import PLATFORMS
-from platforms.account_sync import SyncOutcome, SyncResult
+from platforms.linked_account_sync import SyncOutcome, SyncResult
 from platforms.github import GITHUB
-from platforms.sync import InvalidResponseError, NonRetryableError, UpstreamError
+from platforms.platform_fetch_retry import InvalidResponseError, NonRetryableError, UpstreamError
 from tests.unit.sync_fakes import (
     ACCOUNT_ID,
     PAST,
@@ -252,7 +252,7 @@ async def test_lock_timeout(monkeypatch, has_old_data):
 @pytest.fixture
 def paused_write(monkeypatch):
     """抓到的項目「這次抓到」寫入時暫停；回傳 (reached, release)。"""
-    monkeypatch.setattr(account_sync, "LOCK_POLL_SECONDS", 0.01)
+    monkeypatch.setattr(linked_account_sync, "LOCK_POLL_SECONDS", 0.01)
     fetch = ControlledFetch()
     monkeypatch.setattr(GITHUB, "fetch_items", fetch)
     _, gate = fetch.plan([item(1, "這次抓到")])

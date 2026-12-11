@@ -4,14 +4,15 @@ import os
 from typing import cast
 
 import httpx
-from core.errors import AppError, ConfigurationError, ExternalServiceError, ReauthRequiredError, request_error_code
+from core.errors import AppError, ConfigurationError, ExternalServiceError, ReauthRequiredError
+from core.upstream_errors import request_error_code
 from pymongo.errors import PyMongoError
 
-from core.crypto import SecretDecryptError
+from core.credential_crypto import SecretDecryptError
 from crud.google_tokens import delete_google_calendar_token, get_google_refresh_token, update_google_calendar_token
-from services import google_api_urls
-from services.google_calendar_client import GOOGLE_HTTP_TIMEOUT
-from services.google_errors import google_detail, is_rate_limited, rate_limit_headers
+from services.google import api_urls
+from services.google.calendar_client import GOOGLE_HTTP_TIMEOUT
+from services.google.api_errors import google_detail, is_rate_limited, rate_limit_headers
 
 logger = logging.getLogger(__name__)
 
@@ -60,7 +61,7 @@ async def refresh_google_calendar_token(clerk_id: str) -> str:
     }
     try:
         async with httpx.AsyncClient(timeout=GOOGLE_HTTP_TIMEOUT) as client:
-            res = await client.post(google_api_urls.token_url(), data=payload)
+            res = await client.post(api_urls.token_url(), data=payload)
             logger.debug("Google token refresh response status=%s", res.status_code)
             if res.status_code != 200:
                 logger.warning("Google token refresh failed: %s", res.text)

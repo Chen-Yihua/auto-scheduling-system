@@ -2,7 +2,7 @@ import httpx
 import pytest
 from datetime import datetime, timezone
 from platforms import jira
-from platforms.sync import InvalidResponseError, NonRetryableError, UpstreamError
+from platforms.platform_fetch_retry import InvalidResponseError, NonRetryableError, UpstreamError
 from core.errors import AppError
 from tests.http_mock import mock_http
 

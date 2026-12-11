@@ -6,9 +6,9 @@ import httpx
 import json
 
 import routers.google_calendar as google_calendar_router
-from core.error_codes import status_for_error_code
+from core.errors import status_for_error_code
 from core.errors import AppError
-from services.google_oauth import UPSTREAM_DETAIL
+from services.google.oauth import UPSTREAM_DETAIL
 from tests.http_mock import mock_http
 from unittest.mock import MagicMock
 

@@ -10,7 +10,7 @@ os.environ["SECRET_ENCRYPTION_KEY"] = Fernet.generate_key().decode()
 # Gemini client 由下面的 fixture 建立；測試會替換模型呼叫，不會真的打 Gemini
 os.environ["GEMINI_API_KEY"] = "test-gemini-key"
 
-# core.security 在 import 時就檢查這兩個變數；測試不會真的打 Clerk，給假值即可
+# core.user_login 在 import 時就檢查這兩個變數；測試不會真的打 Clerk，給假值即可
 os.environ["CLERK_JWKS_URL"] = "https://test.clerk.invalid/.well-known/jwks.json"
 os.environ["CLERK_ISSUER"] = "https://test.clerk.invalid"
 
@@ -68,7 +68,7 @@ def no_sync_after_link(monkeypatch):
     連結後的同步本身由 integration/test_linked_account_sync_scenario.py 負責。
     """
     import crud.linked_account as linked_account_crud
-    from platforms.account_sync import SyncOutcome, SyncResult
+    from platforms.linked_account_sync import SyncOutcome, SyncResult
 
     calls = []
 
@@ -86,7 +86,7 @@ def _fake_login(app, sub: str) -> dict:
     和真的 get_current_clerk_user 一樣把使用者 id 存進 request.state，限流才會依使用者計算。
     """
     from fastapi import Request
-    from core.security import get_current_clerk_user
+    from core.user_login import get_current_clerk_user
 
     user = {"sub": sub}
 

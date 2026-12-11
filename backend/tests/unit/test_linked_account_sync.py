@@ -1,13 +1,13 @@
-"""platforms/account_sync.py：一個帳號一次同步的結果種類，以及同一帳號同時有兩次同步時以誰為準。"""
+"""platforms/linked_account_sync.py：一個帳號一次同步的結果種類，以及同一帳號同時有兩次同步時以誰為準。"""
 import asyncio
 
 import pytest
 
-import platforms.account_sync as account_sync
+import platforms.linked_account_sync as linked_account_sync
 from core.database import db
-from platforms.account_sync import SyncOutcome, sync_account
+from platforms.linked_account_sync import SyncOutcome, sync_account
 from platforms.github import GITHUB
-from platforms.sync import NonRetryableError
+from platforms.platform_fetch_retry import NonRetryableError
 from tests.unit.sync_fakes import (
     ACCOUNT_ID,
     PAST,
@@ -26,7 +26,7 @@ from tests.unit.sync_fakes import (
 
 @pytest.fixture(autouse=True)
 def fast_lock_polling(monkeypatch):
-    monkeypatch.setattr(account_sync, "LOCK_POLL_SECONDS", 0.01)
+    monkeypatch.setattr(linked_account_sync, "LOCK_POLL_SECONDS", 0.01)
 
 
 @pytest.fixture
@@ -113,7 +113,7 @@ async def test_incomplete_credentials_write_nothing():
 @pytest.mark.asyncio
 async def test_lock_held_by_another_sync_times_out_without_writing(fetch, monkeypatch):
     """需求 24b：鎖一直被別人拿著，等到上限就放棄 → SERVICE_UNAVAILABLE，不寫任何欄位。"""
-    monkeypatch.setattr(account_sync, "LOCK_WAIT_SECONDS", 0.05)
+    monkeypatch.setattr(linked_account_sync, "LOCK_WAIT_SECONDS", 0.05)
     await link_github()
     await hold_lock_by_someone_else()
     before = await account()

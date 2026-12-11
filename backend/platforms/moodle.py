@@ -9,7 +9,8 @@ from zoneinfo import ZoneInfo
 
 from urllib.parse import urlparse
 
-from core.errors import AppError, upstream_detail
+from core.errors import AppError
+from core.upstream_errors import upstream_detail
 from fastapi.concurrency import run_in_threadpool
 from selenium import webdriver
 from selenium.common.exceptions import TimeoutException, WebDriverException
@@ -19,7 +20,7 @@ from selenium.webdriver.chrome.options import Options
 from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
 
-from platforms.sync import NonRetryableError, UpstreamError
+from platforms.platform_fetch_retry import NonRetryableError, UpstreamError
 from platforms.base import PlatformAdapter
 from schemas.moodle import MoodleAssignment
 

@@ -7,15 +7,15 @@ import pytest_asyncio
 from httpx import AsyncClient
 from httpx._transports.asgi import ASGITransport
 
-import platforms.account_sync as account_sync
+import platforms.linked_account_sync as linked_account_sync
 import routers.scheduled_sync as scheduled_sync_router
-from core.crypto import encrypt_secret
+from core.credential_crypto import encrypt_secret
 from core.database import db
 from main import app
 from platforms.github import GITHUB
 from platforms.jira import JIRA
 from platforms.moodle import MOODLE
-from platforms.sync import NonRetryableError
+from platforms.platform_fetch_retry import NonRetryableError
 from tests.integration.platform_http_fakes import skip_retry_delay
 
 SECRET = "scheduler-test-secret"
@@ -228,8 +228,8 @@ async def test_syncing_one_user_does_not_touch_another_users_data(monkeypatch):
 @pytest.mark.asyncio
 async def test_each_result_is_counted_in_its_category(monkeypatch):
     """AC66、AC67、AC70：成功算 succeeded；抓取失敗（有舊資料）、等不到鎖算 failed；被取代、帳號已變更（抓資料期間或寫入項目期間刪除）、憑證資料不完整算 skipped。"""
-    monkeypatch.setattr(account_sync, "LOCK_WAIT_SECONDS", 0.05)
-    monkeypatch.setattr(account_sync, "LOCK_POLL_SECONDS", 0.01)
+    monkeypatch.setattr(linked_account_sync, "LOCK_WAIT_SECONDS", 0.05)
+    monkeypatch.setattr(linked_account_sync, "LOCK_POLL_SECONDS", 0.01)
     future = datetime.now(timezone.utc) + timedelta(hours=1)
     await _link("ok", "github")
     await _link("fails", "github")

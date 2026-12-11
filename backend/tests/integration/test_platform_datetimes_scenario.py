@@ -10,13 +10,13 @@ from httpx import AsyncClient
 from httpx._transports.asgi import ASGITransport
 
 from main import app
-from core.crypto import encrypt_secret
+from core.credential_crypto import encrypt_secret
 from core.database import db
 from core.datetimes import to_utc_datetime
 from platforms.github import GITHUB
 from platforms.jira import JIRA
 from platforms.moodle import MOODLE
-from platforms.sync import UpstreamError
+from platforms.platform_fetch_retry import UpstreamError
 
 USER_ID = "test_user_123"  # conftest 的 logged_in_user
 pytestmark = pytest.mark.usefixtures("logged_in_user")
@@ -64,7 +64,7 @@ PLATFORM_CASES = {
 def _no_retry_wait(monkeypatch):
     async def fake_sleep(seconds):
         return None
-    monkeypatch.setattr("platforms.sync.asyncio.sleep", fake_sleep)
+    monkeypatch.setattr("platforms.platform_fetch_retry.asyncio.sleep", fake_sleep)
 
 
 def assert_utc_string(value, expected: datetime):

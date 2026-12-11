@@ -2,7 +2,7 @@ from datetime import datetime, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from fastapi import APIRouter, Depends, Query
 from core.errors import InvalidRequestError
-from core.security import get_current_clerk_user
+from core.user_login import get_current_clerk_user
 from crud.schedulable_items import get_all_schedulable_items
 from schemas.analytics import ProductivitySummary
 from services.productivity import build_productivity_summary

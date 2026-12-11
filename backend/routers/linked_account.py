@@ -3,7 +3,7 @@ from fastapi import APIRouter, Depends, Request
 from core.errors import NotFoundError
 from crud import linked_account as linked_account_crud
 from schemas.linked_account import LinkedAccountCreate, LinkedAccountOut, LinkedAccountUpdate
-from core.security import get_current_clerk_user
+from core.user_login import get_current_clerk_user
 from core.rate_limit import limiter
 
 router = APIRouter(prefix="/users/me/linked-accounts", tags=["linked-accounts"])

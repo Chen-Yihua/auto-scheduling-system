@@ -393,7 +393,7 @@ async def test_set_done_external_item_records_and_clears_completed_at():
 async def test_completed_at_of_external_item_survives_next_platform_sync():
     """AC49：同步只 $set 平台回傳的欄位，使用者標記的完成時間不能被洗掉。"""
     from platforms.moodle import MOODLE
-    from platforms.sync import upsert_items
+    from platforms.linked_account_sync import upsert_items
 
     await db.moodle_assignments.insert_one({"id": "https://m/1", "user_id": "sched-user", "platform_title": "作業"})
     await schedulable_items.set_done("sched-user", "moodle:https://m/1", True)
@@ -480,7 +480,7 @@ async def test_reopened_jira_item_marked_done_by_user_stays_done_with_user_time(
 async def test_reopened_github_item_without_manual_mark_is_not_done():
     """AC46：已完成的 GitHub issue 被重新打開後同步，使用者沒手動標記 → 任務是未完成，沒有完成時間。"""
     from platforms.github import GITHUB
-    from platforms.sync import upsert_items
+    from platforms.linked_account_sync import upsert_items
 
     closed_at = datetime(2026, 10, 1, 8, 0, tzinfo=timezone.utc)
     await db.github_issues.insert_one({
@@ -500,7 +500,7 @@ async def test_reopened_github_item_without_manual_mark_is_not_done():
 async def test_external_item_that_closed_on_platform_is_done_after_sync():
     """AC39、AC16：資料庫裡未完成的 GitHub issue，在平台上關閉後同步 → 任務是完成，完成時間是 GitHub 的關閉時間。"""
     from platforms.github import GITHUB
-    from platforms.sync import upsert_items
+    from platforms.linked_account_sync import upsert_items
 
     closed_at = datetime(2026, 10, 1, 8, 0, tzinfo=timezone.utc)
     await db.github_issues.insert_one({
@@ -568,7 +568,7 @@ async def test_external_item_without_any_priority_or_due_date_is_none_and_manual
 async def test_external_item_reads_new_platform_value_after_sync_when_user_has_not_set():
     """AC23：平台的值在同步後改變、使用者沒設時，回傳新的平台值。"""
     from platforms.jira import JIRA
-    from platforms.sync import upsert_items
+    from platforms.linked_account_sync import upsert_items
 
     await db.jira_issues.insert_one({
         "id": "100", "user_id": "sched-user", "platform_title": "t", "platform_status": "待辦", "status_category": "new",

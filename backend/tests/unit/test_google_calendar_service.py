@@ -11,7 +11,7 @@ from cryptography.fernet import Fernet
 
 from core.credential_crypto import encrypt_secret
 from core.database import db
-import services.google_calendar as calendar_service
+import services.google.calendar_service as calendar_service
 from crud.schedulable_items import EventIdWrite
 
 

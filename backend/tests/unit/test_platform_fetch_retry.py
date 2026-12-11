@@ -1,7 +1,7 @@
-"""platforms/fetch_errors.py 的抓取重試規則。"""
+"""platforms/platform_fetch_retry.py 的抓取重試規則。"""
 import pytest
 
-from platforms.fetch_errors import NonRetryableError, fetch_with_retry
+from platforms.platform_fetch_retry import NonRetryableError, fetch_with_retry
 
 
 @pytest.mark.asyncio
@@ -44,7 +44,7 @@ async def test_fetch_with_retry_backs_off_exponentially_between_retries(monkeypa
     async def fake_sleep(seconds):
         sleep_calls.append(seconds)
 
-    monkeypatch.setattr("platforms.fetch_errors.asyncio.sleep", fake_sleep)
+    monkeypatch.setattr("platforms.platform_fetch_retry.asyncio.sleep", fake_sleep)
 
     async def fetch():
         raise Exception("一直失敗")
@@ -63,7 +63,7 @@ async def test_fetch_with_retry_does_not_retry_non_retryable_error(monkeypatch):
     async def fake_sleep(seconds):
         sleep_calls.append(seconds)
 
-    monkeypatch.setattr("platforms.fetch_errors.asyncio.sleep", fake_sleep)
+    monkeypatch.setattr("platforms.platform_fetch_retry.asyncio.sleep", fake_sleep)
     call_count = {"n": 0}
 
     async def fetch():

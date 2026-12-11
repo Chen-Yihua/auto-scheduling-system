@@ -2,8 +2,8 @@
 import logging
 
 import httpx
-from platforms.http_errors import fetch_error, unparsable_verify_response, verify_error, verify_request_error
-from platforms.fetch_errors import InvalidResponseError
+from platforms.platform_api_errors import fetch_error, unparsable_verify_response, verify_error, verify_request_error
+from platforms.platform_fetch_retry import InvalidResponseError
 from core.datetimes import to_utc_datetime
 from platforms.base import PlatformAdapter, PlatformUserInfo
 from schemas.github import GitHubIssue

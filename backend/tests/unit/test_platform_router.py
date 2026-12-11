@@ -16,7 +16,7 @@ from core.errors import AppError
 from platforms import PLATFORMS
 from platforms.linked_account_sync import SyncOutcome, SyncResult
 from platforms.github import GITHUB
-from platforms.fetch_errors import InvalidResponseError, NonRetryableError, UpstreamError
+from platforms.platform_fetch_retry import InvalidResponseError, NonRetryableError, UpstreamError
 from tests.unit.sync_fakes import (
     ACCOUNT_ID,
     PAST,

@@ -7,7 +7,7 @@ from core.user_login import get_current_clerk_user
 from crud.manual_task import get_manual_task_by_id, get_subtasks
 from platforms import PLATFORMS
 from routers.manual_task import _calendar_events_to_delete, _delete_task_records
-from services.google_calendar import (
+from services.google.calendar_service import (
     get_free_slots_for_user,
     create_calendar_events_for_scheduled_tasks,
     delete_calendar_events,

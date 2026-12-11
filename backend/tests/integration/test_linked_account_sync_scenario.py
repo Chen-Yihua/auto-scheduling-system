@@ -11,7 +11,7 @@ import platforms.github as github_platform
 from core.credential_crypto import SecretDecryptError, encrypt_secret
 from core.database import db
 from main import app
-from platforms.fetch_errors import NonRetryableError
+from platforms.platform_fetch_retry import NonRetryableError
 from tests.integration.platform_http_fakes import skip_retry_delay
 
 USER_ID = "test_user_123"

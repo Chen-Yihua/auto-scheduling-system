@@ -10,7 +10,7 @@ from crud.linked_account import (
     update_linked_account_by_clerk_id,
 )
 from core.credential_crypto import encrypt_secret, decrypt_secret
-from platforms.fetch_errors import NonRetryableError
+from platforms.platform_fetch_retry import NonRetryableError
 from schemas.linked_account import LinkedAccountCreate
 
 pytestmark = pytest.mark.usefixtures("no_sync_after_link")

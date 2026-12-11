@@ -15,7 +15,7 @@ from main import app
 from platforms.github import GITHUB
 from platforms.jira import JIRA
 from platforms.moodle import MOODLE
-from platforms.fetch_errors import NonRetryableError
+from platforms.platform_fetch_retry import NonRetryableError
 from tests.integration.platform_http_fakes import skip_retry_delay
 
 SECRET = "scheduler-test-secret"

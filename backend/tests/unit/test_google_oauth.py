@@ -1,4 +1,4 @@
-"""services/google_oauth.py：用 refresh_token 向 Google 換新 access_token。"""
+"""services/google/oauth.py：用 refresh_token 向 Google 換新 access_token。"""
 import json
 import logging
 
@@ -6,7 +6,7 @@ import httpx
 import pytest
 from pymongo.errors import PyMongoError
 
-import services.google_oauth as google_oauth
+import services.google.oauth as google_oauth
 from core.credential_crypto import decrypt_secret, encrypt_secret
 from core.database import db
 from core.errors import status_for_error_code
@@ -34,7 +34,7 @@ async def test_refresh_google_token_logs_info_on_success(monkeypatch, caplog):
     await _store_tokens(refresh_token="old-refresh-token")
     requests = mock_http(monkeypatch, httpx.Response(200, json={"access_token": "new-token"}))
 
-    with caplog.at_level(logging.INFO, logger="services.google_oauth"):
+    with caplog.at_level(logging.INFO, logger="services.google.oauth"):
         token = await google_oauth.refresh_google_calendar_token(USER)
 
     assert token == "new-token"

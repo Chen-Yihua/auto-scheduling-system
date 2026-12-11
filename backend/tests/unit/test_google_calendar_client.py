@@ -1,8 +1,8 @@
-"""services/google_calendar_client.py 送給 Google 的請求與回應處理，不實際連線。"""
+"""services/google/calendar_client.py 送給 Google 的請求與回應處理，不實際連線。"""
 import pytest
 import httpx
 
-import services.google_calendar_client as gcal
+import services.google.calendar_client as gcal
 from tests.http_mock import mock_http
 
 

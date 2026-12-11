@@ -20,7 +20,7 @@ from crud.linked_account import find_linked_account
 from platforms import PLATFORMS
 from platforms.linked_account_sync import SyncOutcome, SyncResult, read_items, sync_account
 from platforms.base import PlatformAdapter
-from platforms.fetch_errors import InvalidResponseError, NonRetryableError, UpstreamError, fetch_error_code
+from platforms.platform_fetch_retry import InvalidResponseError, NonRetryableError, UpstreamError, fetch_error_code
 
 logger = logging.getLogger(__name__)
 

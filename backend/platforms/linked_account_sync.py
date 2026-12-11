@@ -17,7 +17,7 @@ from typing import Optional
 from core.credential_crypto import SecretDecryptError, decrypt_secret
 from core import database
 from platforms.base import PlatformAdapter
-from platforms.fetch_errors import fetch_error_code, fetch_with_retry
+from platforms.platform_fetch_retry import fetch_error_code, fetch_with_retry
 
 logger = logging.getLogger(__name__)
 

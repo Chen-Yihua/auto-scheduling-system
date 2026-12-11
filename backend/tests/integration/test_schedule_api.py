@@ -418,7 +418,7 @@ def _google_error_response(status_code: int, reason: str | None = None) -> httpx
 
 async def _confirm_with_google_write_result(monkeypatch, write_result, tasks=None, scheduled=None):
     """建議快照裡有 manual:t1；寫入 Google 時照 write_result（回傳值或要丟的例外）。"""
-    import services.google_calendar as google_calendar_service
+    import services.google.calendar_service as google_calendar_service
 
     tasks = tasks or [{"id": "manual:t1", "title": "任務一", "priority": "High", "status": "To Do",
                        "due_date": None, "calendar_event_id": None}]
@@ -506,7 +506,7 @@ async def test_confirm_reports_external_item_deleted_meanwhile_as_failed_and_del
     確認排程期間外部項目被刪除，寫回事件 id 時找不到 → 確認仍回 200，這一項列在 failed（任務已不存在）、剛建立的事件被刪掉。
     issue-221-overlap-confirm AC16 取代原本「找不到也算成功」的行為：那會在 Google 上留下沒有任務記錄的事件。
     """
-    import services.google_calendar as google_calendar_service
+    import services.google.calendar_service as google_calendar_service
 
     deleted = []
 
@@ -886,7 +886,7 @@ async def test_issue_218_confirm_race_ac3_calendar_event_id_is_the_only_google_e
     資料庫裡任務的 calendar_event_id 就是那個事件的編號。
     """
     from core.database import db
-    import services.google_calendar as google_calendar
+    import services.google.calendar_service as google_calendar
 
     slots = [{"start": "2030-01-01T09:00:00Z", "end": "2030-01-01T10:00:00Z"}]
     await db.manual_tasks.insert_one({
@@ -929,7 +929,7 @@ async def _seed_two_manual_tasks():
 
 def _fake_google(monkeypatch, on_first_create=None):
     """假的 Google：記下每次建立（標題與時段）與刪除（事件編號）；建立的事件編號依序是 event-1、event-2…。"""
-    import services.google_calendar as google_calendar
+    import services.google.calendar_service as google_calendar
 
     slots = [{"start": "2030-01-01T09:00:00Z", "end": "2030-01-01T12:00:00Z"}]
     state = {"created": [], "times": [], "deleted": []}

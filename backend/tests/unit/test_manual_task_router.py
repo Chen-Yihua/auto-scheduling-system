@@ -702,7 +702,7 @@ import asyncio
 from core.errors import status_for_error_code
 from core.errors import ConflictError, ExternalServiceError, ReauthRequiredError
 from pymongo.errors import PyMongoError
-import services.google_calendar as calendar_service
+import services.google.calendar_service as calendar_service
 
 
 async def _delete(task_id):

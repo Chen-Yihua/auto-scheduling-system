@@ -1,6 +1,6 @@
 """
 外部服務（GitHub、Jira、Moodle、Google）的錯誤要對應到哪個 error_code、給使用者看什麼說明，各服務共用這裡的規則。
-每個服務的錯誤回應怎麼看出「限流」「憑證被拒」由各自的檔案判斷（platforms/http_errors.py、services/google_errors.py、platforms/moodle.py）。
+每個服務的錯誤回應怎麼看出「限流」「憑證被拒」由各自的檔案判斷（platforms/platform_api_errors.py、services/google/api_errors.py、platforms/moodle.py）。
 """
 from collections.abc import Mapping
 

@@ -3,11 +3,11 @@ import httpx
 import pytest
 
 import routers.google_calendar as google_calendar_router
-import services.google_calendar_client as gcal
-import services.google_oauth as google_oauth
+import services.google.calendar_client as gcal
+import services.google.oauth as google_oauth
 from core.credential_crypto import encrypt_secret
 from core.database import db
-from services import google_api_urls
+from services.google import api_urls
 from tests.http_mock import mock_http
 from unittest.mock import MagicMock
 
@@ -18,11 +18,11 @@ OAUTH = "https://oauth2.googleapis.com"
 
 def _urls() -> dict[str, str]:
     return {
-        "calendarList": google_api_urls.calendar_list_url(),
-        "freeBusy": google_api_urls.freebusy_url(),
-        "events": google_api_urls.events_url("cal-1"),
-        "event": google_api_urls.event_url("cal-1", "ev-1"),
-        "token": google_api_urls.token_url(),
+        "calendarList": api_urls.calendar_list_url(),
+        "freeBusy": api_urls.freebusy_url(),
+        "events": api_urls.events_url("cal-1"),
+        "event": api_urls.event_url("cal-1", "ev-1"),
+        "token": api_urls.token_url(),
     }
 
 
@@ -39,7 +39,7 @@ def test_AC1_設定_GOOGLE_API_BASE_URL_時所有網址改送到該位址_路徑
 
 def test_AC1_網址結尾的斜線不會變成雙斜線(monkeypatch):
     monkeypatch.setenv("GOOGLE_API_BASE_URL", FAKE + "/")
-    assert google_api_urls.token_url() == f"{FAKE}/token"
+    assert api_urls.token_url() == f"{FAKE}/token"
 
 
 def test_AC2_沒設定_GOOGLE_API_BASE_URL_時送到真的_Google(monkeypatch):
@@ -55,7 +55,7 @@ def test_AC2_沒設定_GOOGLE_API_BASE_URL_時送到真的_Google(monkeypatch):
 
 def test_AC2_設成空字串視為沒設定(monkeypatch):
     monkeypatch.setenv("GOOGLE_API_BASE_URL", "")
-    assert google_api_urls.token_url() == f"{OAUTH}/token"
+    assert api_urls.token_url() == f"{OAUTH}/token"
 
 
 @pytest.mark.asyncio

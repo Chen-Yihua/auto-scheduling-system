@@ -7,7 +7,7 @@ import platforms.linked_account_sync as linked_account_sync
 from core.database import db
 from platforms.linked_account_sync import SyncOutcome, sync_account
 from platforms.github import GITHUB
-from platforms.fetch_errors import NonRetryableError
+from platforms.platform_fetch_retry import NonRetryableError
 from tests.unit.sync_fakes import (
     ACCOUNT_ID,
     PAST,

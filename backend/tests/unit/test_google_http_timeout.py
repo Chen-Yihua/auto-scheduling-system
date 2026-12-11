@@ -4,11 +4,11 @@ import json
 import httpx
 import pytest
 
-import services.google_oauth as google_oauth
+import services.google.oauth as google_oauth
 from core.credential_crypto import encrypt_secret
 from core.database import db
 import routers.google_calendar as google_calendar_router
-import services.google_calendar_client as gcal
+import services.google.calendar_client as gcal
 from tests.http_mock import mock_http
 from unittest.mock import MagicMock
 

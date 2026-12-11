@@ -15,7 +15,7 @@ from schemas.linked_account import LinkedAccountCreate
 MODULES_CONVERTED_TO_LOGGING = [
     "crud/linked_account.py",
     "crud/google_tokens.py",
-    "services/google_calendar.py",
+    "services/google/calendar_service.py",
     "crud/manual_task.py",
     "platforms/moodle.py",
     "routers/google_calendar.py",
@@ -113,7 +113,7 @@ def test_setup_logging_keeps_selenium_loggers_at_info_but_not_others(monkeypatch
     try:
         logging.getLogger("selenium.webdriver.remote.remote_connection").debug("remote-debug-marker")
         logging.getLogger("selenium.webdriver.common.service").debug("service-debug-marker")
-        logging.getLogger("platforms.fetch_errors").debug("other-debug-marker")
+        logging.getLogger("platforms.platform_fetch_retry").debug("other-debug-marker")
         stderr = capsys.readouterr().err
     finally:
         monkeypatch.setenv("LOG_LEVEL", "INFO")

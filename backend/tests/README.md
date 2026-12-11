@@ -36,7 +36,7 @@ pytest                     # 全部（CI 用這個）
 
 | 模組 | crud / 邏輯 | router | api | 其他 |
 |---|---|---|---|---|
-| github / jira / moodle | ✅（`_platform`） | ✅（共用 `test_platform_router.py`） | ✅（另有三個平台共用的 `test_platform_sync_api.py`） | `test_linked_account_sync.py`（同步流程與同時同步）、`test_linked_account_sync_items.py`（平台項目讀寫）、`test_fetch_errors.py`（抓取重試）、`test_platform_datetimes_scenario.py` |
+| github / jira / moodle | ✅（`_platform`） | ✅（共用 `test_platform_router.py`） | ✅（另有三個平台共用的 `test_platform_sync_api.py`） | `test_linked_account_sync.py`（同步流程與同時同步）、`test_linked_account_sync_items.py`（平台項目讀寫）、`test_platform_fetch_retry.py`（抓取重試）、`test_platform_datetimes_scenario.py` |
 | 定時同步 | — | ✅（`test_scheduled_sync_router.py`） | ✅ | |
 | google calendar | ✅（`test_google_tokens.py`） | ✅ | ✅ | `test_google_calendar_service.py`、`_client` |
 | schedule | ✅（`test_scheduler.py`） | ✅ | ✅ | `_scenario` |
@@ -66,7 +66,7 @@ pytest                     # 全部（CI 用這個）
 1. **MongoDB**：測 crud 這類直接讀寫資料庫的函式，用 conftest 換好的記憶體資料庫（mongomock）：準備資料就 `insert_one` 進去，檢查結果就從資料庫讀回來。
    只有記憶體資料庫做不出來的情況，才用 `monkeypatch` 換掉 collection 的方法：資料庫錯誤（例如 `ServerSelectionTimeoutError`）、要在特定時間點撞到另一個請求（例如 `DuplicateKeyError`）、確認某個操作沒有發生。
    測 router、service 這類上一層的函式時，可以把 crud 函式換成回傳固定值的假函式；要讀寫的資料只有一兩筆時（例如 Google token），直接放進記憶體資料庫通常更簡單。
-2. **GitHub、Jira、Google、Discord 這類 HTTP 服務**：測送出的請求與回應處理的函式（例如 `platforms/github.py`、`services/google_calendar_client.py`）用 `tests/http_mock.py` 的 `mock_http`。它讓程式照常建立 `httpx.AsyncClient`，只換掉送出請求的那一段，回傳收到的請求給測試檢查網址、參數、header、timeout。不要自己寫假的 client 類別。測上一層的函式時，直接把這些函式換成回傳固定值或丟例外的假函式。
+2. **GitHub、Jira、Google、Discord 這類 HTTP 服務**：測送出的請求與回應處理的函式（例如 `platforms/github.py`、`services/google/calendar_client.py`）用 `tests/http_mock.py` 的 `mock_http`。它讓程式照常建立 `httpx.AsyncClient`，只換掉送出請求的那一段，回傳收到的請求給測試檢查網址、參數、header、timeout。不要自己寫假的 client 類別。測上一層的函式時，直接把這些函式換成回傳固定值或丟例外的假函式。
 3. **Moodle（Selenium）**：換掉 `webdriver.Chrome` 或 `_login_to_moodle`。
 4. **Gemini**：換掉 `client.models.generate_content`（PR 摘要是 `client.aio.models.generate_content`）。
 5. **登入（Clerk）**：用 `logged_in_user` fixture。只有測 JWT 驗證本身（`test_user_login.py`）才自己簽 token。

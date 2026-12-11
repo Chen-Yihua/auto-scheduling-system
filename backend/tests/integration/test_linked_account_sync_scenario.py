@@ -6,12 +6,12 @@ import pytest_asyncio
 from httpx import AsyncClient
 from httpx._transports.asgi import ASGITransport
 
-import platforms.account_sync as account_sync
+import platforms.linked_account_sync as linked_account_sync
 import platforms.github as github_platform
 from core.crypto import SecretDecryptError, encrypt_secret
 from core.database import db
 from main import app
-from platforms.sync import NonRetryableError
+from platforms.fetch_errors import NonRetryableError
 from tests.integration.platform_http_fakes import skip_retry_delay
 
 USER_ID = "test_user_123"
@@ -96,7 +96,7 @@ async def test_link_sync_with_undecryptable_credentials_records_nothing(monkeypa
     def fail_decrypt(value):
         raise SecretDecryptError("encrypted with another key")
 
-    monkeypatch.setattr(account_sync, "decrypt_secret", fail_decrypt)
+    monkeypatch.setattr(linked_account_sync, "decrypt_secret", fail_decrypt)
 
     res = await _request("POST", "/users/me/linked-accounts/", json=GITHUB_PAYLOAD)
 

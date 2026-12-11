@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from unittest.mock import MagicMock
 
 import platforms.moodle as moodle_crud
-from platforms.sync import NonRetryableError
+from platforms.fetch_errors import NonRetryableError
 
 
 @pytest.fixture(autouse=True)
@@ -431,7 +431,7 @@ def test_login_to_moodle_redirect_message_without_host_uses_path_only(monkeypatc
 async def test_moodle_fetch_items_selenium_errors_are_retryable_upstream_errors(monkeypatch, error, error_code):
     """AC7：Selenium 逾時是 UPSTREAM_TIMEOUT、其他 WebDriver 錯誤是 UPSTREAM_ERROR，都可重試、不算憑證失效。"""
     from selenium.common.exceptions import TimeoutException, WebDriverException
-    from platforms.sync import UpstreamError
+    from platforms.fetch_errors import UpstreamError
 
     def fake_fetch(username, password):
         raise TimeoutException("wait timed out") if error == "timeout" else WebDriverException("chrome crashed")

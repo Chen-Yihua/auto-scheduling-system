@@ -2,7 +2,7 @@ import httpx
 import pytest
 from datetime import datetime, timezone
 import platforms.github as github_mod
-from platforms.sync import InvalidResponseError, NonRetryableError, UpstreamError
+from platforms.fetch_errors import InvalidResponseError, NonRetryableError, UpstreamError
 from core.errors import AppError
 from tests.http_mock import mock_http
 

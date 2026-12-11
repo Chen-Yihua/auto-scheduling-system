@@ -68,7 +68,7 @@ def no_sync_after_link(monkeypatch):
     連結後的同步本身由 integration/test_linked_account_sync_scenario.py 負責。
     """
     import crud.linked_account as linked_account_crud
-    from platforms.account_sync import SyncOutcome, SyncResult
+    from platforms.linked_account_sync import SyncOutcome, SyncResult
 
     calls = []
 

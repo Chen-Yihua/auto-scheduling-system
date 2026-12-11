@@ -19,7 +19,7 @@ from selenium.webdriver.chrome.options import Options
 from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
 
-from platforms.sync import NonRetryableError, UpstreamError
+from platforms.fetch_errors import NonRetryableError, UpstreamError
 from platforms.base import PlatformAdapter
 from schemas.moodle import MoodleAssignment
 

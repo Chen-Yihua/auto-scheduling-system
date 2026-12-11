@@ -12,7 +12,7 @@ from crud.linked_account import (
     get_linked_accounts_by_clerk_id,
     delete_linked_account_by_id,
 )
-from platforms.sync import NonRetryableError
+from platforms.fetch_errors import NonRetryableError
 from schemas.linked_account import LinkedAccountCreate
 
 

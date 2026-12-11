@@ -113,7 +113,7 @@ def test_setup_logging_keeps_selenium_loggers_at_info_but_not_others(monkeypatch
     try:
         logging.getLogger("selenium.webdriver.remote.remote_connection").debug("remote-debug-marker")
         logging.getLogger("selenium.webdriver.common.service").debug("service-debug-marker")
-        logging.getLogger("platforms.sync").debug("other-debug-marker")
+        logging.getLogger("platforms.fetch_errors").debug("other-debug-marker")
         stderr = capsys.readouterr().err
     finally:
         monkeypatch.setenv("LOG_LEVEL", "INFO")

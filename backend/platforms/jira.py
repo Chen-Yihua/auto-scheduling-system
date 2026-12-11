@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 from platforms.http_errors import fetch_error, unparsable_verify_response, verify_error, verify_request_error
-from platforms.sync import InvalidResponseError
+from platforms.fetch_errors import InvalidResponseError
 from core.datetimes import to_utc_datetime
 from platforms.base import PlatformAdapter, PlatformUserInfo
 from schemas.jira import JiraIssue

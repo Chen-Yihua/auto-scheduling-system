@@ -17,9 +17,9 @@ from core.rate_limit import limiter
 from core.security import get_current_clerk_user
 from crud.linked_account import find_linked_account
 from platforms import PLATFORMS
-from platforms.account_sync import SyncOutcome, SyncResult, sync_account
+from platforms.linked_account_sync import SyncOutcome, SyncResult, read_items, sync_account
 from platforms.base import PlatformAdapter
-from platforms.sync import InvalidResponseError, NonRetryableError, UpstreamError, fetch_error_code, read_items
+from platforms.fetch_errors import InvalidResponseError, NonRetryableError, UpstreamError, fetch_error_code
 
 logger = logging.getLogger(__name__)
 

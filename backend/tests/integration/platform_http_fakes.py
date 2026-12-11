@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import httpx
 
-import platforms.sync as platform_sync
+import platforms.fetch_errors as fetch_errors
 from core.crypto import encrypt_secret
 from core.database import db
 
@@ -16,7 +16,7 @@ def skip_retry_delay(monkeypatch):
     async def no_sleep(seconds):
         pass
 
-    monkeypatch.setattr(platform_sync, "asyncio", SimpleNamespace(sleep=no_sleep))
+    monkeypatch.setattr(fetch_errors, "asyncio", SimpleNamespace(sleep=no_sleep))
 
 
 async def link_account(platform: str, fields: dict):

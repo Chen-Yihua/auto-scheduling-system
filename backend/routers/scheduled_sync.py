@@ -12,7 +12,7 @@ from core import database
 from core.errors import AppError
 from core.rate_limit import limiter
 from platforms import PLATFORMS
-from platforms.account_sync import SyncOutcome, sync_account
+from platforms.linked_account_sync import SyncOutcome, sync_account
 from schemas.scheduled_sync import ScheduledSyncResult
 
 logger = logging.getLogger(__name__)

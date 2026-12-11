@@ -1,5 +1,6 @@
 """
-同步一個使用者在一個平台的項目，並記下同步結果。定時同步、立即同步、連結帳號後的同步都呼叫 sync_account。
+同步一個使用者在一個連結帳號（GitHub、Jira、Moodle）的項目，並記下同步結果；也負責平台項目在資料庫的讀寫。
+定時同步、立即同步、連結帳號後的同步都呼叫 sync_account。
 
 同一個帳號同時有兩次同步時，以比較晚開始抓資料的那次為準：抓資料時不上鎖，
 寫入前先拿 linkedAccounts 上的鎖，再比對已存的開始時間，比較早開始的那次就放棄。
@@ -16,7 +17,7 @@ from typing import Optional
 from core.crypto import SecretDecryptError, decrypt_secret
 from core import database
 from platforms.base import PlatformAdapter
-from platforms.sync import delete_missing_items, fetch_error_code, fetch_with_retry, upsert_items
+from platforms.fetch_errors import fetch_error_code, fetch_with_retry
 
 logger = logging.getLogger(__name__)
 
@@ -186,3 +187,50 @@ async def sync_account(platform: PlatformAdapter, user_id: str) -> SyncResult:
             {"_id": account_id, "sync_lock_owner": owner},
             {"$unset": {"sync_lock_owner": "", "sync_lock_until": ""}},
         )
+
+
+async def upsert_items(
+    collection, user_id: str, id_field: str, items: list[dict], now: datetime, platform: PlatformAdapter,
+) -> list[dict]:
+    """
+    寫入抓到的項目，回傳寫入的內容（去掉重複 id、跳過的項目）。
+    只 $set 平台回傳的欄位，使用者設定的欄位（priority、done 等）才不會被覆蓋。
+
+    完成狀態（ADR 0006）：
+    - 資料庫裡沒有、平台上已經完成的項目不寫入：沒有平台完成時間的項目會被記成同步當下才完成，統計會暴增。
+    - 平台完成、沒給完成時間：保留資料庫已有的 platform_completed_at，沒有就記這次同步的時間。
+    - 平台未完成：platform_completed_at 一律是 None。
+    """
+    # 翻頁期間資料有變動時，同一個項目可能出現在兩頁；保留最後一次的內容
+    unique = list({item[id_field]: item for item in items}.values())
+    existing = {doc[id_field]: doc for doc in await collection.find({"user_id": user_id}).to_list(length=None)}
+
+    written = []
+    for item in unique:
+        old = existing.get(item[id_field])
+        done = platform.is_done(item)
+        if old is None and done:
+            continue
+        doc = {**item, "user_id": user_id, "synced_at": now}
+        # Moodle 沒有平台完成狀態，也沒有這個欄位
+        if "platform_completed_at" in item:
+            if not done:
+                doc["platform_completed_at"] = None
+            elif item["platform_completed_at"] is None:
+                doc["platform_completed_at"] = (old or {}).get("platform_completed_at") or now
+        await collection.update_one({"user_id": user_id, id_field: item[id_field]}, {"$set": doc}, upsert=True)
+        written.append(doc)
+    return written
+
+
+async def delete_missing_items(collection, user_id: str, id_field: str, current_ids: list) -> None:
+    """清掉平台上已不存在的項目，否則畫面會一直顯示早就被刪掉的項目。"""
+    await collection.delete_many({"user_id": user_id, id_field: {"$nin": current_ids}})
+
+
+async def read_items(collection, user_id: str) -> list[dict]:
+    docs = await collection.find({"user_id": user_id}).to_list(length=None)
+    # _id 是 MongoDB 的 ObjectId，不能轉成 JSON
+    for doc in docs:
+        doc.pop("_id", None)
+    return docs

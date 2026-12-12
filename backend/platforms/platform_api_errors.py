@@ -10,7 +10,14 @@ import socket
 import httpx
 
 from core.errors import AppError
-from core.upstream_errors import request_error_code, retry_after_header, upstream_detail, upstream_error_code
+from core.upstream_errors import (
+    MAX_RATE_LIMIT_WAIT_SECONDS,
+    request_error_code,
+    retry_after_header,
+    retry_after_seconds,
+    upstream_detail,
+    upstream_error_code,
+)
 from platforms.platform_fetch_retry import NonRetryableError, UpstreamError
 
 logger = logging.getLogger(__name__)
@@ -32,7 +39,7 @@ def _is_rate_limited(response: httpx.Response) -> bool:
 
 def fetch_error(response: httpx.Response, label: str, *, not_found_detail: str | None = None) -> Exception:
     """
-    抓項目時的非 200 回應。只有 5xx 會重試。
+    抓項目時的非 200 回應。5xx 會重試；限流照對方的 Retry-After 延後重試，其他不重試。
     not_found_detail 有給時，404 代表已存的網域失效，算憑證被拒（Jira）。
     """
     status = response.status_code
@@ -46,7 +53,12 @@ def fetch_error(response: httpx.Response, label: str, *, not_found_detail: str |
         stored_credentials=True,
     )
     headers = retry_after_header(response.headers) if rate_limited else {}
-    # 限流（429、403）也不重試：重試只隔 1 秒，等不到對方要求的時間，只會多用掉一次額度
+    if rate_limited:
+        wait = retry_after_seconds(response.headers)
+        # 沒給秒數時不重試：GitHub 文件要求等到額度重置或至少 1 分鐘，比 MAX_RATE_LIMIT_WAIT_SECONDS 長
+        if wait is not None and wait <= MAX_RATE_LIMIT_WAIT_SECONDS:
+            return UpstreamError(message, error_code=error_code, headers=headers, retry_after=wait)
+        return NonRetryableError(message, error_code=error_code, headers=headers)
     if status < 500:
         return NonRetryableError(message, error_code=error_code, detail=not_found_detail if domain_gone else None, headers=headers)
     return UpstreamError(message, error_code=error_code, headers=headers)

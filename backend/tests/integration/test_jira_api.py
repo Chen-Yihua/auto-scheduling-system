@@ -98,7 +98,7 @@ JIRA_FETCH_CASES = [
 @pytest.mark.asyncio
 @pytest.mark.parametrize("outcome, attempts, status_code, error_code, _", JIRA_FETCH_CASES)
 async def test_jira_fetch_error_without_cached_data(monkeypatch, logged_in_user, outcome, attempts, status_code, error_code, _):
-    """AC28：POST /jira/sync 沒有舊資料時，每種 Jira 錯誤的嘗試次數（只有 5xx、連不上、逾時會重試），狀態碼照 error_code 查表；detail 不帶 Jira 回應原文；429 只送 1 次見 rate-limit-no-retry AC1。"""
+    """AC28：POST /jira/sync 沒有舊資料時，每種 Jira 錯誤的嘗試次數（只有 5xx、連不上、逾時，以及限流帶 10 秒內的 Retry-After 會重試），狀態碼照 error_code 查表；detail 不帶 Jira 回應原文；限流帶 10 秒內的 Retry-After 才重試。"""
     await link_account("jira", {"apiKey": "jira-key", "domain": "team.atlassian.net"})
     await reset_items(database.db.jira_issues, None)
     skip_retry_delay(monkeypatch)

@@ -104,19 +104,20 @@ backend/
 
 重試：
 
-- 抓外部平台（GitHub、Jira、Moodle）的資料：平台回 5xx、Moodle 爬取失敗、連不上、逾時時重試，總共最多 2 次（`platforms/platform_fetch_retry.py`）。定時同步、立即同步、連結帳號後的同步都經過這裡。
-- 呼叫 Google Calendar API：Google 回 5xx、連不上時重試，總共最多 3 次；逾時不重試（`services/google/calendar_client.py`）。建立事件時由後端產生事件 id，重試不會多建一個。Google 的 access_token 過期時，換新後再呼叫一次，這是換新憑證，不算重試。
+- 抓外部平台（GitHub、Jira、Moodle）的資料：平台回 5xx、Moodle 爬取失敗、連不上、逾時時重試，總共最多 2 次（`platforms/platform_fetch_retry.py`）。限流時只有對方給了 10 秒內的 `Retry-After` 才等那麼久再重試；沒給秒數時不重試，因為 GitHub 要求等到額度重置或至少 1 分鐘。定時同步、立即同步、連結帳號後的同步都經過這裡。
+- 呼叫 Google Calendar API：Google 回 5xx、限流、連不上時重試，總共最多 3 次；逾時、用量上限（`quotaExceeded`、`dailyLimitExceeded`）不重試（`services/google/calendar_client.py`）。限流時照 `Retry-After` 等，沒給時照 Google 的建議用指數退避，要等超過 10 秒就不重試。建立事件時由後端產生事件 id，重試不會多建一個。Google 的 access_token 過期時，換新後再呼叫一次，這是換新憑證，不算重試。
 - Gemini、Clerk 的呼叫，後端不重試。
 - 前端（`frontend/utils/fetchRetry.ts`）總共最多送 3 次：
   - GET 和帶 `Idempotency-Key` 的 POST：沒有收到回應、Cloud Run 回沒有 `error_code` 的 502/503/504，或 `error_code` 是 `SERVICE_UNAVAILABLE`、`UPSTREAM_TIMEOUT` 時重送。
   - 設了 `resendSafe` 的 POST（立即同步）：只在沒有收到回應、Cloud Run 回沒有 `error_code` 的 502/503/504 時重送。後端已經重試過平台，前端再重送會讓次數相乘。
+  - 以上請求被限流（429）時，`Retry-After` 在 10 秒內就等那麼久再重送；沒給或超過 10 秒不重送。
 - 定時同步由 GitHub Actions 呼叫，Cloud Run 回暫時性錯誤時 `curl --retry` 再試 2 次（`.github/workflows/scheduled-sync.yml`）。
 
 - 所有層（routers、crud、services、platforms）都丟 `core/errors.py` 的例外，不用 `HTTPException`，由 `core/exception_handlers.py` 轉成 `{"detail", "error_code"}` 的回應。
 - 丟例外時只選 `error_code`，照 [ADR 0005](../docs/decisions/0005-merge-api-error-codes.md) 的對照表選原因：類別的預設 `error_code` 不是實際原因時，建構時用 `error_code=` 指定。狀態碼一律由 `core/errors.py` 的對照表決定，丟例外的地方不指定；新增原因時同時更新對照表與 ADR 0005，對照表沒有的 `error_code` 會被當成 500 `INTERNAL_ERROR`。`detail` 只能是固定的文字或使用者自己送出、非機密的值，第三方回應原文只記 log。
 - 外部服務的錯誤用 `core/upstream_errors.py` 的 `upstream_error_code`（錯誤回應）、`request_error_code`（連不上、逾時）決定 `error_code`，`upstream_detail` 產生說明；各平台只判斷是不是限流、是不是憑證被拒，不為單一平台新增 `error_code`。限流時用 `retry_after_header` 帶出對方的 `Retry-After`（`headers=`）。
 - 資料庫錯誤、Redis 錯誤和未預期的例外不用自己 `try/except`，由全域 handler 處理：資料庫連不上與 Redis 故障回 503，其他資料庫錯誤與未預期的例外回 500。
-- 重送原則：只有暫時性錯誤（沒有回應、逾時、依賴暫時不能用）才重送，重送多少次都不會成功的錯誤（4xx、程式錯誤）不重送；遵守限流，不在限流時重送，對方給了 `Retry-After` 就至少等那麼久。同步呼叫（前端呼叫本後端）每次總共最多 3 次；之後新增非同步工作時，每個工作總共最多 5 次。後端呼叫外部平台的重試另見 `platforms/platform_fetch_retry.py`。
+- 重送原則：只有暫時性錯誤（沒有回應、逾時、依賴暫時不能用）才重送，重送多少次都不會成功的錯誤（4xx、程式錯誤）不重送；限流時延後重送：對方給了 `Retry-After` 就至少等那麼久，要等超過 10 秒（`core/upstream_errors.py` 的 `MAX_RATE_LIMIT_WAIT_SECONDS`）就不重送，回 429 讓使用者稍後再試。同步呼叫（前端呼叫本後端）每次總共最多 3 次；之後新增非同步工作時，每個工作總共最多 5 次。後端呼叫外部平台的重試另見 `platforms/platform_fetch_retry.py`。
 
 ---
 

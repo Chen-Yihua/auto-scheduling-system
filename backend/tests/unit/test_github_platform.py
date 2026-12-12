@@ -211,7 +211,7 @@ def test_github_is_done_reads_platform_status():
 ], ids=["403-remaining-0", "403-retry-after", "403-secondary", "429", "401", "403-no-rate-limit",
         "400", "404", "500", "other-4xx", "3xx"])
 async def test_fetch_github_classifies_error_responses(monkeypatch, status_code, headers, body, retryable, error_code):
-    """AC5、AC6：GitHub 的錯誤回應依需求 5 分成可否重試與 error_code；只有 REAUTH_REQUIRED 算憑證失效；429 不重試見 rate-limit-no-retry AC1。"""
+    """AC5、AC6：GitHub 的錯誤回應依需求 5 分成可否重試與 error_code；只有 REAUTH_REQUIRED 算憑證失效；限流帶 10 秒內的 Retry-After 才重試，見 test_fetch_github_rate_limit_retries_only_when_wait_is_short。"""
     mock_http(monkeypatch, httpx.Response(status_code, headers=headers, json=body))
 
     with pytest.raises((NonRetryableError, UpstreamError)) as exc_info:
@@ -278,3 +278,18 @@ async def test_fetch_github_userinfo_connection_error(monkeypatch):
     with pytest.raises(AppError) as exc_info:
         await github_mod.fetch_github_userinfo("token123")
     assert exc_info.value.error_code == "UPSTREAM_ERROR"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retry_after, retried", [("5", True), ("10", True), ("11", False)])
+async def test_fetch_github_rate_limit_retries_only_when_wait_is_short(monkeypatch, retry_after, retried):
+    """限流帶 Retry-After：10 秒內 → 可重試，帶著要等的秒數；超過 10 秒 → 不重試，直接回 429。"""
+    mock_http(monkeypatch, httpx.Response(429, headers={"retry-after": retry_after}, json={"message": "too many"}))
+
+    with pytest.raises((NonRetryableError, UpstreamError)) as exc_info:
+        await github_mod.fetch_github_user_issues("fake_token")
+
+    assert isinstance(exc_info.value, UpstreamError if retried else NonRetryableError)
+    assert exc_info.value.error_code == "RATE_LIMITED"
+    if retried:
+        assert exc_info.value.retry_after == int(retry_after)

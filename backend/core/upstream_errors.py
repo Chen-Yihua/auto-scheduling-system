@@ -6,15 +6,24 @@ from collections.abc import Mapping
 
 import httpx
 
+# 限流時最多等這麼久再重送；要等更久就不重送，回 429 讓使用者稍後再試，不讓使用者一直等
+MAX_RATE_LIMIT_WAIT_SECONDS = 10
 
-def retry_after_header(upstream_headers: Mapping[str, str]) -> dict[str, str]:
+
+def retry_after_seconds(upstream_headers: Mapping[str, str]) -> int | None:
     """
-    外部回應的 Retry-After 是非負整數秒數時原樣轉送；日期格式或其他值不帶。
+    外部回應的 Retry-After 是非負整數秒數時回傳秒數；沒有、日期格式或其他值回 None。
     不從 x-ratelimit-reset 等 header 換算：要依賴伺服器時鐘，換算錯了反而誤導呼叫者。
     upstream_headers 要能不分大小寫查詢（例如 httpx.Headers）。
     """
     value = (upstream_headers.get("retry-after") or "").strip()
-    return {"Retry-After": value} if value.isascii() and value.isdigit() else {}
+    return int(value) if value.isascii() and value.isdigit() else None
+
+
+def retry_after_header(upstream_headers: Mapping[str, str]) -> dict[str, str]:
+    """外部回應的 Retry-After 是非負整數秒數時原樣轉送給呼叫者；其他值不帶。"""
+    seconds = retry_after_seconds(upstream_headers)
+    return {} if seconds is None else {"Retry-After": str(seconds)}
 
 
 def upstream_error_code(status: int, *, rate_limited: bool, credentials_rejected: bool, stored_credentials: bool) -> str:

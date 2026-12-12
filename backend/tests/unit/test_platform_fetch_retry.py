@@ -107,3 +107,22 @@ async def test_fetch_with_retry_does_not_retry_errors_that_would_fail_again(erro
         await fetch_with_retry("u1", fetch, retry_delay_seconds=0)
 
     assert call_count["n"] == 1
+
+
+@pytest.mark.asyncio
+async def test_fetch_with_retry_waits_at_least_retry_after(monkeypatch):
+    """UpstreamError 帶 retry_after（限流）→ 重試前至少等那麼久，不是只等 1 秒。"""
+    sleep_calls = []
+
+    async def fake_sleep(seconds):
+        sleep_calls.append(seconds)
+
+    monkeypatch.setattr("platforms.platform_fetch_retry.asyncio.sleep", fake_sleep)
+
+    async def fetch():
+        raise UpstreamError("限流", error_code="RATE_LIMITED", retry_after=5)
+
+    with pytest.raises(UpstreamError):
+        await fetch_with_retry("u1", fetch, retry_delay_seconds=1.0)
+
+    assert sleep_calls == [5]

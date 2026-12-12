@@ -38,12 +38,23 @@ class NonRetryableError(Exception):
 
 
 class UpstreamError(Exception):
-    """外部平台暫時性的失敗（5xx、Moodle 爬取失敗），會重試；沒有舊資料時 router 依 error_code 回錯誤。message 只記 log。"""
+    """
+    外部平台暫時性的失敗（5xx、Moodle 爬取失敗、要等的時間不長的限流），會重試；沒有舊資料時 router 依 error_code 回錯誤。
+    message 只記 log。retry_after 是對方要求至少等幾秒才重送。
+    """
 
-    def __init__(self, message: str, *, error_code: str = "UPSTREAM_ERROR", headers: dict[str, str] | None = None):
+    def __init__(
+        self,
+        message: str,
+        *,
+        error_code: str = "UPSTREAM_ERROR",
+        headers: dict[str, str] | None = None,
+        retry_after: float | None = None,
+    ):
         super().__init__(message)
         self.error_code = error_code
         self.headers = headers or {}
+        self.retry_after = retry_after
 
 
 class InvalidResponseError(Exception):
@@ -58,6 +69,7 @@ async def fetch_with_retry(
 ) -> list[dict]:
     """
     即時抓資料，暫時性的失敗以指數退避重試：UpstreamError，以及連不上、逾時（httpx 的 TransportError）。
+    UpstreamError 帶 retry_after 時，至少等那麼久。
     其他例外（NonRetryableError、回應無法解析、程式本身的錯誤）重試也一樣，直接往外拋；
     最後仍失敗就把最後一次的例外往外拋，由呼叫端決定要不要退回舊資料。
     """
@@ -75,6 +87,8 @@ async def fetch_with_retry(
             # 最後一次失敗不用再等
             if attempt < max_attempts - 1:
                 delay = retry_delay_seconds * (2 ** attempt)
+                if isinstance(exc, UpstreamError) and exc.retry_after is not None:
+                    delay = max(delay, exc.retry_after)
                 logger.warning(
                     "Live fetch failed for user_id=%s (attempt %d/%d), retrying in %.1fs",
                     user_id, attempt + 1, max_attempts, delay,

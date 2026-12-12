@@ -5,7 +5,9 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from core.datetimes import to_utc_datetime
+from core.upstream_errors import MAX_RATE_LIMIT_WAIT_SECONDS, retry_after_seconds
 from services.google import api_urls
+from services.google.api_errors import is_short_rate_limit
 import httpx
 
 # httpx 預設 5 秒（含 DNS 查詢），DNS 偶爾較慢時第一次呼叫會逾時，所以放寬
@@ -19,10 +21,26 @@ def retry_delay_seconds(attempt: int) -> float:
     return 2**attempt + random.random()
 
 
+def _wait_before_retry(res: httpx.Response, attempt: int) -> float | None:
+    """這個回應要等幾秒再重試；不重試回 None。限流照 Retry-After，沒給時照 Google 建議指數退避，要等太久就不重試。"""
+    if res.status_code >= 500:
+        return retry_delay_seconds(attempt)
+    if not is_short_rate_limit(res):
+        return None
+    wait = retry_after_seconds(res.headers)
+    if wait is None:
+        return retry_delay_seconds(attempt)
+    return wait if wait <= MAX_RATE_LIMIT_WAIT_SECONDS else None
+
+
+async def _sleep(seconds: float) -> None:
+    await asyncio.sleep(seconds)
+
+
 async def _send(method: str, url: str, access_token: str, *, json: Any = None) -> tuple[httpx.Response, bool]:
     """
-    送出請求，Google 回 5xx 或連不上時以指數退避加隨機秒數重試，最多 MAX_ATTEMPTS 次。
-    限流不重試（backend/README.md 的重送原則）；逾時不重試：一次最多等 15 秒，重試會讓使用者等太久，讀取的請求由前端重送。
+    送出請求，Google 回 5xx、限流或連不上時延後重試，最多 MAX_ATTEMPTS 次（等多久見 _wait_before_retry）。
+    逾時不重試：一次最多等 15 秒，重試會讓使用者等太久，讀取的請求由前端重送。
     回傳最後一次的回應，以及這個回應是不是重試後拿到的。
     """
     headers = {"Authorization": f"Bearer {access_token}"}
@@ -36,10 +54,12 @@ async def _send(method: str, url: str, access_token: str, *, json: Any = None) -
             except httpx.TransportError:
                 if last_attempt:
                     raise
+                wait = retry_delay_seconds(attempt)
             else:
-                if last_attempt or res.status_code < 500:
+                wait = None if last_attempt else _wait_before_retry(res, attempt)
+                if wait is None:
                     return res, attempt > 0
-            await asyncio.sleep(retry_delay_seconds(attempt))
+            await _sleep(wait)
     raise AssertionError("unreachable")
 
 

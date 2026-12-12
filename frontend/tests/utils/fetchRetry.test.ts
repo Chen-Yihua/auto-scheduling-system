@@ -45,14 +45,29 @@ describe('decideRetry：需求 7 的重送規則（AC9）', () => {
   });
 
   it.each([
-    ['429 RATE_LIMITED', { status: 429, errorCode: 'RATE_LIMITED' }],
-    [
-      '429 RATE_LIMITED 帶 Retry-After',
-      { status: 429, errorCode: 'RATE_LIMITED', retryAfter: '1' },
-    ],
-    ['沒有 error_code 的 429', { status: 429 }],
+    ['1 秒', '1', 1000],
+    ['剛好 10 秒', '10', 10000],
+  ])('限流帶 Retry-After（%s）→ 等那麼久再重送', (_, retryAfter, delayMs) => {
+    expect(decideRetry(input({ status: 429, errorCode: 'RATE_LIMITED', retryAfter }))).toEqual({
+      retry: true,
+      delayMs,
+    });
+  });
+
+  it.each([
+    ['沒帶 Retry-After', { status: 429, errorCode: 'RATE_LIMITED' }],
+    ['Retry-After 超過 10 秒', { status: 429, errorCode: 'RATE_LIMITED', retryAfter: '11' }],
+    ['沒有 error_code 也沒帶 Retry-After', { status: 429 }],
   ])('限流（%s）→ 不重送', (_, overrides) => {
     expect(decideRetry(input(overrides))).toEqual({ retry: false });
+  });
+
+  it('限流時不能重送的請求（不帶 Idempotency-Key 的 POST）→ 仍不重送', () => {
+    expect(
+      decideRetry(
+        input({ method: 'POST', status: 429, errorCode: 'RATE_LIMITED', retryAfter: '1' }),
+      ),
+    ).toEqual({ retry: false });
   });
 
   it.each([
@@ -176,7 +191,7 @@ describe('串接到 $fetch.create（AC9）', () => {
   });
 
   it.each([
-    ['限流 RATE_LIMITED', { status: 429, body: { detail: 'x', error_code: 'RATE_LIMITED' } }],
+    ['沒帶 Retry-After 的限流', { status: 429, body: { detail: 'x', error_code: 'RATE_LIMITED' } }],
     [
       '永久性錯誤 UPSTREAM_ERROR',
       { status: 502, body: { detail: 'x', error_code: 'UPSTREAM_ERROR' } },

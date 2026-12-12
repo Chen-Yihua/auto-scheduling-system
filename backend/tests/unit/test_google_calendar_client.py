@@ -189,9 +189,6 @@ def test_compute_free_times_rejects_empty_required_time_fields(busy, window_star
 
 # ---------- 重試 ----------
 
-# conftest 的 no_google_retry_delay 會把它換成 0，先留下原本的函式
-_REAL_RETRY_DELAY = gcal.retry_delay_seconds
-
 def _sequence(*outcomes):
     """依序回傳 outcomes，給 mock_http 用。"""
     remaining = list(outcomes)
@@ -205,10 +202,12 @@ def _rate_limit(reason):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failure", [
     httpx.Response(503),
+    httpx.Response(429),
+    _rate_limit("rateLimitExceeded"),
     httpx.ConnectError("connection refused"),
-], ids=["5xx", "connect-error"])
+], ids=["5xx", "429", "403-rateLimitExceeded", "connect-error"])
 async def test_google_request_retries_transient_errors(monkeypatch, failure):
-    """Google 回 5xx 或連不上 → 重試，重試成功就回傳結果。"""
+    """Google 回 5xx、限流或連不上 → 延後重試，重試成功就回傳結果。"""
     requests = mock_http(monkeypatch, _sequence(failure, httpx.Response(200, json={"items": [{"id": "cal1"}]})))
 
     assert await gcal.fetch_google_calendar_list("token") == [{"id": "cal1"}]
@@ -228,13 +227,13 @@ async def test_google_request_gives_up_after_max_attempts(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failure, raised", [
-    (httpx.Response(429), httpx.HTTPStatusError),
-    (_rate_limit("rateLimitExceeded"), httpx.HTTPStatusError),
+    (_rate_limit("quotaExceeded"), httpx.HTTPStatusError),
+    (httpx.Response(429, headers={"Retry-After": "11"}), httpx.HTTPStatusError),
     (httpx.Response(404), httpx.HTTPStatusError),
     (httpx.ReadTimeout("timed out"), httpx.ReadTimeout),
-], ids=["429", "403-rateLimitExceeded", "404", "timeout"])
+], ids=["403-quotaExceeded", "429-wait-too-long", "404", "timeout"])
 async def test_google_request_does_not_retry_other_errors(monkeypatch, failure, raised):
-    """限流不重送；其他 4xx 重試也一樣；逾時已經等了 15 秒，不再讓使用者多等 → 只送一次。"""
+    """用量上限、要等超過 10 秒的限流、其他 4xx 重試也沒用；逾時已經等了 15 秒，不再讓使用者多等 → 只送一次。"""
     requests = mock_http(monkeypatch, failure)
 
     with pytest.raises(raised):
@@ -243,9 +242,25 @@ async def test_google_request_does_not_retry_other_errors(monkeypatch, failure, 
     assert len(requests) == 1
 
 
+@pytest.mark.asyncio
+async def test_google_rate_limit_waits_for_retry_after(monkeypatch):
+    """限流帶 Retry-After（10 秒內）→ 等那麼久才重送。"""
+    waits = []
+
+    async def record_wait(seconds):
+        waits.append(seconds)
+
+    monkeypatch.setattr(gcal, "_sleep", record_wait)
+    mock_http(monkeypatch, _sequence(httpx.Response(429, headers={"Retry-After": "7"}), httpx.Response(200, json={"items": []})))
+
+    await gcal.fetch_google_calendar_list("token")
+
+    assert waits == [7]
+
+
 def test_retry_delay_grows_exponentially_with_jitter():
     """重試前等 1、2 秒再加 0～1 秒隨機。"""
-    first, second = _REAL_RETRY_DELAY(0), _REAL_RETRY_DELAY(1)
+    first, second = gcal.retry_delay_seconds(0), gcal.retry_delay_seconds(1)
 
     assert 1 <= first < 2
     assert 2 <= second < 3

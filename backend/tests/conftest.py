@@ -63,8 +63,11 @@ async def isolate_mock_database(override_mongodb):
 
 @pytest.fixture(autouse=True)
 def no_google_retry_delay(monkeypatch):
-    """Google 請求重試時不實際等待；要檢查等待秒數的測試直接測 calendar_client.retry_delay_seconds。"""
-    monkeypatch.setattr(calendar_client, "retry_delay_seconds", lambda attempt: 0)
+    """Google 請求重試時不實際等待。"""
+    async def no_wait(seconds):
+        pass
+
+    monkeypatch.setattr(calendar_client, "_sleep", no_wait)
 
 
 @pytest.fixture

@@ -285,3 +285,16 @@ async def test_create_calendar_event_conflict_on_first_attempt_is_an_error(monke
 
     with pytest.raises(httpx.HTTPStatusError):
         await gcal.create_calendar_event("token", "primary", "寫報告", "2026-09-10T09:00:00Z", "2026-09-10T10:00:00Z")
+
+
+@pytest.mark.asyncio
+async def test_retry_budget_stops_retrying_after_one_call_exhausts_it(monkeypatch):
+    """同一個請求逐筆建立事件：第一筆試滿 3 次仍 5xx 後，第二筆只送一次，整個請求才不會等太久。"""
+    requests = mock_http(monkeypatch, httpx.Response(503))
+    budget = gcal.RetryBudget()
+
+    for _ in range(2):
+        with pytest.raises(httpx.HTTPStatusError):
+            await gcal.create_calendar_event("token", "primary", "寫報告", "2026-09-10T09:00:00Z", "2026-09-10T10:00:00Z", budget=budget)
+
+    assert len(requests) == gcal.MAX_ATTEMPTS + 1

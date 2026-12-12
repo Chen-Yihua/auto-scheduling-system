@@ -16,6 +16,16 @@ GOOGLE_HTTP_TIMEOUT = httpx.Timeout(15.0)
 MAX_ATTEMPTS = 3
 
 
+class RetryBudget:
+    """
+    同一個請求裡逐筆呼叫 Google 時共用：有一筆試滿 MAX_ATTEMPTS 次仍失敗，代表 Google 正在故障，之後每筆只送一次。
+    不共用的話，每筆都各自重試，整個請求可能超過 Cloud Run 的請求上限。
+    """
+
+    def __init__(self) -> None:
+        self.exhausted = False
+
+
 def retry_delay_seconds(attempt: int) -> float:
     """第 attempt 次（從 0 起算）失敗後等幾秒：1、2 秒再加 0～1 秒隨機，避免多個請求同時重試。"""
     return 2**attempt + random.random()
@@ -33,31 +43,43 @@ def _wait_before_retry(res: httpx.Response, attempt: int) -> float | None:
     return wait if wait <= MAX_RATE_LIMIT_WAIT_SECONDS else None
 
 
+def _exhaust(budget: RetryBudget | None) -> None:
+    if budget is not None:
+        budget.exhausted = True
+
+
 async def _sleep(seconds: float) -> None:
     await asyncio.sleep(seconds)
 
 
-async def _send(method: str, url: str, access_token: str, *, json: Any = None) -> tuple[httpx.Response, bool]:
+async def _send(
+    method: str, url: str, access_token: str, *, json: Any = None, budget: RetryBudget | None = None
+) -> tuple[httpx.Response, bool]:
     """
     送出請求，Google 回 5xx、限流或連不上時延後重試，最多 MAX_ATTEMPTS 次（等多久見 _wait_before_retry）。
     逾時不重試：一次最多等 15 秒，重試會讓使用者等太久，讀取的請求由前端重送。
     回傳最後一次的回應，以及這個回應是不是重試後拿到的。
     """
     headers = {"Authorization": f"Bearer {access_token}"}
+    attempts = 1 if budget is not None and budget.exhausted else MAX_ATTEMPTS
     async with httpx.AsyncClient(timeout=GOOGLE_HTTP_TIMEOUT) as client:
-        for attempt in range(MAX_ATTEMPTS):
-            last_attempt = attempt == MAX_ATTEMPTS - 1
+        for attempt in range(attempts):
+            last_attempt = attempt == attempts - 1
             try:
                 res = await client.request(method, url, headers=headers, json=json)
             except httpx.TimeoutException:
                 raise
             except httpx.TransportError:
                 if last_attempt:
+                    _exhaust(budget)
                     raise
                 wait = retry_delay_seconds(attempt)
             else:
-                wait = None if last_attempt else _wait_before_retry(res, attempt)
+                wait = _wait_before_retry(res, attempt)
                 if wait is None:
+                    return res, attempt > 0
+                if last_attempt:
+                    _exhaust(budget)
                     return res, attempt > 0
             await _sleep(wait)
     raise AssertionError("unreachable")
@@ -83,7 +105,9 @@ async def fetch_freebusy(access_token: str, calendar_id: str) -> dict:
     return res.json()
 
 
-async def create_calendar_event(access_token: str, calendar_id: str, summary: str, start: str, end: str) -> dict:
+async def create_calendar_event(
+    access_token: str, calendar_id: str, summary: str, start: str, end: str, *, budget: RetryBudget | None = None
+) -> dict:
     """
     在指定行事曆建立事件。start/end 是 ISO 8601 UTC 字串，例如 "2026-09-10T09:00:00Z"。
 
@@ -97,7 +121,7 @@ async def create_calendar_event(access_token: str, calendar_id: str, summary: st
         "start": {"dateTime": start},
         "end": {"dateTime": end},
     }
-    res, retried = await _send("POST", api_urls.events_url(calendar_id), access_token, json=body)
+    res, retried = await _send("POST", api_urls.events_url(calendar_id), access_token, json=body, budget=budget)
     if retried and res.status_code == 409:
         return {"id": event_id}
     res.raise_for_status()
@@ -110,9 +134,11 @@ async def get_calendar_event(access_token: str, calendar_id: str, event_id: str)
     return res.json()
 
 
-async def delete_calendar_event(access_token: str, calendar_id: str, event_id: str) -> None:
+async def delete_calendar_event(
+    access_token: str, calendar_id: str, event_id: str, *, budget: RetryBudget | None = None
+) -> None:
     """前一次其實已刪除、只是回應失敗時，重試會收到 404 / 410，由呼叫端當作已刪除。"""
-    res, _ = await _send("DELETE", api_urls.event_url(calendar_id, event_id), access_token)
+    res, _ = await _send("DELETE", api_urls.event_url(calendar_id, event_id), access_token, budget=budget)
     res.raise_for_status()
 
 

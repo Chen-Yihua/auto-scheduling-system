@@ -274,3 +274,18 @@ async def test_fetch_jira_userinfo_connection_error(monkeypatch):
     with pytest.raises(AppError) as exc_info:
         await jira.fetch_jira_userinfo("base64key", "example.atlassian.net")
     assert exc_info.value.error_code == "UPSTREAM_ERROR"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retry_after, retried", [("5", True), ("11", False)])
+async def test_fetch_jira_rate_limit_retries_only_when_wait_is_short(monkeypatch, retry_after, retried):
+    """限流帶 Retry-After：10 秒內 → 可重試，帶著要等的秒數；超過 10 秒 → 不重試，直接回 429。"""
+    mock_http(monkeypatch, httpx.Response(429, headers={"retry-after": retry_after}, json={"errorMessages": ["x"]}))
+
+    with pytest.raises((NonRetryableError, UpstreamError)) as exc_info:
+        await jira.fetch_jira_user_issues("fake_key", "fake.atlassian.net")
+
+    assert isinstance(exc_info.value, UpstreamError if retried else NonRetryableError)
+    assert exc_info.value.error_code == "RATE_LIMITED"
+    if retried:
+        assert exc_info.value.retry_after == int(retry_after)

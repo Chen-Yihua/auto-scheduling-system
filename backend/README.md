@@ -100,12 +100,17 @@ backend/
 | `platforms/platform_api_errors.py` | 看懂 GitHub、Jira 的錯誤回應 |
 | `services/google/api_errors.py` | 看懂 Google 的錯誤回應 |
 | `platforms/platform_fetch_retry.py` | 抓平台資料失敗時要不要重試 |
+| `services/google/calendar_client.py` | 呼叫 Google Calendar API 失敗時要不要重試 |
 
 重試：
 
-- 後端只在抓外部平台（GitHub、Jira、Moodle）的資料時重試，最多 2 次（`platforms/platform_fetch_retry.py`）。定時同步、立即同步、連結帳號後的同步都經過這裡。
-- 其他呼叫外部服務的地方（例如 Google Calendar、Gemini），後端不重試。Google 的 access_token 過期時，換新後再呼叫一次，這是換新憑證，不算重試。
-- 前端（`frontend/utils/fetchRetry.ts`）只重送 GET 和帶 `Idempotency-Key` 的 POST，而且只在沒有收到回應，或 `error_code` 是 `SERVICE_UNAVAILABLE`、`UPSTREAM_TIMEOUT` 時重送，總共最多 3 次。
+- 抓外部平台（GitHub、Jira、Moodle）的資料：平台回 5xx、Moodle 爬取失敗、連不上、逾時時重試，總共最多 2 次（`platforms/platform_fetch_retry.py`）。定時同步、立即同步、連結帳號後的同步都經過這裡。
+- 呼叫 Google Calendar API：Google 回 5xx、連不上時重試，總共最多 3 次；逾時不重試（`services/google/calendar_client.py`）。建立事件時由後端產生事件 id，重試不會多建一個。Google 的 access_token 過期時，換新後再呼叫一次，這是換新憑證，不算重試。
+- Gemini、Clerk 的呼叫，後端不重試。
+- 前端（`frontend/utils/fetchRetry.ts`）總共最多送 3 次：
+  - GET 和帶 `Idempotency-Key` 的 POST：沒有收到回應、Cloud Run 回沒有 `error_code` 的 502/503/504，或 `error_code` 是 `SERVICE_UNAVAILABLE`、`UPSTREAM_TIMEOUT` 時重送。
+  - 設了 `resendSafe` 的 POST（立即同步）：只在沒有收到回應、Cloud Run 回沒有 `error_code` 的 502/503/504 時重送。後端已經重試過平台，前端再重送會讓次數相乘。
+- 定時同步由 GitHub Actions 呼叫，Cloud Run 回暫時性錯誤時 `curl --retry` 再試 2 次（`.github/workflows/scheduled-sync.yml`）。
 
 - 所有層（routers、crud、services、platforms）都丟 `core/errors.py` 的例外，不用 `HTTPException`，由 `core/exception_handlers.py` 轉成 `{"detail", "error_code"}` 的回應。
 - 丟例外時只選 `error_code`，照 [ADR 0005](../docs/decisions/0005-merge-api-error-codes.md) 的對照表選原因：類別的預設 `error_code` 不是實際原因時，建構時用 `error_code=` 指定。狀態碼一律由 `core/errors.py` 的對照表決定，丟例外的地方不指定；新增原因時同時更新對照表與 ADR 0005，對照表沒有的 `error_code` 會被當成 500 `INTERNAL_ERROR`。`detail` 只能是固定的文字或使用者自己送出、非機密的值，第三方回應原文只記 log。

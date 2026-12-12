@@ -1,7 +1,15 @@
 // 瀏覽器端呼叫本後端時的重送規則（取代 ofetch 預設只看狀態碼的自動重送）。
 // 暫時性錯誤才重送、總共最多 3 次、限流不重送；非本後端的請求不套用，維持 ofetch 的預設。
+// 只重送 GET、帶 Idempotency-Key 的 POST，以及設了 resendSafe 的 POST。
 // 由 plugins/backendFetchRetry.client.ts 掛到 globalThis.$fetch
 import type { FetchContext, FetchOptions } from 'ofetch';
+
+declare module 'ofetch' {
+  interface FetchOptions {
+    // 重送也不會重複寫入、但沒有 Idempotency-Key 的 POST（例如立即同步）設成 true
+    resendSafe?: boolean;
+  }
+}
 
 export const MAX_ATTEMPTS = 3;
 const RETRY_DELAYS_MS = [500, 1000];
@@ -33,6 +41,7 @@ export function isBackendRequest(url: string, apiBaseUrl: string, currentHref: s
 export interface RetryInput {
   method: string;
   hasIdempotencyKey: boolean;
+  resendSafe?: boolean;
   // 沒有收到回應時是 undefined
   status?: number;
   errorCode?: string;
@@ -43,16 +52,27 @@ export interface RetryInput {
 
 export type RetryDecision = { retry: false } | { retry: true; delayMs: number };
 
-function canResend(method: string, hasIdempotencyKey: boolean): boolean {
-  if (method === 'GET') return true;
-  // 帶 Idempotency-Key 的 POST 重送不會重複建立
-  return method === 'POST' && hasIdempotencyKey;
+// 請求沒有進到本後端的程式：沒收到回應，或 Cloud Run 自己回的 502、503、504
+function didNotReachBackend(status: number | undefined, errorCode: string | undefined): boolean {
+  if (status === undefined) return true;
+  return !errorCode && TRANSIENT_STATUSES_WITHOUT_CODE.has(status);
 }
 
 function isTransient(status: number | undefined, errorCode: string | undefined): boolean {
-  if (status === undefined) return true;
-  if (errorCode) return TRANSIENT_ERROR_CODES.has(errorCode);
-  return TRANSIENT_STATUSES_WITHOUT_CODE.has(status);
+  if (didNotReachBackend(status, errorCode)) return true;
+  return errorCode !== undefined && TRANSIENT_ERROR_CODES.has(errorCode);
+}
+
+function shouldResend(input: RetryInput): boolean {
+  // 帶 Idempotency-Key 的 POST 重送不會重複建立
+  if (input.method === 'GET' || (input.method === 'POST' && input.hasIdempotencyKey)) {
+    return isTransient(input.status, input.errorCode);
+  }
+  // 後端已經重試過外部服務，前端再重送會讓次數相乘，所以只在請求沒進到後端時重送
+  if (input.method === 'POST' && input.resendSafe) {
+    return didNotReachBackend(input.status, input.errorCode);
+  }
+  return false;
 }
 
 function retryAfterMs(value: string | null | undefined): number {
@@ -62,8 +82,7 @@ function retryAfterMs(value: string | null | undefined): number {
 
 export function decideRetry(input: RetryInput): RetryDecision {
   if (input.attempt >= MAX_ATTEMPTS) return { retry: false };
-  if (!canResend(input.method, input.hasIdempotencyKey)) return { retry: false };
-  if (!isTransient(input.status, input.errorCode)) return { retry: false };
+  if (!shouldResend(input)) return { retry: false };
   const baseDelay = RETRY_DELAYS_MS[input.attempt - 1] ?? 0;
   return { retry: true, delayMs: Math.max(baseDelay, retryAfterMs(input.retryAfter)) };
 }
@@ -95,6 +114,7 @@ function applyRetryDecision(
   const decision = decideRetry({
     method: (options.method ?? 'GET').toUpperCase(),
     hasIdempotencyKey: new Headers(options.headers).has('Idempotency-Key'),
+    resendSafe: options.resendSafe === true,
     status: context.response?.status,
     errorCode: errorCodeOf(context.response?._data),
     retryAfter: context.response?.headers.get('Retry-After'),

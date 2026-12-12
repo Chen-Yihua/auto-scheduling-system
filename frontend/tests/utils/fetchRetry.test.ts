@@ -208,6 +208,31 @@ describe('串接到 $fetch.create（AC9）', () => {
     expect(withKey).toHaveBeenCalledTimes(2);
   });
 
+  it('設了 resendSafe 的 POST（立即同步）：請求沒進到後端（Cloud Run 的 503）→ 重送', async () => {
+    const fetch = mockFetch({ status: 503 }, { status: 200, body: [] });
+
+    await settle(createFetch(fetch)(`${API}/github/sync`, { method: 'POST', resendSafe: true }));
+
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ['UPSTREAM_TIMEOUT', { status: 504, body: { detail: 'x', error_code: 'UPSTREAM_TIMEOUT' } }],
+    [
+      'SERVICE_UNAVAILABLE',
+      { status: 503, body: { detail: 'x', error_code: 'SERVICE_UNAVAILABLE' } },
+    ],
+  ])(
+    '設了 resendSafe 的 POST：後端已經處理過的失敗（%s）→ 不重送，後端已經重試過',
+    async (_, outcome) => {
+      const fetch = mockFetch(outcome);
+
+      await settle(createFetch(fetch)(`${API}/github/sync`, { method: 'POST', resendSafe: true }));
+
+      expect(fetch).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it('本後端的回應帶 Retry-After 時，等到 Retry-After 的秒數才重送', async () => {
     const fetch = mockFetch(
       {

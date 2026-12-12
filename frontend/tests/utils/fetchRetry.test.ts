@@ -51,7 +51,11 @@ describe('decideRetry：需求 7 的重送規則（AC9）', () => {
       { status: 429, errorCode: 'RATE_LIMITED', retryAfter: '1' },
     ],
     ['沒有 error_code 的 429', { status: 429 }],
-  ])('限流（%s）→ 不重送', (_, overrides) => {
+    [
+      '立即同步（resendSafe 的 POST）帶 Retry-After',
+      { method: 'POST', resendSafe: true, status: 429, errorCode: 'RATE_LIMITED', retryAfter: '1' },
+    ],
+  ])('限流（%s）→ 不重送：後端呼叫外部服務時已經延後重試過', (_, overrides) => {
     expect(decideRetry(input(overrides))).toEqual({ retry: false });
   });
 
@@ -206,6 +210,29 @@ describe('串接到 $fetch.create（AC9）', () => {
 
     expect(withoutKey).toHaveBeenCalledTimes(1);
     expect(withKey).toHaveBeenCalledTimes(2);
+  });
+
+  it('設了 resendSafe 的 POST（立即同步）：請求沒進到後端（Cloud Run 的 503）→ 重送', async () => {
+    const fetch = mockFetch({ status: 503 }, { status: 200, body: [] });
+
+    await settle(createFetch(fetch)(`${API}/github/sync`, { method: 'POST', resendSafe: true }));
+
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ['沒有 error_code 的 504（Cloud Run 請求逾時，後端可能還在處理）', { status: 504 }],
+    ['UPSTREAM_TIMEOUT', { status: 504, body: { detail: 'x', error_code: 'UPSTREAM_TIMEOUT' } }],
+    [
+      'SERVICE_UNAVAILABLE',
+      { status: 503, body: { detail: 'x', error_code: 'SERVICE_UNAVAILABLE' } },
+    ],
+  ])('設了 resendSafe 的 POST：後端可能已經處理過（%s）→ 不重送', async (_, outcome) => {
+    const fetch = mockFetch(outcome);
+
+    await settle(createFetch(fetch)(`${API}/github/sync`, { method: 'POST', resendSafe: true }));
+
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 
   it('本後端的回應帶 Retry-After 時，等到 Retry-After 的秒數才重送', async () => {

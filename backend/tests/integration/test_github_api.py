@@ -98,14 +98,15 @@ GITHUB_FETCH_CASES = [
     pytest.param(response(403, json_body={"message": f"You have exceeded a secondary rate limit {UPSTREAM_SECRET_TEXT}"}),
                  1, 429, "RATE_LIMITED", False, id="403-secondary-rate-limit"),
     pytest.param(response(429), 1, 429, "RATE_LIMITED", False, id="429"),
+    pytest.param(response(429, {"retry-after": "5"}), 2, 429, "RATE_LIMITED", False, id="429-short-retry-after"),
     pytest.param(response(401), 1, 409, "REAUTH_REQUIRED", True, id="401"),
     pytest.param(response(403, {"x-ratelimit-remaining": "10"}), 1, 409, "REAUTH_REQUIRED", True, id="403-no-rate-limit"),
     pytest.param(response(400), 1, 500, "INTERNAL_ERROR", False, id="400"),
     pytest.param(response(404), 1, 502, "UPSTREAM_ERROR", False, id="404"),
     pytest.param(response(503), 2, 502, "UPSTREAM_ERROR", False, id="5xx"),
-    pytest.param(response(418), 2, 502, "UPSTREAM_ERROR", False, id="other-4xx"),
-    pytest.param(response(304), 2, 502, "UPSTREAM_ERROR", False, id="3xx"),
-    pytest.param(response(200, content=f"<html>{UPSTREAM_SECRET_TEXT}</html>".encode()), 2, 502, "UPSTREAM_ERROR", False, id="not-json"),
+    pytest.param(response(418), 1, 502, "UPSTREAM_ERROR", False, id="other-4xx"),
+    pytest.param(response(304), 1, 502, "UPSTREAM_ERROR", False, id="3xx"),
+    pytest.param(response(200, content=f"<html>{UPSTREAM_SECRET_TEXT}</html>".encode()), 1, 502, "UPSTREAM_ERROR", False, id="not-json"),
     pytest.param(_httpx.ConnectError("connection refused"), 2, 502, "UPSTREAM_ERROR", False, id="connect-error"),
     pytest.param(_httpx.ReadTimeout("timed out"), 2, 504, "UPSTREAM_TIMEOUT", False, id="timeout"),
 ]
@@ -114,7 +115,7 @@ GITHUB_FETCH_CASES = [
 @pytest.mark.asyncio
 @pytest.mark.parametrize("outcome, attempts, status_code, error_code, _", GITHUB_FETCH_CASES)
 async def test_github_fetch_error_without_cached_data(monkeypatch, logged_in_user, outcome, attempts, status_code, error_code, _):
-    """AC28：POST /github/sync 沒有舊資料時，每種 GitHub 錯誤的重試次數不變，狀態碼照 error_code 查表；detail 不帶 GitHub 回應原文；429 只送 1 次見 rate-limit-no-retry AC1。"""
+    """AC28：POST /github/sync 沒有舊資料時，每種 GitHub 錯誤的嘗試次數（只有 5xx、連不上、逾時，以及限流帶 10 秒內的 Retry-After 會重試），狀態碼照 error_code 查表；detail 不帶 GitHub 回應原文。"""
     await link_account("github", {"apiKey": "gh-token"})
     await reset_items(database.db.github_issues, None)
     skip_retry_delay(monkeypatch)

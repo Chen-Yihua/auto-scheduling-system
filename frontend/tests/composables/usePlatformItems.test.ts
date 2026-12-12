@@ -440,6 +440,7 @@ describe.each([
       expect(fetchRawSpy).toHaveBeenLastCalledWith(`http://api${syncPath}`, {
         method: 'POST',
         headers: { Authorization: 'Bearer jwt-token' },
+        resendSafe: true,
       });
       expect(items.value).toEqual([{ id: 'new' }]);
       expect(syncedAt.value).toBe('2026-11-14T05:00:00Z');

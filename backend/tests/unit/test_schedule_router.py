@@ -730,7 +730,7 @@ async def test_ac26_confirm_skips_later_stage_when_previous_stage_write_fails(mo
 
     written = []
 
-    async def mock_create_event(access_token, calendar_id, summary, start, end):
+    async def mock_create_event(access_token, calendar_id, summary, start, end, **_kwargs):
         if summary == "階段1":
             request = httpx.Request("POST", "https://example.com")
             raise httpx.HTTPStatusError("error", request=request, response=httpx.Response(500, request=request))
@@ -1459,7 +1459,7 @@ async def test_reschedule_event_already_gone_on_google_still_clears_event_id():
     async def mock_token(user_id):
         return "token", "primary"
 
-    async def mock_delete(access_token, calendar_id, event_id):
+    async def mock_delete(access_token, calendar_id, event_id, **_kwargs):
         raise httpx.HTTPStatusError("gone", request=request, response=httpx.Response(404, request=request))
 
     patches = pytest.MonkeyPatch()

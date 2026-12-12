@@ -9,6 +9,8 @@ from core.upstream_errors import retry_after_header, upstream_detail, upstream_e
 # Google Calendar API 用 403 或 429 加這些 reason 回報限流與用量上限；dailyLimitExceeded 是舊文件的 reason
 RATE_LIMIT_REASONS = {"rateLimitExceeded", "userRateLimitExceeded", "quotaExceeded", "dailyLimitExceeded"}
 PERMISSION_REASONS = {"insufficientPermissions", "forbidden"}
+# 用量上限，等幾秒也不會恢復
+QUOTA_REASONS = {"quotaExceeded", "dailyLimitExceeded"}
 
 PERMISSION_DETAIL = "Google 授權的權限不足，請重新連接 Google Calendar"
 
@@ -29,6 +31,11 @@ def is_rate_limited(response: httpx.Response) -> bool:
     if response.status_code == 429:
         return True
     return response.status_code == 403 and bool(google_error_reasons(response) & RATE_LIMIT_REASONS)
+
+
+def is_short_rate_limit(response: httpx.Response) -> bool:
+    """等一下就能再送的限流：Google 建議以指數退避重試；用量上限不算。"""
+    return is_rate_limited(response) and not google_error_reasons(response) & QUOTA_REASONS
 
 
 def google_error_code(response: httpx.Response) -> str:

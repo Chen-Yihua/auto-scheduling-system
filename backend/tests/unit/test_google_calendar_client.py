@@ -1,4 +1,6 @@
 """services/google/calendar_client.py 送給 Google 的請求與回應處理，不實際連線。"""
+import json
+
 import pytest
 import httpx
 
@@ -183,3 +185,88 @@ def test_compute_free_times_rejects_empty_required_time_fields(busy, window_star
     """AC4：視窗或 busy 時段的必要時間欄位是空字串時立即丟 ValueError，避免後續比較產生間接錯誤。"""
     with pytest.raises(ValueError, match="required time field"):
         gcal.compute_free_times(busy, window_start, window_end)
+
+
+# ---------- 重試 ----------
+
+# conftest 的 no_google_retry_delay 會把它換成 0，先留下原本的函式
+_REAL_RETRY_DELAY = gcal.retry_delay_seconds
+
+def _sequence(*outcomes):
+    """依序回傳 outcomes，給 mock_http 用。"""
+    remaining = list(outcomes)
+    return lambda request: remaining.pop(0)
+
+
+def _rate_limit(reason):
+    return httpx.Response(403, json={"error": {"errors": [{"reason": reason}]}})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [
+    httpx.Response(503),
+    httpx.ConnectError("connection refused"),
+], ids=["5xx", "connect-error"])
+async def test_google_request_retries_transient_errors(monkeypatch, failure):
+    """Google 回 5xx 或連不上 → 重試，重試成功就回傳結果。"""
+    requests = mock_http(monkeypatch, _sequence(failure, httpx.Response(200, json={"items": [{"id": "cal1"}]})))
+
+    assert await gcal.fetch_google_calendar_list("token") == [{"id": "cal1"}]
+    assert len(requests) == 2
+
+
+@pytest.mark.asyncio
+async def test_google_request_gives_up_after_max_attempts(monkeypatch):
+    """一直 5xx → 送滿 MAX_ATTEMPTS 次後丟出最後一次的錯誤。"""
+    requests = mock_http(monkeypatch, httpx.Response(503))
+
+    with pytest.raises(httpx.HTTPStatusError):
+        await gcal.fetch_google_calendar_list("token")
+
+    assert len(requests) == gcal.MAX_ATTEMPTS
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure, raised", [
+    (httpx.Response(429), httpx.HTTPStatusError),
+    (_rate_limit("rateLimitExceeded"), httpx.HTTPStatusError),
+    (httpx.Response(404), httpx.HTTPStatusError),
+    (httpx.ReadTimeout("timed out"), httpx.ReadTimeout),
+], ids=["429", "403-rateLimitExceeded", "404", "timeout"])
+async def test_google_request_does_not_retry_other_errors(monkeypatch, failure, raised):
+    """限流不重送；其他 4xx 重試也一樣；逾時已經等了 15 秒，不再讓使用者多等 → 只送一次。"""
+    requests = mock_http(monkeypatch, failure)
+
+    with pytest.raises(raised):
+        await gcal.fetch_google_calendar_list("token")
+
+    assert len(requests) == 1
+
+
+def test_retry_delay_grows_exponentially_with_jitter():
+    """重試前等 1、2 秒再加 0～1 秒隨機。"""
+    first, second = _REAL_RETRY_DELAY(0), _REAL_RETRY_DELAY(1)
+
+    assert 1 <= first < 2
+    assert 2 <= second < 3
+
+
+@pytest.mark.asyncio
+async def test_create_calendar_event_retry_conflict_means_first_attempt_created_it(monkeypatch):
+    """第一次其實建好了、只是回 5xx，重試收到 409（id 已存在）→ 當作建立成功，兩次送的是同一個事件 id，不會多建一個。"""
+    requests = mock_http(monkeypatch, _sequence(httpx.Response(503), httpx.Response(409)))
+
+    event = await gcal.create_calendar_event("token", "primary", "寫報告", "2026-09-10T09:00:00Z", "2026-09-10T10:00:00Z")
+
+    sent_ids = [json.loads(r.content)["id"] for r in requests]
+    assert sent_ids[0] == sent_ids[1]
+    assert event == {"id": sent_ids[0]}
+
+
+@pytest.mark.asyncio
+async def test_create_calendar_event_conflict_on_first_attempt_is_an_error(monkeypatch):
+    """第一次就回 409 不是重試造成的 → 照常丟出錯誤。"""
+    mock_http(monkeypatch, httpx.Response(409))
+
+    with pytest.raises(httpx.HTTPStatusError):
+        await gcal.create_calendar_event("token", "primary", "寫報告", "2026-09-10T09:00:00Z", "2026-09-10T10:00:00Z")

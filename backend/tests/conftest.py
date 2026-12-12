@@ -22,6 +22,7 @@ os.environ["REDIS_URL"] = ""
 from mongomock_motor import AsyncMongoMockClient
 from core import cache, database
 from services import task_inference
+from services.google import calendar_client
 from routers import pr_review_webhook
 
 # 在收集測試檔之前就換成記憶體資料庫：測試檔裡的 `from core.database import db` 在 import 時就會讀取 db
@@ -58,6 +59,12 @@ async def isolate_mock_database(override_mongodb):
     for name in await database.db.list_collection_names():
         await database.db[name].delete_many({})
     cache._memory_store.clear()
+
+
+@pytest.fixture(autouse=True)
+def no_google_retry_delay(monkeypatch):
+    """Google 請求重試時不實際等待；要檢查等待秒數的測試直接測 calendar_client.retry_delay_seconds。"""
+    monkeypatch.setattr(calendar_client, "retry_delay_seconds", lambda attempt: 0)
 
 
 @pytest.fixture

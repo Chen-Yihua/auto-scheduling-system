@@ -206,8 +206,8 @@ def test_github_is_done_reads_platform_status():
     (400, {}, {"message": "bad"}, False, "INTERNAL_ERROR"),
     (404, {}, {"message": "Not Found"}, False, "UPSTREAM_ERROR"),
     (500, {}, {"message": "oops"}, True, "UPSTREAM_ERROR"),
-    (422, {}, {"message": "Validation Failed"}, True, "UPSTREAM_ERROR"),
-    (302, {}, {}, True, "UPSTREAM_ERROR"),
+    (422, {}, {"message": "Validation Failed"}, False, "UPSTREAM_ERROR"),
+    (302, {}, {}, False, "UPSTREAM_ERROR"),
 ], ids=["403-remaining-0", "403-retry-after", "403-secondary", "429", "401", "403-no-rate-limit",
         "400", "404", "500", "other-4xx", "3xx"])
 async def test_fetch_github_classifies_error_responses(monkeypatch, status_code, headers, body, retryable, error_code):

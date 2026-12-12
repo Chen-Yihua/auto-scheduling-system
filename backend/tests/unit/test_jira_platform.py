@@ -216,8 +216,8 @@ def test_transform_jira_item_fields_are_the_documented_set():
     (400, False, "INTERNAL_ERROR"),
     (429, False, "RATE_LIMITED"),
     (500, True, "UPSTREAM_ERROR"),
-    (409, True, "UPSTREAM_ERROR"),
-    (301, True, "UPSTREAM_ERROR"),
+    (409, False, "UPSTREAM_ERROR"),
+    (301, False, "UPSTREAM_ERROR"),
 ])
 async def test_fetch_jira_classifies_error_responses(monkeypatch, status_code, retryable, error_code):
     """AC6：Jira 的錯誤回應依需求 5 分類；404 算憑證失效，detail 請使用者確認網域；429 不重試見 rate-limit-no-retry AC1。"""

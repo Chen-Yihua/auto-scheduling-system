@@ -216,11 +216,11 @@ def test_transform_jira_item_fields_are_the_documented_set():
     (400, False, "INTERNAL_ERROR"),
     (429, False, "RATE_LIMITED"),
     (500, True, "UPSTREAM_ERROR"),
-    (409, True, "UPSTREAM_ERROR"),
-    (301, True, "UPSTREAM_ERROR"),
+    (409, False, "UPSTREAM_ERROR"),
+    (301, False, "UPSTREAM_ERROR"),
 ])
 async def test_fetch_jira_classifies_error_responses(monkeypatch, status_code, retryable, error_code):
-    """AC6：Jira 的錯誤回應依需求 5 分類；404 算憑證失效，detail 請使用者確認網域；429 不重試見 rate-limit-no-retry AC1。"""
+    """AC6：Jira 的錯誤回應依需求 5 分類；404 算憑證失效，detail 請使用者確認網域；限流帶 10 秒內的 Retry-After 才重試。"""
     mock_http(monkeypatch, httpx.Response(status_code, json={"errorMessages": ["x"]}))
 
     with pytest.raises((NonRetryableError, UpstreamError)) as exc_info:
@@ -274,3 +274,18 @@ async def test_fetch_jira_userinfo_connection_error(monkeypatch):
     with pytest.raises(AppError) as exc_info:
         await jira.fetch_jira_userinfo("base64key", "example.atlassian.net")
     assert exc_info.value.error_code == "UPSTREAM_ERROR"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retry_after, retried", [("5", True), ("11", False)])
+async def test_fetch_jira_rate_limit_retries_only_when_wait_is_short(monkeypatch, retry_after, retried):
+    """限流帶 Retry-After：10 秒內 → 可重試，帶著要等的秒數；超過 10 秒 → 不重試，直接回 429。"""
+    mock_http(monkeypatch, httpx.Response(429, headers={"retry-after": retry_after}, json={"errorMessages": ["x"]}))
+
+    with pytest.raises((NonRetryableError, UpstreamError)) as exc_info:
+        await jira.fetch_jira_user_issues("fake_key", "fake.atlassian.net")
+
+    assert isinstance(exc_info.value, UpstreamError if retried else NonRetryableError)
+    assert exc_info.value.error_code == "RATE_LIMITED"
+    if retried:
+        assert exc_info.value.retry_after == int(retry_after)

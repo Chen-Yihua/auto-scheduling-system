@@ -195,6 +195,8 @@ export const usePlatformItems = <P extends PlatformName>(platform: P) => {
       const res = await $fetch.raw<PlatformItemTypes[P][]>(`${BASE_URL}${settings.syncPath}`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}` },
+        // 同步重送也只是再抓一次，不會重複寫入
+        resendSafe: true,
       });
       applyResponse(res);
     } catch (err) {

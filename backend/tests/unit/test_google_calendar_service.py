@@ -278,7 +278,7 @@ async def test_create_calendar_events_success_writes_calendar_event_id(monkeypat
 
     captured_calls = []
 
-    async def mock_create_event(access_token, calendar_id, summary, start, end):
+    async def mock_create_event(access_token, calendar_id, summary, start, end, **_kwargs):
         captured_calls.append((access_token, calendar_id, summary, start, end))
         return {"id": f"event-{summary}"}
 
@@ -313,7 +313,7 @@ async def test_create_calendar_events_partial_failure_keeps_successful_ones(monk
     """一批裡有成功有失敗 → 各自進對應的清單，不會因為一筆失敗就整批放棄。"""
     await _mock_token_and_primary_calendar(monkeypatch)
 
-    async def mock_create_event(access_token, calendar_id, summary, start, end):
+    async def mock_create_event(access_token, calendar_id, summary, start, end, **_kwargs):
         if summary == "會失敗的任務":
             request = httpx.Request("POST", "https://example.com")
             response = httpx.Response(500, request=request)
@@ -344,7 +344,7 @@ async def test_create_calendar_events_network_error_marks_task_as_failed(monkeyp
     """連不上 Google（網路問題）→ 該筆進 failed，不會讓整個請求噴例外。"""
     await _mock_token_and_primary_calendar(monkeypatch)
 
-    async def mock_create_event(access_token, calendar_id, summary, start, end):
+    async def mock_create_event(access_token, calendar_id, summary, start, end, **_kwargs):
         raise httpx.ConnectError("Google 掛了")
 
     monkeypatch.setattr(calendar_service, "create_calendar_event", mock_create_event)
@@ -360,7 +360,7 @@ async def test_create_calendar_events_failure_writes_nothing_to_task(monkeypatch
     """寫入 Google 失敗 → 不動任務的 calendar_event_id、scheduled_start、scheduled_end（AC8）。"""
     await _mock_token_and_primary_calendar(monkeypatch)
 
-    async def mock_create_event(*args):
+    async def mock_create_event(*args, **_kwargs):
         raise httpx.ConnectError("Google 掛了")
 
     async def fail_if_called(*args):
@@ -395,14 +395,14 @@ async def write_back_google(monkeypatch):
     await _mock_token_and_primary_calendar(monkeypatch)
     state = {"created": [], "deleted": [], "delete_error": None, "on_create": None}
 
-    async def fake_create(access_token, calendar_id, summary, start, end):
+    async def fake_create(access_token, calendar_id, summary, start, end, **_kwargs):
         state["created"].append(summary)
         event_id = f"new-{len(state['created'])}"
         if state["on_create"]:
             await state["on_create"](summary)
         return {"id": event_id}
 
-    async def fake_delete(access_token, calendar_id, event_id):
+    async def fake_delete(access_token, calendar_id, event_id, **_kwargs):
         state["deleted"].append(event_id)
         if state["delete_error"]:
             raise state["delete_error"]
@@ -561,7 +561,7 @@ async def google_events(monkeypatch):
             raise value
         return value
 
-    async def mock_delete_event(access_token, calendar_id, event_id):
+    async def mock_delete_event(access_token, calendar_id, event_id, **_kwargs):
         error = state["delete_errors"].get(event_id)
         if error:
             raise error

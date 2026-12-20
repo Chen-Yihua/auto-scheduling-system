@@ -13,6 +13,7 @@ from services.google.api_errors import google_detail, google_error_code, rate_li
 from services.google.oauth import GOOGLE_REAUTH_DETAIL, refresh_google_calendar_token
 from crud.schedulable_items import EventIdWrite, set_calendar_event_id_for_composite
 from services.google.calendar_client import (
+    RetryBudget,
     fetch_google_calendar_list,
     fetch_freebusy,
     compute_free_times,
@@ -138,13 +139,15 @@ def _write_failure(e: httpx.HTTPStatusError | httpx.RequestError) -> tuple[str, 
     return error_code, google_detail(error_code)
 
 
-async def _delete_unrecorded_event(access_token: str, calendar_id: str, task_id: str, event_id: str) -> str:
+async def _delete_unrecorded_event(
+    access_token: str, calendar_id: str, task_id: str, event_id: str, budget: RetryBudget
+) -> str:
     """
     刪掉寫不回任務的事件（沒有任務記錄它，之後不會被處理到）。回傳要接在失敗原因後面的說明：刪成功是空字串。
     不讓刪除失敗中斷確認：其他任務還要寫入。
     """
     try:
-        await delete_calendar_event(access_token, calendar_id, event_id)
+        await delete_calendar_event(access_token, calendar_id, event_id, budget=budget)
     except (httpx.HTTPStatusError, httpx.RequestError) as e:
         if isinstance(e, httpx.HTTPStatusError) and e.response.status_code in _EVENT_GONE_STATUSES:
             return ""
@@ -166,6 +169,7 @@ async def create_calendar_events_for_scheduled_tasks(clerk_id: str, scheduled: l
     confirmed = []
     failed = []
     failed_ids = set()
+    budget = RetryBudget()
     for task in scheduled:
         if task.get("previous_task_id") in failed_ids:
             failed_ids.add(task["task_id"])
@@ -177,7 +181,7 @@ async def create_calendar_events_for_scheduled_tasks(clerk_id: str, scheduled: l
         end_iso = task["end"].isoformat().replace("+00:00", "Z")
         try:
             event = await create_calendar_event(
-                access_token, primary_calendar_id, task["title"], start_iso, end_iso
+                access_token, primary_calendar_id, task["title"], start_iso, end_iso, budget=budget
             )
         except (httpx.HTTPStatusError, httpx.RequestError) as e:
             logger.exception("寫入 Google Calendar 失敗 task_id=%s", task["task_id"])
@@ -189,7 +193,7 @@ async def create_calendar_events_for_scheduled_tasks(clerk_id: str, scheduled: l
         write = await set_calendar_event_id_for_composite(clerk_id, task["task_id"], event["id"], task["start"], task["end"])
         if write != EventIdWrite.WRITTEN:
             reason = ALREADY_SCHEDULED_DETAIL if write == EventIdWrite.ALREADY_SCHEDULED else TASK_MISSING_DETAIL
-            reason += await _delete_unrecorded_event(access_token, primary_calendar_id, task["task_id"], event["id"])
+            reason += await _delete_unrecorded_event(access_token, primary_calendar_id, task["task_id"], event["id"], budget)
             failed_ids.add(task["task_id"])
             failed.append({"task_id": task["task_id"], "title": task["title"], "reason": reason, "error_code": None})
             continue

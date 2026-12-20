@@ -510,7 +510,7 @@ async def test_confirm_reports_external_item_deleted_meanwhile_as_failed_and_del
 
     deleted = []
 
-    async def mock_delete_event(access_token, calendar_id, event_id):
+    async def mock_delete_event(access_token, calendar_id, event_id, **_kwargs):
         deleted.append(event_id)
 
     monkeypatch.setattr(google_calendar_service, "delete_calendar_event", mock_delete_event)
@@ -902,7 +902,7 @@ async def test_issue_218_confirm_race_ac3_calendar_event_id_is_the_only_google_e
     async def fake_token(clerk_id):
         return "token", "primary"
 
-    async def fake_create_event(access_token, calendar_id, title, start, end):
+    async def fake_create_event(access_token, calendar_id, title, start, end, **_kwargs):
         google_calls.append(title)
         return {"id": f"event-{len(google_calls)}"}
 
@@ -940,7 +940,7 @@ def _fake_google(monkeypatch, on_first_create=None):
     async def fake_token(clerk_id):
         return "token", "primary"
 
-    async def fake_create_event(access_token, calendar_id, title, start, end):
+    async def fake_create_event(access_token, calendar_id, title, start, end, **_kwargs):
         state["created"].append(title)
         state["times"].append((title, start, end))
         event_id = f"event-{len(state['created'])}"
@@ -948,7 +948,7 @@ def _fake_google(monkeypatch, on_first_create=None):
             await on_first_create()
         return {"id": event_id}
 
-    async def fake_delete_event(access_token, calendar_id, event_id):
+    async def fake_delete_event(access_token, calendar_id, event_id, **_kwargs):
         state["deleted"].append(event_id)
 
     monkeypatch.setattr(schedule_router, "get_free_slots_for_user", fake_slots)

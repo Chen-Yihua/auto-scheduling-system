@@ -158,7 +158,7 @@ async def test_staged_task_delete_parent_fails_midway_then_retry_succeeds(monkey
         request = httpx.Request("DELETE", "https://example.com")
         return httpx.HTTPStatusError("error", request=request, response=httpx.Response(status, request=request))
 
-    async def fake_delete_event(access_token, calendar_id, event_id):
+    async def fake_delete_event(access_token, calendar_id, event_id, **_kwargs):
         if event_id not in remaining_events:
             raise _error(404)
         if event_id in fail_next_delete_of:
@@ -226,7 +226,7 @@ async def test_issue30_ac13_ac14_plain_task_delete_fails_on_google_then_retry_su
         request = httpx.Request("DELETE", "https://example.com")
         return httpx.HTTPStatusError("error", request=request, response=httpx.Response(status, request=request))
 
-    async def fake_delete_event(access_token, calendar_id, event_id):
+    async def fake_delete_event(access_token, calendar_id, event_id, **_kwargs):
         attempts.append(event_id)
         if event_id not in remaining_events:
             raise _error(404)

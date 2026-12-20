@@ -23,6 +23,7 @@ from pymongo import AsyncMongoClient, uri_parser
 from pymongo.errors import PyMongoError
 from core import cache, database
 from services import task_inference
+from services.google import calendar_client
 from routers import pr_review_webhook
 
 # 測試用的 MongoDB 由 scripts/start_test_mongo.sh 啟動；交易需要 replica set，所以不能用 mongomock 之類的假資料庫
@@ -81,6 +82,15 @@ async def isolate_test_database(override_mongodb):
     for name in await database.db.list_collection_names():
         await database.db[name].delete_many({})
     cache._memory_store.clear()
+
+
+@pytest.fixture(autouse=True)
+def no_google_retry_delay(monkeypatch):
+    """Google 請求重試時不實際等待。"""
+    async def no_wait(seconds):
+        pass
+
+    monkeypatch.setattr(calendar_client, "_sleep", no_wait)
 
 
 @pytest.fixture

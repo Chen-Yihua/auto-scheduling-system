@@ -1,6 +1,6 @@
 # API 錯誤回應第二階段：狀態碼依 error_code 查對照表
 
-- 狀態：部分被 [調整限流次數並補上限流的驗收條件](issue-100-rate-limits.md) 取代（需求 7 的限流文字）、部分被 [issue-221-overlap-confirm](issue-221-overlap-confirm.md) 取代（AC8 的「確認排程寫回事件 id 時外部項目不存在，確認仍成功」）
+- 狀態：部分被 [調整限流次數並補上限流的驗收條件](issue-100-rate-limits.md) 取代（需求 7 的限流文字）、部分被 [issue-221-overlap-confirm](issue-221-overlap-confirm.md) 取代（AC8 的「確認排程寫回事件 id 時外部項目不存在，確認仍成功」）；部分被 [重試只針對暫時性錯誤，限流時延後重試](retry-policy.md) 取代（需求 7、AC9：立即同步在請求沒進到後端時重送）
 - 等級：高風險（改本系統登入失敗的回應與 Clerk 驗證流程、外部平台同步的錯誤回應、前後端 API 契約）
 - issue：#82
 - PR：#86

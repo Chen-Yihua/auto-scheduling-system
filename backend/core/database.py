@@ -11,11 +11,6 @@ MONGO_URI = os.getenv("MONGO_URI", "mongodb://localhost:27017")
 DB_NAME   = os.getenv("MONGO_DB",  "auto_scheduling_db")
 
 # 連線在 app 啟動（main.py 的 lifespan）時才建立、關閉時釋放；import 時不連線，測試才不會連到真的 MongoDB
-# 交易遇到衝突時整個重跑的時間上限（秒）；不用 pymongo 預設的 120 秒，HTTP 請求不該等那麼久（ADR 0008）
-TRANSACTION_TIMEOUT_SECONDS = 10
-
-T = TypeVar("T")
-
 client: AsyncMongoClient | None = None
 db: Any = None
 _owns_client = False
@@ -26,6 +21,12 @@ def get_db() -> AsyncDatabase:
     if db is None:
         raise RuntimeError("資料庫還沒連線：要在 app 啟動後才能使用")
     return db
+
+
+# 交易遇到衝突時整個重跑的時間上限（秒）；不用 pymongo 預設的 120 秒，HTTP 請求不該等那麼久（ADR 0008）
+TRANSACTION_TIMEOUT_SECONDS = 10
+
+T = TypeVar("T")
 
 
 async def run_transaction(callback: Callable[[AsyncClientSession], Awaitable[T]]) -> T:

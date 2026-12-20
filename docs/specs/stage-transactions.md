@@ -158,8 +158,15 @@
 ### 新增階段（需求 2、8～10、13～15）
 
 - router 的流程：
-  1. 交易外：讀任務；帶 key 時在呼叫 Gemini 前用 key 查，子任務已在 `subtask_ids` 裡 → 回傳第一次的結果，`parent_id` 是別的主任務 → 409 `IDEMPOTENCY_KEY_REUSED`，不在清單裡 → 繼續；用讀到的資料先檢查（早點擋下不合法的請求，不浪費 Gemini 次數）；呼叫 Gemini 推斷缺的欄位。
-  2. 交易內：再用 key 查一次，已在 `subtask_ids` 裡 → 回傳第一次的結果（AC20、AC24 重跑時會走到），不在清單裡、`parent_id` 是這個主任務 → 刪掉（需求 15）；重新讀主任務（不在回 404）與整條階段、重新檢查 10 個上限與插入位置、依最新的階段重新算 `adjust_inferred_priorities`、`validate_stage_chain`、寫入子任務、更新主任務的 `subtask_ids`（或轉成主任務）並把 `stage_version` 加 1。
+  1. 交易外：讀任務。帶 key 時，在呼叫 Gemini 前用 key 查，照順序判斷，符合就停：
+     1. 子任務已在 `subtask_ids` 裡 → 回傳第一次的結果。
+     2. `parent_id` 是別的主任務 → 409 `IDEMPOTENCY_KEY_REUSED`。
+     3. 不在清單裡 → 繼續往下。
+  2. 交易外：用讀到的資料先檢查（早點擋下不合法的請求，不浪費 Gemini 次數），再呼叫 Gemini 推斷缺的欄位。
+  3. 交易內：再用 key 查一次，照順序判斷，符合就停：
+     1. 已在 `subtask_ids` 裡 → 回傳第一次的結果（AC20、AC24 重跑時會走到）。
+     2. 不在清單裡、`parent_id` 是這個主任務 → 刪掉（需求 15），繼續第 4 步。
+  4. 交易內：重新讀主任務（不在回 404）與整條階段、重新檢查 10 個上限與插入位置、依最新的階段重新算 `adjust_inferred_priorities`、`validate_stage_chain`、寫入子任務、更新主任務的 `subtask_ids`（或轉成主任務）並把 `stage_version` 加 1。
 - 不合法時在交易內丟 `InvalidRequestError`／`NotFoundError`，交易撤銷，什麼都沒寫入；移除 `insert_subtask` 裡刪掉剛寫入子任務的補救程式。
 - 同一個 key 的兩個請求同時送出：後提交的那個寫入子任務時，對方還沒提交是寫入衝突（驅動程式重跑），對方已提交是撞到唯一索引，交易撤銷；在交易外用 key 找到已提交的結果回傳（需求 14），`priority_adjustments` 用那筆子任務存的。
 - 用 key 找到的文件不在 `subtask_ids` 裡：交易外與交易內都讀不到其他交易還沒提交的資料，所以讀到的一定是這次修改前留下的殘留文件。部署切換期間，舊版程式剛寫入、還沒放進主任務的子任務可能被新版當成殘留文件刪掉；要同一個 key 剛好在這幾秒內重送才會發生，接受這個風險。
@@ -248,6 +255,7 @@
 | AC15 | 同上 | 新增階段（最後、優先序「高」）讀完階段後停住，另一個請求把最後一個階段改成「低」並提交，新增再繼續 | 新增丟 `InvalidRequestError`；子任務數不變 |
 | AC15 | 同上 | 同上，但新階段的優先序由 AI 推斷為「高」 | 新增成功；新階段的優先序是「低」；`priority_adjustments` 記錄從「高」調成「低」 |
 | AC16 | `backend/tests/unit/test_schedule_router.py` | 3 個任務；B（[3,2,1]）讀完後停住，A（[1,2,3]）提交，B 再繼續 | 兩個都成功；3 個任務的 `sort_order` 都等於 B 的順序 |
+| AC16 | 同上 | 3 個任務；B（[3,2,1]）寫完第一筆後停住；A（[1,2,3]）開始寫入，確認 A 因寫入衝突至少重跑一次後放行 B | 兩個都成功；3 個任務的 `sort_order` 都等於 A 的順序，不是兩份混合（改程式前會得到混合的順序） |
 | AC17 | `backend/tests/unit/test_manual_task_router.py` | 2 個子任務都有事件，用 `asyncio.gather` 同時刪兩個 | 兩個都回成功；主任務與兩份子任務文件都不存在；兩個事件都被刪；沒有 `ConflictError` |
 | AC18 | 同上 | 3 個子任務；刪 S（第 2 個）讀完後停住，在位置 4 新增並提交，刪除再繼續 | 兩個都成功；`subtask_ids` 不含 S、含新子任務；S 的文件不存在 |
 | AC18 | 同上 | 3 個子任務；在位置 4 新增讀完後停住，刪 S 並提交，新增再繼續 | 刪除成功；新增丟 `InvalidRequestError`；沒有新的子任務文件 |

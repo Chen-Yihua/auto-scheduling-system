@@ -1684,3 +1684,47 @@ async def test_stage_transactions_ac16_two_reorders_at_the_same_time_keep_the_la
     assert isinstance(a, list) and isinstance(b, list), (a, b)
     orders = {task_id: (await db.manual_tasks.find_one({"_id": task_id}))["sort_order"] for task_id in ("o1", "o2", "o3")}
     assert orders == {"o3": 0, "o2": 1, "o1": 2}
+
+
+@pytest.mark.asyncio
+async def test_stage_transactions_ac16_reorders_writing_at_the_same_time_never_mix_their_orders(stage_tasks, monkeypatch):
+    """
+    stage-transactions AC16、需求 11：3 個任務；B（[3,2,1]）寫完第一筆後停住，A（[1,2,3]）開始寫入，
+    確認 A 因寫入衝突至少重跑一次後才放行 B → 兩個都成功；3 個任務的 sort_order 都等於 A 的順序，不是兩份混合。
+    """
+    import crud.schedulable_items as schedulable_items
+    for task_id in ("o1", "o2", "o3"):
+        await _manual(task_id, user_id=STAGE_USER["sub"])
+    reads = []
+    a_retried, b_paused = asyncio.Event(), asyncio.Event()
+    real_read = schedulable_items.get_manual_tasks_by_user_id
+    real_update = db.manual_tasks.update_one
+    b_wrote_first = []
+
+    async def counting_read(*args, **kwargs):
+        # 每次交易（含重跑）都會讀一次：B 一次、A 第一次一次，第三次起就是 A 重跑
+        reads.append(True)
+        if len(reads) >= 3:
+            a_retried.set()
+        return await real_read(*args, **kwargs)
+
+    async def pause_after_first_write(*args, **kwargs):
+        result = await real_update(*args, **kwargs)
+        if not b_wrote_first:
+            b_wrote_first.append(True)
+            b_paused.set()
+            await asyncio.wait_for(a_retried.wait(), timeout=5)
+        return result
+
+    monkeypatch.setattr(schedulable_items, "get_manual_tasks_by_user_id", counting_read)
+    monkeypatch.setattr(db.manual_tasks, "update_one", pause_after_first_write)
+
+    b_task = asyncio.ensure_future(_reorder("manual:o3", "manual:o2", "manual:o1"))
+    await asyncio.wait_for(b_paused.wait(), timeout=5)
+    a_task = asyncio.ensure_future(_reorder("manual:o1", "manual:o2", "manual:o3"))
+    b, a = await asyncio.wait_for(asyncio.gather(b_task, a_task, return_exceptions=True), timeout=20)
+
+    assert isinstance(a, list) and isinstance(b, list), (a, b)
+    assert len(reads) >= 3
+    orders = {task_id: (await db.manual_tasks.find_one({"_id": task_id}))["sort_order"] for task_id in ("o1", "o2", "o3")}
+    assert orders == {"o1": 0, "o2": 1, "o3": 2}

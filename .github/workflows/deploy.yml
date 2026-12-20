@@ -47,6 +47,8 @@ jobs:
           python-version: "3.11"
       - run: pip install -r requirements-dev.txt
       - run: pyright
+      # 測試連真的 MongoDB（單節點 replica set），和本機用同一支腳本啟動
+      - run: bash scripts/start_test_mongo.sh
       - run: pytest --cov=. --cov-report=term-missing
 
   frontend-test:

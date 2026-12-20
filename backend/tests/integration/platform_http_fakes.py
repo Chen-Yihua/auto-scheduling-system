@@ -1,6 +1,4 @@
-"""外部平台 integration 測試共用：外部平台的假回應內容、在 mongomock 放帳號與舊資料、不真的等重試。"""
-from types import SimpleNamespace
-
+"""外部平台 integration 測試共用：外部平台的假回應內容、在測試資料庫放帳號與舊資料、不真的等重試。"""
 import httpx
 
 import platforms.platform_fetch_retry as platform_fetch_retry
@@ -16,7 +14,7 @@ def skip_retry_delay(monkeypatch):
     async def no_sleep(seconds):
         pass
 
-    monkeypatch.setattr(platform_fetch_retry, "asyncio", SimpleNamespace(sleep=no_sleep))
+    monkeypatch.setattr(platform_fetch_retry, "_sleep", no_sleep)
 
 
 async def link_account(platform: str, fields: dict):

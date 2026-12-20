@@ -60,7 +60,7 @@ UPSTREAM_SECRET_TEXT = "google-raw-text-91c2"
 
 
 async def _connect_google(access_token: str | None = None) -> None:
-    """在記憶體資料庫放這個使用者的 Google token；access_token 給密文時直接存（例如別的金鑰加密的）。"""
+    """在測試資料庫放這個使用者的 Google token；access_token 給密文時直接存（例如別的金鑰加密的）。"""
     await db.googleCalendarTokens.insert_one({
         "_id": USER,
         "access_token": access_token or encrypt_secret("at"),

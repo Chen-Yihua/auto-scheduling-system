@@ -5,6 +5,3 @@ pyright
 pytest-asyncio
 pytest-cov
 trio
-mongomock
-# 測試用的假 MongoDB（支援 async/await）；它本身依賴 motor，但 motor 只會裝在測試環境
-mongomock-motor

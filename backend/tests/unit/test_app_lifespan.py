@@ -91,7 +91,7 @@ async def test_failing_close_does_not_skip_closing_the_rest(production_like):
 
 @pytest.mark.asyncio
 async def test_shutdown_keeps_connections_it_did_not_open(monkeypatch):
-    """測試先換進來的記憶體資料庫和 Gemini client，lifespan 結束時不能被關掉或清掉。"""
+    """測試先換進來的測試資料庫和 Gemini client，lifespan 結束時不能被關掉或清掉。"""
     async def no_indexes():
         pass
 

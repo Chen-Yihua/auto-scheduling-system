@@ -182,7 +182,7 @@ async def create_manual_task_with_subtasks(parent: dict, subtasks: list[dict], i
     """
     一次寫入主任務和子任務（文件用 _id）。回傳主任務，subtasks 欄位放依階段排序的子任務。
 
-    測試用的 mongomock 不支援交易，所以寫入失敗時刪掉這次已寫入的文件，不留下只有一半的主任務。
+    不用交易（ADR 0001），所以寫入失敗時刪掉這次已寫入的文件，不留下只有一半的主任務。
     """
     parent = {**parent, "subtask_ids": [doc["_id"] for doc in subtasks]}
     if idempotency_key:

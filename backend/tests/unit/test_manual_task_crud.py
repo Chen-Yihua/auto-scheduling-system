@@ -7,7 +7,7 @@ import crud.manual_task as manual_task_crud
 from pymongo.errors import DuplicateKeyError
 
 
-# ---------- 只能查自己的任務，回傳的任務用 id 表示（用記憶體資料庫，不 mock 查詢）----------
+# ---------- 只能查自己的任務，回傳的任務用 id 表示（用測試資料庫，不 mock 查詢）----------
 
 @pytest.mark.asyncio
 async def test_get_manual_task_by_id_returns_own_task_with_id():

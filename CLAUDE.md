@@ -7,8 +7,8 @@
 改完程式後，依改到的範圍跑下面的檢查，全部通過才算完成。
 
 ```bash
-# 後端（從 repo 根目錄先 source .venv/bin/activate）
-cd backend && pyright && pytest
+# 後端（從 repo 根目錄先 source .venv/bin/activate；測試要先開 Docker Desktop）
+cd backend && pyright && bash scripts/start_test_mongo.sh && pytest
 
 # 前端
 cd frontend && npm run format:check && npm run lint && npm run typecheck && npm run test

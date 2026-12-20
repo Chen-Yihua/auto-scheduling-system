@@ -257,7 +257,7 @@ async def test_update_schedule_task_done_success(monkeypatch, logged_in_user):
 
 
 # ---------- 外部 id 不存在、格式錯誤（AC8）----------
-# 走真的 crud 與測試用的 mongomock，才看得出資料庫有沒有被改
+# 走真的 crud 與測試資料庫，才看得出資料庫有沒有被改
 
 from datetime import datetime, timezone
 

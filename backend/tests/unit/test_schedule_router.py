@@ -1696,7 +1696,7 @@ async def test_stage_transactions_ac16_reorders_writing_at_the_same_time_never_m
     for task_id in ("o1", "o2", "o3"):
         await _manual(task_id, user_id=STAGE_USER["sub"])
     reads = []
-    a_retried, b_paused = asyncio.Event(), asyncio.Event()
+    a_retried, b_paused, b_done = asyncio.Event(), asyncio.Event(), asyncio.Event()
     real_read = schedulable_items.get_manual_tasks_by_user_id
     real_update = db.manual_tasks.update_one
     b_wrote_first = []
@@ -1704,8 +1704,10 @@ async def test_stage_transactions_ac16_reorders_writing_at_the_same_time_never_m
     async def counting_read(*args, **kwargs):
         # 每次交易（含重跑）都會讀一次：B 一次、A 第一次一次，第三次起就是 A 重跑
         reads.append(True)
-        if len(reads) >= 3:
+        if len(reads) == 3:
+            # A 重跑的第一個動作：放行 B，等 B 提交完才讀，A 重跑時才會讀到 B 的結果
             a_retried.set()
+            await asyncio.wait_for(b_done.wait(), timeout=5)
         return await real_read(*args, **kwargs)
 
     async def pause_after_first_write(*args, **kwargs):
@@ -1720,6 +1722,7 @@ async def test_stage_transactions_ac16_reorders_writing_at_the_same_time_never_m
     monkeypatch.setattr(db.manual_tasks, "update_one", pause_after_first_write)
 
     b_task = asyncio.ensure_future(_reorder("manual:o3", "manual:o2", "manual:o1"))
+    b_task.add_done_callback(lambda _: b_done.set())
     await asyncio.wait_for(b_paused.wait(), timeout=5)
     a_task = asyncio.ensure_future(_reorder("manual:o1", "manual:o2", "manual:o3"))
     b, a = await asyncio.wait_for(asyncio.gather(b_task, a_task, return_exceptions=True), timeout=20)

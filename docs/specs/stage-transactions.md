@@ -3,7 +3,7 @@
 - 狀態：已核准
 - 等級：高風險（改變同時操作與中途失敗後的資料狀態；新增 ADR 0008，部分取代 ADR 0001）
 - 規格審查：有
-- PR：#NN
+- PR：[#252](https://github.com/Chen-Yihua/auto-scheduling-system/pull/252)
 
 ## 簡短說明
 

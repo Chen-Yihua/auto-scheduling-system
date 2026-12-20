@@ -9,6 +9,7 @@ import {
   E2E_SECRET_ENCRYPTION_KEY,
   NO_CLERK_KEYS_TITLE,
 } from '../e2e/support/e2eConfig';
+import { e2eEndpoints } from '../e2e/support/e2eEnv';
 import { buildSeedCommand, seedGoogleToken } from '../e2e/support/seedGoogleToken';
 
 // pk_test_ 後面是 base64 的 "example.clerk.accounts.dev$"
@@ -164,8 +165,23 @@ describe('buildConfig：CI 與本機', () => {
 
     expect(job).not.toMatch(/^\s+services:/m);
     expect(job).toContain(
-      'docker run -d --name e2e-mongo --log-driver none -p 27018:27017 mongo:7',
+      'docker run -d --name e2e-mongo --log-driver none -p 27018:27017 mongo:7 --replSet rs0',
     );
+  });
+
+  it('stage-transactions AC28：frontend-e2e-test 的 MongoDB 是 replica set（交易需要），啟動後初始化並等到可寫入', () => {
+    const workflow = readFileSync(
+      resolve(process.cwd(), '../.github/workflows/deploy.yml'),
+      'utf-8',
+    );
+    const job = workflow.slice(
+      workflow.indexOf('  frontend-e2e-test:'),
+      workflow.indexOf('  deploy-backend:'),
+    );
+
+    expect(job).toContain('rs.initiate');
+    expect(job).toContain('db.hello().isWritablePrimary');
+    expect(e2eEndpoints({}).mongoUri).toBe('mongodb://127.0.0.1:27018/?directConnection=true');
   });
 
   it('e2e-playwright AC18：本機 trace 只在失敗時保留，HTML 報告不開伺服器等待', () => {
@@ -191,7 +207,7 @@ describe('buildConfig：E2E 的環境', () => {
     expect(frontend.url).toBe('http://127.0.0.1:3100');
     expect(servers.find((server) => server.command.includes('startMongo'))?.port).toBe(27018);
     expect(backend.env).toMatchObject({
-      MONGO_URI: 'mongodb://127.0.0.1:27018',
+      MONGO_URI: 'mongodb://127.0.0.1:27018/?directConnection=true',
       MONGO_DB: 'auto_scheduling_e2e',
       REDIS_URL: '',
       DISABLE_RATE_LIMIT: 'true',
@@ -282,7 +298,7 @@ describe('buildSeedCommand：寫入假的 Google 連線資料', () => {
     expect(args).toEqual(['scripts/e2e_seed_google_token.py', 'user_1']);
     expect(options.env).toEqual({
       PATH: '/bin',
-      MONGO_URI: 'mongodb://127.0.0.1:27018',
+      MONGO_URI: 'mongodb://127.0.0.1:27018/?directConnection=true',
       MONGO_DB: 'auto_scheduling_e2e',
       SECRET_ENCRYPTION_KEY: E2E_SECRET_ENCRYPTION_KEY,
     });

@@ -1,3 +1,4 @@
+import asyncio
 import logging
 
 import pytest
@@ -1148,30 +1149,6 @@ async def test_issue42_ac11_later_scheduled_stages_are_removed_from_google_and_c
 
 
 @pytest.mark.asyncio
-async def test_issue_110_delete_partial_failure_ac15_subtask_second_write_failure_is_not_failed(removed_google, monkeypatch):
-    """issue-110-delete-partial-failure AC15：delete 的子任務刪文件時資料庫失敗 → 不在 failed 裡，後面的項目照常處理。"""
-    await _staged("p", [("ev-1", "To Do"), ("ev-2", "To Do")])
-    await _manual("plain", "ev-plain")
-    removed_google["gone"] = {"ev-1", "ev-plain"}
-    real_delete_one = db.manual_tasks.delete_one
-    calls = []
-
-    async def fail_first(*args, **kwargs):
-        if not calls:
-            calls.append(True)
-            raise PyMongoError("db down")
-        return await real_delete_one(*args, **kwargs)
-
-    monkeypatch.setattr(db.manual_tasks, "delete_one", fail_first)
-
-    result = await _resolve(delete=["manual:p-1", "manual:plain"])
-
-    assert result["failed"] == []
-    assert (await db.manual_tasks.find_one({"_id": "p"}))["subtask_ids"] == ["p-2"]
-    assert await _event_id("plain") == "<deleted>"
-
-
-@pytest.mark.asyncio
 async def test_issue42_ac12_each_listed_stage_follows_its_own_checkbox(removed_google):
     """AC12：同一個主任務兩個階段都列出，勾前面、不勾後面 → 後面的被刪除，前面的重新排程。"""
     await _staged("p", [("ev-1", "To Do"), ("ev-2", "To Do"), ("ev-3", "To Do")])
@@ -1568,3 +1545,142 @@ async def test_reschedule_duplicate_ids_are_processed_once(removed_google):
 
     assert result == {"succeeded": ["manual:t"], "failed": []}
     assert removed_google["deleted"] == ["ev-t"]
+
+
+# ---------- stage-transactions：拖拉排序與 resolve 刪除任務的資料庫寫入用交易（ADR 0008）----------
+
+async def _race(blocked, paused, resume, other):
+    """先送出 blocked，等它停在 paused；執行 other 到完成；再讓 blocked 繼續。回傳 (blocked 的結果或例外, other 的結果或例外)。"""
+    blocked_task = asyncio.ensure_future(blocked)
+    waiter = asyncio.ensure_future(paused.wait())
+    await asyncio.wait({blocked_task, waiter}, timeout=5, return_when=asyncio.FIRST_COMPLETED)
+    assert paused.is_set(), f"請求沒有停在預期的位置：{blocked_task.exception() if blocked_task.done() else '逾時'}"
+    try:
+        other_result = await other
+    except Exception as e:
+        other_result = e
+    resume.set()
+    blocked_results = await asyncio.gather(blocked_task, return_exceptions=True)
+    return blocked_results[0], other_result
+
+
+def _pause_once_before(monkeypatch, target, name):
+    """target.name 第一次被呼叫時在執行前停住（讀完、寫入前），等 resume 才繼續；交易重跑時不再停。"""
+    real = getattr(target, name)
+    paused, resume = asyncio.Event(), asyncio.Event()
+    used = []
+
+    async def wrapper(*args, **kwargs):
+        if not used:
+            used.append(True)
+            paused.set()
+            await asyncio.wait_for(resume.wait(), timeout=5)
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(target, name, wrapper)
+    return paused, resume
+
+
+async def _reorder(*composite_ids):
+    return await schedule_router.reorder_schedule_tasks(
+        ScheduleReorderInput(items=[{"task_id": task_id} for task_id in composite_ids]), clerk_user=STAGE_USER,
+    )
+
+
+@pytest.mark.asyncio
+async def test_stage_transactions_ac9_reorder_failing_on_last_write_changes_nothing(stage_tasks, monkeypatch):
+    """stage-transactions AC9：拖拉 2 個手動任務與 1 個 GitHub 項目，前面的項目已寫入、寫入最後一個項目時資料庫出錯 → 丟 PyMongoError；3 個項目的 sort_order、priority 都和拖拉前相同。"""
+    await _manual("m1", user_id=STAGE_USER["sub"])
+    await _manual("m2", user_id=STAGE_USER["sub"])
+    await db.github_issues.insert_one({"id": 7, "user_id": STAGE_USER["sub"], "platform_title": "issue", "sort_order": 9, "priority": "Low"})
+    before = (
+        [await db.manual_tasks.find_one({"_id": task_id}) for task_id in ("m1", "m2")],
+        await db.github_issues.find_one({"id": 7}),
+    )
+    real_update_one = db.manual_tasks.update_one
+
+    async def write_then_fail_on_last(*args, **kwargs):
+        await real_update_one(*args, **kwargs)
+        if args[0]["_id"] == "m2":
+            raise PyMongoError("db down")
+
+    monkeypatch.setattr(db.manual_tasks, "update_one", write_then_fail_on_last)
+
+    with pytest.raises(PyMongoError):
+        await schedule_router.reorder_schedule_tasks(
+            ScheduleReorderInput(items=[
+                {"task_id": "github:7", "priority": "High"}, {"task_id": "manual:m1", "priority": "High"},
+                {"task_id": "manual:m2", "priority": "Medium"},
+            ]),
+            clerk_user=STAGE_USER,
+        )
+
+    after = (
+        [await db.manual_tasks.find_one({"_id": task_id}) for task_id in ("m1", "m2")],
+        await db.github_issues.find_one({"id": 7}),
+    )
+    assert after == before
+
+
+@pytest.mark.asyncio
+async def test_stage_transactions_ac10_resolve_delete_failing_on_subtask_document_stops_the_request(removed_google, monkeypatch):
+    """
+    stage-transactions AC10：resolve 的 delete 依序有子任務 S 與一般任務 T，刪 S 的子任務文件時資料庫出錯
+    → 整個請求丟 PyMongoError；S 與它的主任務都還在；T 沒有被刪。
+    """
+    await _staged("p", [("ev-1", "To Do"), ("ev-2", "To Do")])
+    await _manual("plain", "ev-plain")
+    removed_google["gone"] = {"ev-1", "ev-plain"}
+    docs_before = [await db.manual_tasks.find_one({"_id": task_id}) for task_id in ("p", "p-1", "p-2", "plain")]
+    monkeypatch.setattr(db.manual_tasks, "delete_one", lambda *args, **kwargs: _raise_db_down())
+
+    with pytest.raises(PyMongoError):
+        await _resolve(delete=["manual:p-1", "manual:plain"])
+
+    assert [await db.manual_tasks.find_one({"_id": task_id}) for task_id in ("p", "p-1", "p-2", "plain")] == docs_before
+
+
+async def _raise_db_down():
+    raise PyMongoError("db down")
+
+
+@pytest.mark.asyncio
+async def test_stage_transactions_ac12_concurrent_due_date_changes_that_swap_the_order_are_rejected(stage_tasks, monkeypatch):
+    """
+    stage-transactions AC12：階段 1、2 的截止日是 D1 < D2。B（階段 2 改成 X）讀完後停住，A 把階段 1 改成 Y（D1 < X < Y < D2）並提交，B 再繼續
+    → A 成功；B 丟 InvalidRequestError；階段 1 是 Y、階段 2 是 D2。
+    """
+    import crud.schedulable_items as schedulable_items
+    day = lambda d: datetime(2030, 1, d, tzinfo=timezone.utc)
+    await stage_tasks(stages=(("High", day(10)), ("High", day(30))))
+    paused, resume = _pause_once_before(monkeypatch, schedulable_items, "update_stage_task")
+
+    b, a = await _race(
+        schedule_router.update_schedule_task_fields(
+            ScheduleTaskFieldsUpdate(task_id="manual:ss2", due_date=day(15)), clerk_user=STAGE_USER),
+        paused, resume,
+        schedule_router.update_schedule_task_fields(
+            ScheduleTaskFieldsUpdate(task_id="manual:ss1", due_date=day(20)), clerk_user=STAGE_USER),
+    )
+
+    assert a == {"task_id": "manual:ss1", "updated": True}
+    assert isinstance(b, InvalidRequestError), b
+    assert (await db.manual_tasks.find_one({"_id": "ss1"}))["due_date"] == day(20)
+    assert (await db.manual_tasks.find_one({"_id": "ss2"}))["due_date"] == day(30)
+
+
+@pytest.mark.asyncio
+async def test_stage_transactions_ac16_two_reorders_at_the_same_time_keep_the_later_commit_whole(stage_tasks, monkeypatch):
+    """stage-transactions AC16：3 個任務，請求 A 送出 [1,2,3]、請求 B 送出 [3,2,1]；B 讀完後停住，A 提交，B 再繼續 → 兩個都成功；3 個任務的 sort_order 都等於 B 送出的順序。"""
+    import crud.schedulable_items as schedulable_items
+    for task_id in ("o1", "o2", "o3"):
+        await _manual(task_id, user_id=STAGE_USER["sub"])
+    paused, resume = _pause_once_before(monkeypatch, schedulable_items, "write_manual_task_order")
+
+    b, a = await _race(
+        _reorder("manual:o3", "manual:o2", "manual:o1"), paused, resume, _reorder("manual:o1", "manual:o2", "manual:o3"),
+    )
+
+    assert isinstance(a, list) and isinstance(b, list), (a, b)
+    orders = {task_id: (await db.manual_tasks.find_one({"_id": task_id}))["sort_order"] for task_id in ("o1", "o2", "o3")}
+    assert orders == {"o3": 0, "o2": 1, "o1": 2}

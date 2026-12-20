@@ -143,10 +143,10 @@ async def test_update_manual_task_keeps_original_values_for_fields_not_provided(
     }
     saved = {}
 
-    async def fake_get(task_id, user_id):
+    async def fake_get(task_id, user_id, session=None):
         return dict(existing)
 
-    async def fake_update(task_id, data):
+    async def fake_update(task_id, data, session=None):
         saved.update(data)
         return data
 
@@ -166,10 +166,10 @@ def saved_update(monkeypatch):
     """讓 router 讀到 existing_task 指定的任務，並收集 router 交給 crud 要寫入的內容。"""
     state = {"existing": {}, "saved": {}}
 
-    async def fake_get(task_id, user_id):
+    async def fake_get(task_id, user_id, session=None):
         return dict(state["existing"])
 
-    async def fake_update(task_id, data):
+    async def fake_update(task_id, data, session=None):
         state["saved"].update(data)
         return data
 
@@ -218,12 +218,16 @@ async def test_issue42_ac32_ac33_edit_does_not_write_back_stale_fields(monkeypat
         "status": "To Do", "priority": "Low", "duration": 60, "calendar_event_id": "ev-old",
     })
     original = manual_task_router.manual_task_crud.get_manual_task_by_id
+    changed = []
 
-    async def read_then_changed(task_id, user_id):
-        task = await original(task_id, user_id)
-        await db.manual_tasks.update_one(
-            {"_id": task_id}, {"$set": {"calendar_event_id": None, "title": "另一個分頁改的標題"}},
-        )
+    async def read_then_changed(task_id, user_id, session=None):
+        task = await original(task_id, user_id, session)
+        # 交易因為這次改動衝突而重跑時不再改，否則每一輪都會衝突
+        if not changed:
+            changed.append(True)
+            await db.manual_tasks.update_one(
+                {"_id": task_id}, {"$set": {"calendar_event_id": None, "title": "另一個分頁改的標題"}},
+            )
         return task
 
     monkeypatch.setattr(manual_task_router.manual_task_crud, "get_manual_task_by_id", read_then_changed)
@@ -249,13 +253,15 @@ async def test_issue125_ac8_edit_status_after_task_converted_to_parent_is_reject
     original = crud.get_manual_task_by_id
     converted = {}
 
-    async def read_then_converted(task_id, user_id):
-        task = await original(task_id, user_id)
-        await crud.insert_subtask(
-            task_id, user_id, {"_id": "issue125-child", "title": "階段", "status": "To Do"},
-            position=1, convert=True,
-        )
-        converted["doc"] = await db.manual_tasks.find_one({"_id": task_id})
+    async def read_then_converted(task_id, user_id, session=None):
+        task = await original(task_id, user_id, session)
+        # 交易因為這次轉換衝突而重跑時不再轉換
+        if not converted:
+            await crud.insert_subtask(
+                task_id, user_id, {"_id": "issue125-child", "title": "階段", "status": "To Do"},
+                position=1, convert=True,
+            )
+            converted["doc"] = await db.manual_tasks.find_one({"_id": task_id})
         return task
 
     monkeypatch.setattr(crud, "get_manual_task_by_id", read_then_converted)
@@ -901,14 +907,14 @@ async def test_issue30_ac10_ac13_ac16_failed_event_deletion_keeps_every_task(sta
 @pytest.mark.asyncio
 async def test_issue30_ac17_concurrent_deletes_of_last_two_subtasks_delete_whole_parent(stage_db, subtask_infer_calls, monkeypatch):
     """
-    issue-30 AC17：同時刪最後兩個子任務 → 和依序刪除一樣，主任務、兩個子任務與兩個事件都刪掉，兩個請求都成功
-    （取代 issue-37 AC1、AC2：後到的回 400、被擋下的清事件 id）。
+    issue-30 AC17、stage-transactions AC17：同時刪最後兩個子任務 → 和依序刪除一樣，主任務、兩個子任務與兩個事件都刪掉，
+    兩個請求都成功（取代 issue-37 AC1、AC2：後到的回 400、被擋下的清事件 id），不回 409。
     """
     _, ids = await _two_stage_parent(("ev-1", "ev-2"))
 
     results, deleted = await _delete_together(monkeypatch, ids)
 
-    assert all(isinstance(r, dict) for r in results), results
+    assert all(isinstance(r, dict) for r in results), results  # 沒有 ConflictError
     assert sorted(deleted) == [["ev-1"], ["ev-2"]]
     assert await _user_doc_count() == 0
 
@@ -970,24 +976,6 @@ async def test_issue30_ac24_second_request_arriving_after_subtask_was_removed_ke
 
 
 @pytest.mark.asyncio
-async def test_issue30_ac24_retry_after_document_deletion_failed_returns_404(stage_db, subtask_infer_calls, deleted_events, monkeypatch):
-    """
-    issue-30-delete-calendar-events AC24、issue-110-delete-partial-failure AC1、AC3：子任務已移出清單、刪文件時資料庫失敗 → 第一次回成功，
-    重試回 404，其他子任務和主任務不變。
-    """
-    parent, ids = await _two_stage_parent(("ev-1", "ev-2"))
-    other_before = await _doc(ids[1])
-    _fail_first_delete_one(monkeypatch)
-
-    assert await _delete(ids[0]) == {"task ID": ids[0], "deleted": True}
-    with pytest.raises(NotFoundError):
-        await _delete(ids[0])
-
-    assert await _doc(ids[1]) == other_before
-    assert [d["id"] for d in await _stage_docs(parent["id"])] == [ids[1]]
-
-
-@pytest.mark.asyncio
 async def test_issue30_ac25_subtask_already_removed_from_list_has_its_document_deleted(stage_db, subtask_infer_calls):
     """issue-30 AC25：子任務已經不在主任務的清單裡、文件還在（前一次刪文件失敗）→ 刪掉這份文件，其他子任務和主任務不變。"""
     parent, ids = await _two_stage_parent()
@@ -995,59 +983,11 @@ async def test_issue30_ac25_subtask_already_removed_from_list_has_its_document_d
     leftover = await manual_task_router.manual_task_crud.get_manual_task_by_id(ids[0], STAGE_USER["sub"])
     await db.manual_tasks.update_one({"_id": parent["id"]}, {"$pull": {"subtask_ids": ids[0]}})
 
-    await manual_task_router._delete_subtask_records(leftover)
+    await manual_task_router.manual_task_crud.delete_subtask(leftover)
 
     assert await _doc(ids[0]) is None
     assert await _doc(ids[1]) == other_before
     assert [d["id"] for d in await _stage_docs(parent["id"])] == [ids[1]]
-
-
-@pytest.mark.asyncio
-async def test_issue30_ac24_stage_added_meanwhile_retries_and_deletes_only_this_subtask(stage_db, subtask_infer_calls, deleted_events, monkeypatch):
-    """
-    issue-30 AC24：刪唯一的子任務 A 時，另一個請求剛好新增了階段 B（「至少 2 個」和「只剩它」都不成立）
-    → 重新讀取後再試，只刪 A；主任務和 B 都還在。
-    """
-    parent, only_id = await _one_stage_parent("ev-only")
-    crud = manual_task_router.manual_task_crud
-    real_delete_parent = crud.delete_parent_if_only_subtask
-    added = []
-
-    async def stage_added_just_before(subtask):
-        if not added:
-            new_stage = {"_id": "issue30-added", "user_id": STAGE_USER["sub"], "title": "新增的", "status": "To Do", "priority": "Low", "duration": 30}
-            await crud.insert_subtask(parent["id"], STAGE_USER["sub"], new_stage, position=2)
-            added.append(True)
-        return await real_delete_parent(subtask)
-
-    monkeypatch.setattr(crud, "delete_parent_if_only_subtask", stage_added_just_before)
-
-    assert await _delete(only_id) == {"task ID": only_id, "deleted": True}
-
-    assert await _doc(only_id) is None
-    assert [d["id"] for d in await _stage_docs(parent["id"])] == ["issue30-added"]
-
-
-@pytest.mark.asyncio
-async def test_issue30_ac24_stages_keep_changing_for_three_rounds_returns_request_in_progress(stage_db, subtask_infer_calls, deleted_events, monkeypatch):
-    """issue-30 AC24：三輪都碰上別的請求在改階段（兩個條件都不成立、它還在清單裡）→ 409 REQUEST_IN_PROGRESS，所有子任務都還在。"""
-    parent, ids = await _two_stage_parent(("ev-1", "ev-2"))
-    crud = manual_task_router.manual_task_crud
-    attempts = []
-
-    async def never_matches(subtask):
-        attempts.append(subtask["id"])
-        return False
-
-    monkeypatch.setattr(crud, "delete_subtask", never_matches)
-    monkeypatch.setattr(crud, "delete_parent_if_only_subtask", never_matches)
-
-    with pytest.raises(ConflictError) as exc_info:
-        await _delete(ids[0])
-
-    assert exc_info.value.error_code == "REQUEST_IN_PROGRESS"
-    assert len(attempts) == 6
-    assert [d["id"] for d in await _stage_docs(parent["id"])] == ids
 
 
 @pytest.mark.asyncio
@@ -1096,23 +1036,19 @@ async def test_ac10_inferred_priority_of_inserted_subtask_is_raised_to_next_stag
 # ---------- 需求 4：Idempotency-Key 衝突的 error_code ----------
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("existing_parent, subtask_ids, error_code", [
-    ("another-task", [], "IDEMPOTENCY_KEY_REUSED"),
-    ("task-1", ["other-subtask"], "REQUEST_IN_PROGRESS"),
-], ids=["key-used-elsewhere", "still-in-progress"])
-async def test_subtask_idempotency_conflicts_have_their_own_error_codes(monkeypatch, existing_parent, subtask_ids, error_code):
-    """需求 4：新增子任務時 key 用在別的請求是 IDEMPOTENCY_KEY_REUSED、同一個請求還在處理是 REQUEST_IN_PROGRESS（都是 409）。"""
+async def test_subtask_idempotency_key_used_elsewhere_has_its_own_error_code(monkeypatch):
+    """需求 4、stage-transactions R2：新增子任務時 key 用在別的請求是 409 IDEMPOTENCY_KEY_REUSED。"""
     from core.errors import AppError
     crud = manual_task_router.manual_task_crud
 
-    async def fake_by_key(user_id, key):
-        return {"id": "new-subtask", "parent_id": existing_parent}
+    async def fake_by_key(user_id, key, session=None):
+        return {"id": "new-subtask", "parent_id": "another-task"}
 
-    async def fake_get(task_id, user_id):
+    async def fake_get(task_id, user_id, session=None):
         return {"id": task_id}
 
-    async def fake_with_subtasks(task):
-        return {"id": task["id"], "subtasks": [{"id": s} for s in subtask_ids]}
+    async def fake_with_subtasks(task, session=None):
+        return {"id": task["id"], "subtasks": []}
 
     monkeypatch.setattr(crud, "get_manual_task_by_idempotency_key", fake_by_key)
     monkeypatch.setattr(crud, "get_manual_task_by_id", fake_get)
@@ -1121,7 +1057,7 @@ async def test_subtask_idempotency_conflicts_have_their_own_error_codes(monkeypa
     with pytest.raises(AppError) as exc_info:
         await manual_task_router._subtask_result_for_key("task-1", "test_user_123", "key")
 
-    assert exc_info.value.error_code == error_code
+    assert exc_info.value.error_code == "IDEMPOTENCY_KEY_REUSED"
 
 
 # ---------- issue-32：優先序自動調整的清單存進資料庫，重送時回傳同一份 ----------
@@ -1132,11 +1068,11 @@ def _first_key_lookup_misses(monkeypatch):
     real_lookup = crud.get_manual_task_by_idempotency_key
     state = {"missed": False}
 
-    async def lookup(user_id, key):
+    async def lookup(user_id, key, session=None):
         if not state["missed"]:
             state["missed"] = True
             return None
-        return await real_lookup(user_id, key)
+        return await real_lookup(user_id, key, session)
 
     monkeypatch.setattr(crud, "get_manual_task_by_idempotency_key", lookup)
 
@@ -1154,7 +1090,7 @@ async def test_issue32_ac4_concurrent_create_hitting_duplicate_returns_adjustmen
     subtask_infer_calls["replies"] = [{"priority": "Low", "duration": 30, "reason": "AI"}]
     _first_key_lookup_misses(monkeypatch)
 
-    async def duplicate_insert_many(docs):
+    async def duplicate_insert_many(docs, **kwargs):
         raise BulkWriteError({"writeErrors": [{"code": 11000}]})
 
     monkeypatch.setattr(stage_db, "insert_many", duplicate_insert_many)
@@ -1162,27 +1098,6 @@ async def test_issue32_ac4_concurrent_create_hitting_duplicate_returns_adjustmen
     second = await _create_staged([_sub("一", duration=30), _sub("二", priority="High", duration=30)], idempotency_key="ac4-key")
 
     assert second["id"] == first["id"]
-    assert second["priority_adjustments"] == first["priority_adjustments"]
-
-
-@pytest.mark.asyncio
-async def test_issue32_ac6_concurrent_add_subtask_returns_adjustments_of_first_write(stage_db, subtask_infer_calls, monkeypatch):
-    """issue-32 AC6：新增階段同時送達、另一個先寫入（insert_subtask 回 False）→ 回應的清單是先寫入那個階段存的。"""
-    parent = await _three_stage_parent(subtask_infer_calls, priorities=("Medium", "Medium", "Low"))
-    subtask_infer_calls["replies"] = [{"priority": "High", "duration": 40, "reason": "AI"}]
-    first = await _add(parent["id"], idempotency_key="ac6-key", title="AI 來填", position=2)
-    assert first["priority_adjustments"]
-
-    _first_key_lookup_misses(monkeypatch)
-
-    async def already_inserted(*args, **kwargs):
-        return False
-
-    monkeypatch.setattr(manual_task_router.manual_task_crud, "insert_subtask", already_inserted)
-
-    # 這次自己填了優先序，算出的是空清單
-    second = await _add(parent["id"], idempotency_key="ac6-key", title="AI 來填", priority="Medium", duration=40, position=2)
-
     assert second["priority_adjustments"] == first["priority_adjustments"]
 
 
@@ -1223,10 +1138,9 @@ async def test_issue32_ac14_add_without_adjustment_never_returns_parents_stored_
 
 
 
-# ---------- issue-36：新增子任務失敗留下的殘留文件，超過 5 分鐘後同一個 key 可以重送 ----------
+# ---------- issue-36：同一個 key 的重送（殘留文件的清除見 stage-transactions AC21～AC24）----------
 
 ISSUE36_NOW = datetime(2026, 12, 1, 12, 0, 0, tzinfo=timezone.utc)
-ISSUE36_STALE = timedelta(minutes=5)
 
 
 @pytest.fixture
@@ -1243,18 +1157,6 @@ async def _fail(*args, **kwargs):
     raise PyMongoError("db down")
 
 
-async def _leave_residue_by_failed_add(monkeypatch, stage_db, task_id, key, **fields):
-    """更新主任務與刪除子任務都丟 PyMongoError：和原請求連續兩次寫入失敗一樣，子任務文件留下。"""
-    with monkeypatch.context() as m:
-        m.setattr(stage_db, "update_one", _fail)
-        m.setattr(stage_db, "delete_one", _fail)
-        with pytest.raises(PyMongoError):
-            await _add(task_id, idempotency_key=key, **fields)
-    residue = await stage_db.find_one({"idempotency_key": key})
-    assert residue is not None
-    return residue
-
-
 async def _set_created(stage_db, doc_id, created):
     await stage_db.update_one({"_id": doc_id}, {"$set": {"created": created}})
 
@@ -1268,143 +1170,6 @@ async def _insert_residue(stage_db, doc_id, parent_id, key, created):
         "_id": doc_id, "user_id": STAGE_USER["sub"], "parent_id": parent_id, "title": "殘留",
         "idempotency_key": key, "created": created,
     })
-
-
-@pytest.mark.asyncio
-async def test_issue36_ac1_ac2_retry_after_failed_add_replaces_stale_document(stage_db, subtask_infer_calls, monkeypatch):
-    """issue-36 AC1、AC2：新增時連續兩次寫入失敗留下殘留文件，超過 5 分鐘後同一個 key 重送 → 201、在 position 多一個新子任務；殘留文件已刪、只多一個 id。"""
-    parent = await _three_stage_parent(subtask_infer_calls)
-    before = await _parent_ids(stage_db, parent["id"])
-    residue = await _leave_residue_by_failed_add(
-        monkeypatch, stage_db, parent["id"], "i36-ac1", title="新階段", priority="Medium", duration=30, position=2,
-    )
-    await _set_created(stage_db, residue["_id"], datetime.now(timezone.utc) - timedelta(minutes=6))
-
-    result = await _add(parent["id"], idempotency_key="i36-ac1", title="新階段", priority="Medium", duration=30, position=2)
-
-    after = await _parent_ids(stage_db, parent["id"])
-    new_id = result["subtasks"][1]["id"]
-    assert [i for i in after if i not in before] == [new_id]
-    assert len(after) == len(before) + 1
-    assert after[1] == new_id
-    assert new_id != residue["_id"]
-    assert (await stage_db.find_one({"_id": new_id}))["idempotency_key"] == "i36-ac1"
-    assert await stage_db.find_one({"_id": residue["_id"]}) is None
-
-
-@pytest.mark.asyncio
-async def test_issue36_ac3_retry_converts_plain_task_to_parent(stage_db, subtask_infer_calls, monkeypatch):
-    """issue-36 AC3：一般任務新增第 1 個子任務失敗留下殘留文件，超過 5 分鐘後重送 → 201、任務變成主任務且只有 1 個子任務。"""
-    plain = await manual_task_router.create_manual_task(
-        request=MagicMock(), taskInput=_task_input(), clerk_user=STAGE_USER, idempotency_key=None,
-    )
-    residue = await _leave_residue_by_failed_add(
-        monkeypatch, stage_db, plain["id"], "i36-ac3", title="階段", priority="Low", duration=30,
-    )
-    assert not (await stage_db.find_one({"_id": plain["id"]})).get("is_parent")
-    await _set_created(stage_db, residue["_id"], datetime.now(timezone.utc) - timedelta(minutes=6))
-
-    result = await _add(plain["id"], idempotency_key="i36-ac3", title="階段", priority="Low", duration=30)
-
-    parent = await stage_db.find_one({"_id": plain["id"]})
-    assert parent["is_parent"] is True
-    assert len(parent["subtask_ids"]) == 1
-    assert parent["subtask_ids"][0] != residue["_id"]
-    assert len(result["subtasks"]) == 1
-
-
-@pytest.mark.asyncio
-async def test_issue36_ac4_retry_after_failed_subtask_delete_adds_subtask(stage_db, subtask_infer_calls, monkeypatch):
-    """issue-36-stale-subtask-key AC4：刪除子任務時移出清單成功、刪文件失敗（當作成功）留下殘留文件，超過 5 分鐘後用建立時的 key 重送 → 201、多一個新子任務。"""
-    parent = await _three_stage_parent(subtask_infer_calls)
-    added = await _add(parent["id"], idempotency_key="i36-ac4", title="會被刪", priority="Low", duration=30)
-    sub = added["subtasks"][-1]
-    with monkeypatch.context() as m:
-        m.setattr(stage_db, "delete_one", _fail)
-        assert await manual_task_router.manual_task_crud.delete_subtask({**sub, "user_id": STAGE_USER["sub"]}) is True
-    assert sub["id"] not in await _parent_ids(stage_db, parent["id"])
-    assert await stage_db.find_one({"_id": sub["id"]}) is not None
-    await _set_created(stage_db, sub["id"], datetime.now(timezone.utc) - timedelta(minutes=6))
-
-    result = await _add(parent["id"], idempotency_key="i36-ac4", title="會被刪", priority="Low", duration=30)
-
-    ids = await _parent_ids(stage_db, parent["id"])
-    assert len(ids) == 4
-    assert sub["id"] not in ids
-    assert result["subtasks"][-1]["id"] in ids
-
-
-@pytest.mark.asyncio
-async def test_issue36_ac5_exactly_five_minutes_old_residue_is_replaced(stage_db, subtask_infer_calls, frozen_now):
-    """issue-36 AC5：殘留文件的 created 剛好是 5 分鐘以前 → 重送回 201。"""
-    parent = await _three_stage_parent(subtask_infer_calls)
-    await _insert_residue(stage_db, "i36-ac5-r", parent["id"], "i36-ac5", ISSUE36_NOW - ISSUE36_STALE)
-
-    result = await _add(parent["id"], idempotency_key="i36-ac5", title="新", priority="Low", duration=30)
-
-    assert len(result["subtasks"]) == 4
-    assert await stage_db.find_one({"_id": "i36-ac5-r"}) is None
-
-
-@pytest.mark.asyncio
-async def test_issue36_ac11_stale_residue_deleted_even_when_new_request_is_rejected(stage_db, subtask_infer_calls, frozen_now):
-    """issue-36 AC11：主任務已有 10 個子任務、殘留文件超過 5 分鐘 → 重送回 400；殘留文件已刪，subtask_ids 不變。"""
-    parent = await _create_staged([_sub(f"階段{i}", priority="Low", duration=30) for i in range(10)])
-    before = await _parent_ids(stage_db, parent["id"])
-    await _insert_residue(stage_db, "i36-ac11-r", parent["id"], "i36-ac11", ISSUE36_NOW - ISSUE36_STALE)
-
-    with pytest.raises(InvalidRequestError):
-        await _add(parent["id"], idempotency_key="i36-ac11", title="新", priority="Low", duration=30)
-
-    assert await stage_db.find_one({"_id": "i36-ac11-r"}) is None
-    assert await _parent_ids(stage_db, parent["id"]) == before
-
-
-@pytest.mark.asyncio
-async def test_issue36_ac6_residue_under_five_minutes_still_in_progress(stage_db, subtask_infer_calls, frozen_now):
-    """issue-36 AC6：殘留文件的 created 是 4 分 59 秒以前 → 409 REQUEST_IN_PROGRESS；文件還在，subtask_ids 不變。"""
-    parent = await _three_stage_parent(subtask_infer_calls)
-    before = await _parent_ids(stage_db, parent["id"])
-    await _insert_residue(stage_db, "i36-ac6-r", parent["id"], "i36-ac6", ISSUE36_NOW - ISSUE36_STALE + timedelta(seconds=1))
-
-    with pytest.raises(ConflictError) as exc_info:
-        await _add(parent["id"], idempotency_key="i36-ac6", title="新", priority="Low", duration=30)
-
-    assert exc_info.value.error_code == "REQUEST_IN_PROGRESS"
-    assert await stage_db.find_one({"_id": "i36-ac6-r"}) is not None
-    assert await _parent_ids(stage_db, parent["id"]) == before
-
-
-@pytest.mark.asyncio
-async def test_issue36_ac7_second_resend_does_not_delete_or_add_after_first_resend_finished(stage_db, subtask_infer_calls, frozen_now, monkeypatch):
-    """issue-36 AC7：兩個同 key 的重送都讀到同一筆過期殘留文件，第一個完成後第二個才刪 → 新子任務還在，只多一個，第二個不再新增。"""
-    parent = await _three_stage_parent(subtask_infer_calls)
-    await _insert_residue(stage_db, "i36-ac7-r", parent["id"], "i36-ac7", ISSUE36_NOW - ISSUE36_STALE)
-    crud = manual_task_router.manual_task_crud
-    real_lookup = crud.get_manual_task_by_idempotency_key
-    state = {"outer_done": False}
-    results = {}
-    fields = dict(title="新", priority="Low", duration=30)
-
-    async def lookup(user_id, key):
-        found = await real_lookup(user_id, key)
-        if not state["outer_done"]:
-            # 第二個重送已經讀到殘留文件；第一個重送在它刪除之前完成
-            state["outer_done"] = True
-            results["first"] = await _add(parent["id"], idempotency_key="i36-ac7", **fields)
-        return found
-
-    monkeypatch.setattr(crud, "get_manual_task_by_idempotency_key", lookup)
-
-    results["second"] = await _add(parent["id"], idempotency_key="i36-ac7", **fields)
-
-    ids = await _parent_ids(stage_db, parent["id"])
-    new_id = results["first"]["subtasks"][-1]["id"]
-    assert len(ids) == 4
-    assert new_id in ids
-    assert await stage_db.find_one({"_id": new_id}) is not None
-    assert await stage_db.count_documents({"idempotency_key": "i36-ac7"}) == 1
-    assert [s["id"] for s in results["second"]["subtasks"]] == ids
 
 
 @pytest.mark.asyncio
@@ -1531,98 +1296,6 @@ async def _tasks_listed():
 def _fail_on(monkeypatch, method):
     """讓 manual_tasks 的 method 每次都丟 PyMongoError。"""
     monkeypatch.setattr(db.manual_tasks, method, _fail)
-
-
-def _fail_first_delete_one(monkeypatch):
-    """第一次 delete_one 丟 PyMongoError，之後照常。"""
-    real = db.manual_tasks.delete_one
-    calls = []
-
-    async def fail_once(*args, **kwargs):
-        if not calls:
-            calls.append(True)
-            raise PyMongoError("db down")
-        return await real(*args, **kwargs)
-
-    monkeypatch.setattr(db.manual_tasks, "delete_one", fail_once)
-
-
-def _partial_failure_warnings(caplog):
-    return [r for r in caplog.records if r.levelname == "WARNING" and "刪除任務時刪子任務文件失敗，可能留下子任務文件" in r.getMessage()]
-
-
-@pytest.mark.asyncio
-async def test_issue_110_delete_partial_failure_ac1_ac2_ac3_ac9_ac11_ac16_subtask_document_delete_fails_is_success(stage_db, subtask_infer_calls, deleted_events, monkeypatch, caplog):
-    """issue-110-delete-partial-failure AC1、AC2、AC3、AC9、AC11、AC16：移出 subtask_ids 成功、刪子任務文件失敗 → 回成功；清單沒有它；再刪回 404；log 只有一筆 WARNING。"""
-    parent, ids = await _two_stage_parent(("ev-1", "ev-2"))
-    other_before = await _doc(ids[1])
-    _fail_first_delete_one(monkeypatch)
-
-    assert await _delete(ids[0]) == {"task ID": ids[0], "deleted": True}
-
-    assert deleted_events == [["ev-1"]]
-    listed = await _tasks_listed()
-    assert ids[0] not in listed
-    assert listed[parent["id"]]["progress"] == {"done": 0, "total": 1}
-    assert await _doc(ids[1]) == other_before
-    with pytest.raises(NotFoundError):
-        await _delete(ids[0])
-    warnings = _partial_failure_warnings(caplog)
-    assert [w.getMessage() for w in warnings] == [f"刪除任務時刪子任務文件失敗，可能留下子任務文件 parent_id={parent['id']} subtask_id={ids[0]}"]
-    assert STAGE_USER["sub"] not in warnings[0].getMessage()
-
-
-@pytest.mark.asyncio
-async def test_issue_110_delete_partial_failure_ac4_ac5_ac10_ac11_ac16_only_subtask_documents_delete_fails_is_success(stage_db, subtask_infer_calls, deleted_events, monkeypatch, caplog):
-    """issue-110-delete-partial-failure AC4、AC5、AC10、AC11、AC16：刪唯一子任務時主任務文件已刪、刪子任務文件失敗 → 回成功；清單是空的；log 只有一筆 WARNING。"""
-    parent, only_id = await _one_stage_parent("ev-only")
-    _fail_on(monkeypatch, "delete_many")
-
-    assert await _delete(only_id) == {"task ID": only_id, "deleted": True}
-
-    assert deleted_events == [["ev-only"]]
-    assert await _tasks_listed() == {}
-    warnings = _partial_failure_warnings(caplog)
-    assert [w.getMessage() for w in warnings] == [f"刪除任務時刪子任務文件失敗，可能留下子任務文件 parent_id={parent['id']}"]
-    assert STAGE_USER["sub"] not in warnings[0].getMessage()
-
-
-@pytest.mark.asyncio
-async def test_issue_110_delete_partial_failure_ac6_ac7_ac10_ac11_ac16_parent_subtask_documents_delete_fails_is_success(stage_db, subtask_infer_calls, deleted_events, monkeypatch, caplog):
-    """issue-110-delete-partial-failure AC6、AC7、AC10、AC11、AC16：刪主任務時主任務文件已刪、刪子任務文件失敗 → 回成功；清單是空的；log 只有一筆 WARNING。"""
-    parent, _ = await _two_stage_parent(("ev-1", "ev-2"))
-    _fail_on(monkeypatch, "delete_many")
-
-    assert await _delete(parent["id"]) == {"task ID": parent["id"], "deleted": True}
-
-    assert sorted(deleted_events[0]) == ["ev-1", "ev-2"]
-    assert await _tasks_listed() == {}
-    warnings = _partial_failure_warnings(caplog)
-    assert [w.getMessage() for w in warnings] == [f"刪除任務時刪子任務文件失敗，可能留下子任務文件 parent_id={parent['id']}"]
-    assert STAGE_USER["sub"] not in warnings[0].getMessage()
-
-
-@pytest.mark.asyncio
-async def test_issue_110_delete_partial_failure_ac8_ac9_ac11_already_unlisted_subtask_document_delete_fails_does_not_raise(stage_db, subtask_infer_calls, monkeypatch, caplog):
-    """issue-110-delete-partial-failure AC8、AC9、AC11：子任務已不在 subtask_ids 裡、刪剩下的文件失敗 → 不丟例外；log 只有一筆 WARNING。"""
-    parent, ids = await _two_stage_parent()
-    leftover = await manual_task_router.manual_task_crud.get_manual_task_by_id(ids[0], STAGE_USER["sub"])
-    await db.manual_tasks.update_one({"_id": parent["id"]}, {"$pull": {"subtask_ids": ids[0]}})
-    real_delete_one = db.manual_tasks.delete_one
-
-    async def fail_subtask_document_only(query, *args, **kwargs):
-        # 第 2 步刪主任務的 delete_one 用的是主任務 _id，不能一起失敗
-        if query.get("_id") == ids[0]:
-            raise PyMongoError("db down")
-        return await real_delete_one(query, *args, **kwargs)
-
-    monkeypatch.setattr(db.manual_tasks, "delete_one", fail_subtask_document_only)
-
-    await manual_task_router._delete_subtask_records(leftover)
-
-    warnings = _partial_failure_warnings(caplog)
-    assert [w.getMessage() for w in warnings] == [f"刪除任務時刪子任務文件失敗，可能留下子任務文件 parent_id={parent['id']} subtask_id={ids[0]}"]
-    assert STAGE_USER["sub"] not in warnings[0].getMessage()
 
 
 @pytest.mark.asyncio
@@ -1762,3 +1435,479 @@ async def test_issue115_ac3_first_stage_added_to_plain_task_passes_chain_of_only
     chain, indexes = subtask_infer_calls["chains"][0]
     assert [s["title"] for s in chain] == ["第一階段"] and indexes == [0]
     assert (result["subtasks"][0]["priority"], result["subtasks"][0]["duration"]) == ("High", 40)
+
+
+# ---------- stage-transactions：階段的資料庫寫入用交易（ADR 0008）----------
+# 模擬資料庫出錯：讓真的寫入先執行，再讓下一步丟非暫時性的 PyMongoError，確認先寫入的資料也被撤銷。
+# 模擬同時操作：讓一個請求在「讀完、寫入前」停住，等另一個請求提交後再繼續。
+# 不能讓請求在寫入後、提交前停住去等另一個請求：另一個請求寫同一份文件會一直衝突、重跑，直到逾時。
+
+def _pause_once(monkeypatch, target, name, *, after=False, only_if=None):
+    """
+    target.name 第一次被呼叫時停住（預設在呼叫前停；after=True 在呼叫完才停），等 resume 才繼續。
+    交易因為衝突重跑時不再停。only_if 收 (args, kwargs)，傳回 False 的呼叫不算（例如只看交易裡的呼叫）。
+    回傳 (paused, resume)。
+    """
+    real = getattr(target, name)
+    paused, resume = asyncio.Event(), asyncio.Event()
+    used = []
+
+    async def wrapper(*args, **kwargs):
+        wait = not used and (only_if is None or only_if(args, kwargs))
+        if wait:
+            used.append(True)
+        if wait and not after:
+            paused.set()
+            await asyncio.wait_for(resume.wait(), timeout=5)
+        result = await real(*args, **kwargs)
+        if wait and after:
+            paused.set()
+            await asyncio.wait_for(resume.wait(), timeout=5)
+        return result
+
+    monkeypatch.setattr(target, name, wrapper)
+    return paused, resume
+
+
+def _in_transaction(args, kwargs):
+    return kwargs.get("session") is not None
+
+
+async def _race(blocked, paused, resume, other):
+    """
+    先送出 blocked，等它停住；執行 other 到完成；再讓 blocked 繼續。回傳 (blocked 的結果或例外, other 的結果或例外)。
+    """
+    blocked_task = asyncio.ensure_future(blocked)
+    waiter = asyncio.ensure_future(paused.wait())
+    await asyncio.wait({blocked_task, waiter}, timeout=5, return_when=asyncio.FIRST_COMPLETED)
+    assert paused.is_set(), f"請求沒有停在預期的位置：{blocked_task.exception() if blocked_task.done() else '逾時'}"
+    try:
+        other_result = await other
+    except Exception as e:
+        other_result = e
+    resume.set()
+    blocked_results = await asyncio.gather(blocked_task, return_exceptions=True)
+    return blocked_results[0], other_result
+
+
+def _fail_after_real(monkeypatch, method):
+    """manual_tasks 的 method 先真的執行，再丟 PyMongoError。"""
+    real = getattr(db.manual_tasks, method)
+
+    async def run_then_fail(*args, **kwargs):
+        await real(*args, **kwargs)
+        raise PyMongoError("db down")
+
+    monkeypatch.setattr(db.manual_tasks, method, run_then_fail)
+
+
+async def _update(task_id, **fields):
+    return await manual_task_router.update_manual_task(task_id, ManualTaskUpdate(**fields), clerk_user=STAGE_USER)
+
+
+async def _all_docs():
+    return {d["_id"]: d for d in await db.manual_tasks.find({"user_id": STAGE_USER["sub"]}).to_list(length=None)}
+
+
+@pytest.mark.asyncio
+async def test_stage_transactions_ac1_create_with_subtasks_failing_after_insert_leaves_nothing(stage_db, subtask_infer_calls, monkeypatch):
+    """stage-transactions AC1：建立帶 3 個子任務的主任務，寫入後、提交前資料庫出錯 → 丟 PyMongoError；沒有主任務，也沒有任何子任務。"""
+    _fail_after_real(monkeypatch, "insert_many")
+
+    with pytest.raises(PyMongoError):
+        await _create_staged([_sub(f"階段{i}", priority="Low", duration=30) for i in range(3)])
+
+    assert await _user_doc_count() == 0
+
+
+@pytest.mark.asyncio
+async def test_stage_transactions_ac2_add_stage_failing_when_updating_parent_leaves_nothing(stage_db, subtask_infer_calls, monkeypatch):
+    """stage-transactions AC2：2 個子任務的主任務新增第 3 個，子任務已寫入、更新主任務時資料庫出錯 → 丟 PyMongoError；新子任務不存在，subtask_ids 不變。"""
+    parent = await _create_staged([_sub("一", priority="Low", duration=30), _sub("二", priority="Low", duration=30)])
+    docs_before = await _all_docs()
+    monkeypatch.setattr(db.manual_tasks, "update_one", _fail)
+
+    with pytest.raises(PyMongoError):
+        await _add(parent["id"], title="三", priority="Low", duration=30)
+
+    assert await _all_docs() == docs_before
+
+
+@pytest.mark.asyncio
+async def test_stage_transactions_ac3_converting_plain_task_failing_when_updating_it_leaves_nothing(stage_db, monkeypatch):
+    """stage-transactions AC3：一般任務新增第 1 個子任務，子任務已寫入、更新任務時資料庫出錯 → 丟 PyMongoError；新子任務不存在，任務仍是一般任務、文件不變。"""
+    await _insert_plain_task("ac3-plain")
+    docs_before = await _all_docs()
+    monkeypatch.setattr(db.manual_tasks, "update_one", _fail)
+
+    with pytest.raises(PyMongoError):
+        await _add("ac3-plain", title="階段", priority="Low", duration=30)
+
+    assert await _all_docs() == docs_before
+
+
+@pytest.mark.asyncio
+async def test_stage_transactions_ac4_add_eleventh_stage_is_rejected_and_writes_nothing(stage_db):
+    """stage-transactions AC4：主任務已有 10 個子任務，新增第 11 個 → 400（訊息和原本相同）；沒有新文件，subtask_ids 不變。"""
+    parent = await _create_staged([_sub(f"階段{i}", priority="Low", duration=30) for i in range(10)])
+    docs_before = await _all_docs()
+
+    with pytest.raises(InvalidRequestError) as exc_info:
+        await _add(parent["id"], title="第 11 個", priority="Low", duration=30)
+
+    assert exc_info.value.detail == "一個主任務最多只能有 10 個子任務"
+    assert await _all_docs() == docs_before
+
+
+@pytest.mark.asyncio
+async def test_stage_transactions_ac5_ac6_delete_failing_on_document_keeps_everything_and_retry_succeeds(stage_db, subtask_infer_calls, deleted_events, monkeypatch):
+    """
+    stage-transactions AC5、AC6、R4：刪第 1 個子任務，移出 subtask_ids 後、刪子任務文件時資料庫出錯 → 丟 PyMongoError，
+    subtask_ids 仍有 2 個、兩份文件都在，事件已刪、calendar_event_id 不變；恢復後重試刪同一個子任務 → 成功，另一個子任務不變。
+    """
+    parent, ids = await _two_stage_parent(("ev-1", "ev-2"))
+    docs_before = await _all_docs()
+    other_before = await _doc(ids[1])
+    with monkeypatch.context() as m:
+        m.setattr(db.manual_tasks, "delete_one", _fail)
+        with pytest.raises(PyMongoError):
+            await _delete(ids[0])
+
+    assert await _all_docs() == docs_before
+    assert deleted_events == [["ev-1"]]
+    assert (await _doc(ids[0]))["calendar_event_id"] == "ev-1"
+
+    assert await _delete(ids[0]) == {"task ID": ids[0], "deleted": True}
+
+    assert deleted_events == [["ev-1"], ["ev-1"]]
+    assert await _doc(ids[0]) is None
+    assert await _doc(ids[1]) == other_before
+    assert [d["id"] for d in await _stage_docs(parent["id"])] == [ids[1]]
+
+
+@pytest.mark.asyncio
+async def test_stage_transactions_ac7_deleting_only_subtask_failing_on_subtask_documents_keeps_everything(stage_db, subtask_infer_calls, deleted_events, monkeypatch):
+    """stage-transactions AC7：刪主任務唯一的子任務，已刪主任務文件、刪子任務文件時資料庫出錯 → 丟 PyMongoError；主任務與子任務文件都在，subtask_ids 不變。"""
+    parent, only_id = await _one_stage_parent("ev-only")
+    docs_before = await _all_docs()
+    monkeypatch.setattr(db.manual_tasks, "delete_many", _fail)
+
+    with pytest.raises(PyMongoError):
+        await _delete(only_id)
+
+    assert await _all_docs() == docs_before
+
+
+@pytest.mark.asyncio
+async def test_stage_transactions_ac8_deleting_parent_failing_on_subtask_documents_keeps_everything(stage_db, subtask_infer_calls, deleted_events, monkeypatch):
+    """stage-transactions AC8：刪有 2 個子任務的主任務，已刪主任務文件、刪子任務文件時資料庫出錯 → 丟 PyMongoError；主任務與 2 份子任務文件都在。"""
+    parent, _ = await _two_stage_parent(("ev-1", "ev-2"))
+    docs_before = await _all_docs()
+    monkeypatch.setattr(db.manual_tasks, "delete_many", _fail)
+
+    with pytest.raises(PyMongoError):
+        await _delete(parent["id"])
+
+    assert await _all_docs() == docs_before
+
+
+async def _priorities(*task_ids):
+    return [(await _doc(task_id))["priority"] for task_id in task_ids]
+
+
+async def _two_stage_chain(first="High", second="Medium", parent_fields=None, **stage_fields):
+    parent = await _create_staged([
+        _sub("階段1", priority=first, duration=30, **stage_fields), _sub("階段2", priority=second, duration=30, **stage_fields),
+    ])
+    if parent_fields:
+        await db.manual_tasks.update_one({"_id": parent["id"]}, {"$set": parent_fields})
+    return parent, [s["id"] for s in parent["subtasks"]]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("legacy_parent", [False, True], ids=["with-stage-version", "ac27-without-stage-version"])
+async def test_stage_transactions_ac11_ac27_concurrent_priority_edits_that_break_the_chain_are_rejected(stage_db, monkeypatch, legacy_parent):
+    """
+    stage-transactions AC11、AC27（#247）：階段 1「高」、階段 2「中」。B 把階段 1 改成「中」讀完後停住，A 把階段 2 改成「高」並提交，B 再繼續
+    → A 成功；B 用 A 寫入後的階段重新檢查，丟 InvalidRequestError；資料庫裡階段 1「高」、階段 2「高」。
+    legacy_parent：改版前建立、沒有 stage_version 的主任務結果相同。
+    """
+    parent, ids = await _two_stage_chain(parent_fields=None if legacy_parent else {"stage_version": 5})
+    assert ("stage_version" in await _doc(parent["id"])) is (not legacy_parent)
+    paused, resume = _pause_once(monkeypatch, manual_task_router.manual_task_crud, "validate_task_change", after=True)
+
+    b, a = await _race(_update(ids[0], priority="Medium"), paused, resume, _update(ids[1], priority="High"))
+
+    assert isinstance(a, dict) and a["priority"] == "High"
+    assert isinstance(b, InvalidRequestError), b
+    assert await _priorities(*ids) == ["High", "High"]
+
+
+@pytest.mark.asyncio
+async def test_stage_transactions_ac11_concurrent_priority_edits_that_are_valid_together_both_succeed(stage_db, monkeypatch):
+    """stage-transactions AC11：同上，但 A 把階段 2 改成「低」→ A、B 都成功；階段 1「中」、階段 2「低」。"""
+    parent, ids = await _two_stage_chain()
+    paused, resume = _pause_once(monkeypatch, manual_task_router.manual_task_crud, "validate_task_change", after=True)
+
+    b, a = await _race(_update(ids[0], priority="Medium"), paused, resume, _update(ids[1], priority="Low"))
+
+    assert isinstance(a, dict) and isinstance(b, dict), (a, b)
+    assert await _priorities(*ids) == ["Medium", "Low"]
+
+
+@pytest.mark.asyncio
+async def test_stage_transactions_ac13_parent_due_date_moved_up_while_stage_due_date_moved_back_is_rejected(stage_db, monkeypatch):
+    """
+    stage-transactions AC13：主任務截止日 P、階段截止日 S（S < P）。B 把階段截止日延後到 N（M < N ≤ P）讀完後停住，
+    A 把主任務截止日提前到 M（S ≤ M < P）並提交，B 再繼續 → A 成功；B 丟 InvalidRequestError；主任務截止日 M，階段截止日 S。
+    """
+    day = lambda d: datetime(2030, 1, d, tzinfo=timezone.utc)
+    parent = await _create_staged([_sub("階段", priority="Low", duration=30, due_date=day(10))], due_date=day(31))
+    stage_id = parent["subtasks"][0]["id"]
+    paused, resume = _pause_once(monkeypatch, manual_task_router.manual_task_crud, "validate_task_change", after=True)
+
+    b, a = await _race(_update(stage_id, due_date=day(25)), paused, resume, _update(parent["id"], due_date=day(15)))
+
+    assert isinstance(a, dict)
+    assert isinstance(b, InvalidRequestError), b
+    assert (await _doc(parent["id"]))["due_date"] == day(15)
+    assert (await _doc(stage_id))["due_date"] == day(10)
+
+
+@pytest.mark.asyncio
+async def test_stage_transactions_ac14_edit_read_before_plain_task_became_parent_is_checked_against_its_stage(stage_db, monkeypatch):
+    """
+    stage-transactions AC14（#247）：一般任務 T 截止日 12/31。修改（截止日改 12/10）讀到 T 後停住，新增第 1 個階段（截止日 12/20）並提交，修改再繼續
+    → 修改用轉換後的階段檢查，丟 InvalidRequestError；T 是主任務、截止日維持 12/31。
+    """
+    day = lambda m, d: datetime(2030, m, d, tzinfo=timezone.utc)
+    await _insert_plain_task("ac14-t", due_date=day(12, 31), status="To Do")
+    paused, resume = _pause_once(monkeypatch, manual_task_router.manual_task_crud, "validate_task_change", after=True)
+
+    edit, add = await _race(
+        _update("ac14-t", due_date=day(12, 10)), paused, resume,
+        _add("ac14-t", title="階段", priority="Low", duration=30, due_date=day(12, 20)),
+    )
+
+    assert isinstance(add, dict)
+    assert isinstance(edit, InvalidRequestError), edit
+    stored = await _doc("ac14-t")
+    assert stored["is_parent"] is True
+    assert stored["due_date"] == day(12, 31)
+
+
+@pytest.mark.asyncio
+async def test_stage_transactions_ac14_add_stage_read_before_plain_task_due_date_changed_is_checked_against_new_date(stage_db, monkeypatch):
+    """
+    stage-transactions AC14：新增第 1 個階段（截止日 12/20）讀完 T 後停住，另一個請求把 T 的截止日改成 12/10 並提交，新增再繼續
+    → 新增丟 InvalidRequestError；T 仍是一般任務、截止日 12/10；沒有新的子任務文件。
+    """
+    day = lambda m, d: datetime(2030, m, d, tzinfo=timezone.utc)
+    await _insert_plain_task("ac14-t", due_date=day(12, 31), status="To Do")
+    paused, resume = _pause_once(monkeypatch, manual_task_router.manual_task_crud, "insert_subtask")
+
+    add, edit = await _race(
+        _add("ac14-t", title="階段", priority="Low", duration=30, due_date=day(12, 20)), paused, resume,
+        _update("ac14-t", due_date=day(12, 10)),
+    )
+
+    assert isinstance(edit, dict)
+    assert isinstance(add, InvalidRequestError), add
+    stored = await _doc("ac14-t")
+    assert not stored.get("is_parent")
+    assert stored["due_date"] == day(12, 10)
+    assert list((await _all_docs())) == ["ac14-t"]
+
+
+@pytest.mark.asyncio
+async def test_stage_transactions_ac15_add_stage_checked_against_stages_changed_after_it_was_read(stage_db, monkeypatch):
+    """
+    stage-transactions AC15（#247）：新增階段（放在最後，優先序填「高」）讀完階段後停住，另一個請求把最後一個階段改成「低」並提交
+    → 新增丟 InvalidRequestError，子任務數不變。
+    """
+    parent, ids = await _two_stage_chain(first="High", second="High")
+    paused, resume = _pause_once(monkeypatch, manual_task_router.manual_task_crud, "insert_subtask")
+
+    add, edit = await _race(
+        _add(parent["id"], title="三", priority="High", duration=30), paused, resume, _update(ids[1], priority="Low"),
+    )
+
+    assert isinstance(edit, dict)
+    assert isinstance(add, InvalidRequestError), add
+    assert [d["id"] for d in await _stage_docs(parent["id"])] == ids
+
+
+@pytest.mark.asyncio
+async def test_stage_transactions_ac15_inferred_priority_is_adjusted_to_stages_changed_after_it_was_read(stage_db, subtask_infer_calls, monkeypatch):
+    """
+    stage-transactions AC15、需求 13：同上，但新階段的優先序由 AI 推斷為「高」→ 依最新的階段調整成「低」，新增成功，
+    priority_adjustments 記錄這次調整；不重新呼叫 Gemini。
+    """
+    parent, ids = await _two_stage_chain(first="High", second="High")
+    subtask_infer_calls["replies"] = [{"priority": "High", "duration": 30, "reason": "AI"}]
+    paused, resume = _pause_once(monkeypatch, manual_task_router.manual_task_crud, "insert_subtask")
+
+    add, edit = await _race(_add(parent["id"], title="三"), paused, resume, _update(ids[1], priority="Low"))
+
+    assert isinstance(edit, dict)
+    assert isinstance(add, dict), add
+    stages = await _stage_docs(parent["id"])
+    assert [s["priority"] for s in stages] == ["High", "Low", "Low"]
+    assert add["priority_adjustments"] == [{
+        "subtask_id": stages[2]["id"], "from_priority": "High", "to_priority": "Low", "compared_subtask_id": ids[1],
+    }]
+    assert len(subtask_infer_calls["calls"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_stage_transactions_ac18_delete_stage_and_add_stage_at_the_end_at_the_same_time_add_commits_first(stage_db, subtask_infer_calls, deleted_events, monkeypatch):
+    """stage-transactions AC18：3 個子任務；刪 S（第 2 個）讀完後停住，在位置 4 新增並提交，刪除再繼續 → 兩個都成功；subtask_ids 不含 S、含新子任務，S 的文件不存在。"""
+    parent = await _three_stage_parent(subtask_infer_calls)
+    ids = [s["id"] for s in parent["subtasks"]]
+    paused, resume = _pause_once(monkeypatch, db.manual_tasks, "find_one", only_if=_in_transaction, after=True)
+
+    delete, add = await _race(_delete(ids[1]), paused, resume, _add(parent["id"], title="新", priority="Low", duration=30, position=4))
+
+    assert isinstance(delete, dict) and isinstance(add, dict), (delete, add)
+    listed = [d["id"] for d in await _stage_docs(parent["id"])]
+    assert ids[1] not in listed and add["subtasks"][-1]["id"] in listed and len(listed) == 3
+    assert await _doc(ids[1]) is None
+
+
+@pytest.mark.asyncio
+async def test_stage_transactions_ac18_add_stage_at_the_end_and_delete_stage_at_the_same_time_delete_commits_first(stage_db, subtask_infer_calls, deleted_events, monkeypatch):
+    """stage-transactions AC18：3 個子任務；在位置 4 新增讀完後停住，刪 S 並提交，新增再繼續 → 刪除成功；新增丟 InvalidRequestError（插入位置已不存在），沒有新的子任務文件。"""
+    parent = await _three_stage_parent(subtask_infer_calls)
+    ids = [s["id"] for s in parent["subtasks"]]
+    paused, resume = _pause_once(monkeypatch, manual_task_router.manual_task_crud, "insert_subtask")
+
+    add, delete = await _race(_add(parent["id"], title="新", priority="Low", duration=30, position=4), paused, resume, _delete(ids[1]))
+
+    assert isinstance(delete, dict)
+    assert isinstance(add, InvalidRequestError), add
+    assert [d["id"] for d in await _stage_docs(parent["id"])] == [ids[0], ids[2]]
+    assert await db.manual_tasks.count_documents({"parent_id": parent["id"]}) == 2
+
+
+@pytest.mark.asyncio
+async def test_stage_transactions_ac19_add_stage_after_parent_was_deleted_returns_not_found(stage_db, subtask_infer_calls, deleted_events, monkeypatch):
+    """stage-transactions AC19：新增階段讀到主任務之後，另一個請求把主任務刪掉並提交 → 丟 NotFoundError；資料庫裡沒有新的子任務文件。"""
+    parent = await _three_stage_parent(subtask_infer_calls)
+    paused, resume = _pause_once(monkeypatch, manual_task_router.manual_task_crud, "insert_subtask")
+
+    add, delete = await _race(_add(parent["id"], title="新", priority="Low", duration=30), paused, resume, _delete(parent["id"]))
+
+    assert isinstance(delete, dict)
+    assert isinstance(add, NotFoundError), add
+    assert await _user_doc_count() == 0
+
+
+@pytest.mark.asyncio
+async def test_stage_transactions_ac19_edit_stage_after_parent_was_deleted_returns_not_found(stage_db, subtask_infer_calls, deleted_events, monkeypatch):
+    """stage-transactions AC19：修改階段讀到之後，另一個請求把主任務刪掉並提交 → 丟 NotFoundError；沒有任何文件被寫回。"""
+    parent = await _three_stage_parent(subtask_infer_calls)
+    stage_id = parent["subtasks"][0]["id"]
+    paused, resume = _pause_once(monkeypatch, manual_task_router.manual_task_crud, "validate_task_change", after=True)
+
+    edit, delete = await _race(_update(stage_id, title="新標題"), paused, resume, _delete(parent["id"]))
+
+    assert isinstance(delete, dict)
+    assert isinstance(edit, NotFoundError), edit
+    assert await _user_doc_count() == 0
+
+
+@pytest.mark.asyncio
+async def test_stage_transactions_ac20_same_key_sent_twice_at_the_same_time_adds_one_stage(stage_db, subtask_infer_calls, monkeypatch):
+    """
+    stage-transactions AC20、issue-32 AC6：同一個 key 的兩個新增階段（新階段的優先序由 AI 推斷會被調整），第二個讀完後停住，第一個提交，第二個再繼續
+    → 子任務只多一個；兩個都回新增後的主任務，新子任務 id 與 priority_adjustments 相同；沒有 409。
+    """
+    parent = await _three_stage_parent(subtask_infer_calls, priorities=("Medium", "Medium", "Low"))
+    subtask_infer_calls["replies"] = [{"priority": "High", "duration": 40, "reason": "AI"}]
+    paused, resume = _pause_once(
+        monkeypatch, manual_task_router.manual_task_crud, "get_manual_task_by_idempotency_key", after=True,
+        only_if=lambda args, kwargs: len(args) > 2 or kwargs.get("session") is not None,
+    )
+
+    second, first = await _race(
+        _add(parent["id"], idempotency_key="ac20", title="AI 來填", position=2), paused, resume,
+        _add(parent["id"], idempotency_key="ac20", title="AI 來填", position=2),
+    )
+
+    assert isinstance(first, dict) and isinstance(second, dict), (first, second)
+    assert [s["id"] for s in first["subtasks"]] == [s["id"] for s in second["subtasks"]]
+    assert len(first["subtasks"]) == 4
+    assert first["priority_adjustments"] and first["priority_adjustments"] == second["priority_adjustments"]
+    assert await db.manual_tasks.count_documents({"idempotency_key": "ac20"}) == 1
+
+
+async def _insert_residue_for(parent_id, key):
+    await db.manual_tasks.insert_one({
+        "_id": "residue", "user_id": STAGE_USER["sub"], "parent_id": parent_id, "title": "殘留",
+        "idempotency_key": key, "created": datetime.now(timezone.utc),
+    })
+
+
+@pytest.mark.asyncio
+async def test_stage_transactions_ac21_residue_document_with_the_same_key_is_deleted_when_adding(stage_db, subtask_infer_calls):
+    """stage-transactions AC21：有帶 key K、parent_id 是 P、不在 subtask_ids 裡的子任務文件，用 K 對 P 新增階段 → 回成功，舊文件刪掉，subtask_ids 多一個新的子任務。"""
+    parent = await _three_stage_parent(subtask_infer_calls)
+    before = await _parent_ids(stage_db, parent["id"])
+    await _insert_residue_for(parent["id"], "k21")
+
+    result = await _add(parent["id"], idempotency_key="k21", title="新", priority="Low", duration=30)
+
+    after = await _parent_ids(stage_db, parent["id"])
+    assert len(after) == len(before) + 1 and result["subtasks"][-1]["id"] == after[-1]
+    assert await _doc("residue") is None
+    assert (await _doc(after[-1]))["idempotency_key"] == "k21"
+
+
+@pytest.mark.asyncio
+async def test_stage_transactions_ac22_residue_is_kept_when_the_new_stage_is_rejected(stage_db):
+    """stage-transactions AC22：同 AC21，主任務已有 10 個子任務 → 丟 InvalidRequestError；舊文件還在，subtask_ids 不變。"""
+    parent = await _create_staged([_sub(f"階段{i}", priority="Low", duration=30) for i in range(10)])
+    before = await _parent_ids(stage_db, parent["id"])
+    await _insert_residue_for(parent["id"], "k22")
+
+    with pytest.raises(InvalidRequestError):
+        await _add(parent["id"], idempotency_key="k22", title="新", priority="Low", duration=30)
+
+    assert await _doc("residue") is not None
+    assert await _parent_ids(stage_db, parent["id"]) == before
+
+
+@pytest.mark.asyncio
+async def test_stage_transactions_ac23_residue_of_plain_task_is_deleted_when_converting_it(stage_db):
+    """stage-transactions AC23：同 AC21，改成一般任務 T（舊文件的 parent_id 是 T）→ 回成功，T 變成主任務，subtask_ids 只有新的子任務，舊文件刪掉。"""
+    await _insert_plain_task("ac23-t")
+    await _insert_residue_for("ac23-t", "k23")
+
+    result = await _add("ac23-t", idempotency_key="k23", title="階段", priority="Low", duration=30)
+
+    stored = await _doc("ac23-t")
+    assert stored["is_parent"] is True
+    assert stored["subtask_ids"] == [result["subtasks"][0]["id"]]
+    assert await _doc("residue") is None
+
+
+@pytest.mark.asyncio
+async def test_stage_transactions_ac24_two_resends_over_a_residue_document_add_one_stage(stage_db, subtask_infer_calls, monkeypatch):
+    """stage-transactions AC24：同 AC21，兩個用 K 的重送同時送出，第二個讀完後停住，第一個提交，第二個再繼續 → 只多一個子任務，舊文件刪掉，兩個回應的新子任務 id 相同。"""
+    parent = await _three_stage_parent(subtask_infer_calls)
+    await _insert_residue_for(parent["id"], "k24")
+    paused, resume = _pause_once(
+        monkeypatch, manual_task_router.manual_task_crud, "get_manual_task_by_idempotency_key", after=True,
+        only_if=lambda args, kwargs: len(args) > 2 or kwargs.get("session") is not None,
+    )
+    fields = dict(title="新", priority="Low", duration=30)
+
+    second, first = await _race(
+        _add(parent["id"], idempotency_key="k24", **fields), paused, resume, _add(parent["id"], idempotency_key="k24", **fields),
+    )
+
+    assert isinstance(first, dict) and isinstance(second, dict), (first, second)
+    assert first["subtasks"][-1]["id"] == second["subtasks"][-1]["id"]
+    assert len(await _parent_ids(stage_db, parent["id"])) == 4
+    assert await _doc("residue") is None
+    assert await db.manual_tasks.count_documents({"idempotency_key": "k24"}) == 1

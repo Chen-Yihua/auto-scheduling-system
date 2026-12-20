@@ -1,13 +1,21 @@
 import os
-from typing import Any
+from collections.abc import Awaitable, Callable
+from typing import Any, TypeVar
 
+import pymongo
 from pymongo import AsyncMongoClient
+from pymongo.asynchronous.client_session import AsyncClientSession
 from pymongo.asynchronous.database import AsyncDatabase
 
 MONGO_URI = os.getenv("MONGO_URI", "mongodb://localhost:27017")
 DB_NAME   = os.getenv("MONGO_DB",  "auto_scheduling_db")
 
 # 連線在 app 啟動（main.py 的 lifespan）時才建立、關閉時釋放；import 時不連線，測試才不會連到真的 MongoDB
+# 交易遇到衝突時整個重跑的時間上限（秒）；不用 pymongo 預設的 120 秒，HTTP 請求不該等那麼久（ADR 0008）
+TRANSACTION_TIMEOUT_SECONDS = 10
+
+T = TypeVar("T")
+
 client: AsyncMongoClient | None = None
 db: Any = None
 _owns_client = False
@@ -18,6 +26,19 @@ def get_db() -> AsyncDatabase:
     if db is None:
         raise RuntimeError("資料庫還沒連線：要在 app 啟動後才能使用")
     return db
+
+
+async def run_transaction(callback: Callable[[AsyncClientSession], Awaitable[T]]) -> T:
+    """
+    在一個交易裡執行 callback，回傳它的結果；callback 丟例外時交易撤銷，例外照舊往外丟。
+
+    遇到暫時性的錯誤（例如寫入衝突）時整個 callback 會重跑，所以裡面只放資料庫讀寫與檢查，
+    不能呼叫 Gemini、Google 這類外部服務（ADR 0008）。callback 裡每一次讀寫都要帶它收到的 session。
+    重跑超過 TRANSACTION_TIMEOUT_SECONDS 時丟逾時的 PyMongoError，什麼都不寫入。
+    """
+    async with get_db().client.start_session() as session:
+        with pymongo.timeout(TRANSACTION_TIMEOUT_SECONDS):
+            return await session.with_transaction(callback)
 
 
 async def open_database() -> None:

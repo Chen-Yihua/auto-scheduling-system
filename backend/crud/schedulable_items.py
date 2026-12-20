@@ -6,15 +6,19 @@ id 加上來源前綴（例如 "github:42"）：不同平台的 id 可能重複�
 from collections import Counter
 from datetime import datetime, timezone
 from enum import Enum
+from pymongo.asynchronous.client_session import AsyncClientSession
+from core import database
 from core.errors import InvalidRequestError, NotFoundError
 from crud.manual_task import (
     TASK_NOT_FOUND_DETAIL,
+    bump_stage_version,
     clear_calendar_event_id,
     completed_at_after_status_change,
     get_manual_task_by_id,
     get_manual_tasks_by_user_id,
     set_calendar_event_id,
     update_manual_task_by_id,
+    update_stage_task,
     validate_reordered_stages,
     validate_task_change,
     write_manual_task_order,
@@ -137,7 +141,8 @@ async def reorder_schedulable_items(user_id: str, items: list[dict]):
     items 是拖拉排序後的完整順序，可混合不同來源；priority 沒送的項目只寫順序，不動優先度。
     sort_order 用整份清單的索引，不分來源各自編號，否則同一欄內交錯的順序會被打散。
 
-    所有會回 400 的檢查都在寫入任何項目之前完成，任何一項不合法時整批都不寫。
+    檢查與所有項目的寫入在同一個交易裡：任何一項不合法（400）或寫入失敗時整批都不寫；
+    同時有別的拖拉排序時，後提交的交易重跑，結果是它送出的完整順序（ADR 0008）。
     """
     manual_items = []
     external_items = []
@@ -152,38 +157,52 @@ async def reorder_schedulable_items(user_id: str, items: list[dict]):
                 "sort_order": index, "composite_id": item["task_id"],
             })
 
-    own_manual_tasks = {task["id"]: task for task in await get_manual_tasks_by_user_id(user_id)} if manual_items else {}
-    unknown = {item["composite_id"] for item in manual_items if item["task_id"] not in own_manual_tasks}
-    for item in external_items:
-        if await item["platform"].collection.find_one({"id": item["id"], "user_id": user_id}) is None:
-            unknown.add(item["composite_id"])
-    if unknown:
-        # 列出使用者送出的組合 id，外部和手動同一個訊息，不透露資料是否存在
-        unknown_ids = [item["task_id"] for item in items if item["task_id"] in unknown]
-        raise InvalidRequestError(f"包含不屬於你的任務 id: {unknown_ids}")
+    async def reorder(session: AsyncClientSession) -> None:
+        own_manual_tasks = (
+            {task["id"]: task for task in await get_manual_tasks_by_user_id(user_id, session)} if manual_items else {}
+        )
+        unknown = {item["composite_id"] for item in manual_items if item["task_id"] not in own_manual_tasks}
+        for item in external_items:
+            if await item["platform"].collection.find_one({"id": item["id"], "user_id": user_id}, session=session) is None:
+                unknown.add(item["composite_id"])
+        if unknown:
+            # 列出使用者送出的組合 id，外部和手動同一個訊息，不透露資料是否存在
+            unknown_ids = [item["task_id"] for item in items if item["task_id"] in unknown]
+            raise InvalidRequestError(f"包含不屬於你的任務 id: {unknown_ids}")
 
-    validate_reordered_stages(own_manual_tasks, manual_items)
+        validate_reordered_stages(own_manual_tasks, manual_items)
 
-    for item in external_items:
-        # 沒送 priority 的只寫順序：寫入 None 會把使用者沒設的優先度變成「使用者設了空值」，之後不再跟著平台
-        fields = {"sort_order": item["sort_order"]}
-        if item["priority"] is not None:
-            fields["priority"] = item["priority"]
-        await item["platform"].collection.update_one({"id": item["id"], "user_id": user_id}, {"$set": fields})
-    await write_manual_task_order(user_id, manual_items)
+        for item in external_items:
+            # 沒送 priority 的只寫順序：寫入 None 會把使用者沒設的優先度變成「使用者設了空值」，之後不再跟著平台
+            fields = {"sort_order": item["sort_order"]}
+            if item["priority"] is not None:
+                fields["priority"] = item["priority"]
+            await item["platform"].collection.update_one(
+                {"id": item["id"], "user_id": user_id}, {"$set": fields}, session=session,
+            )
+        await write_manual_task_order(user_id, manual_items, session)
+        # 每個受影響的主任務都加 1：同時拖拉同一條階段的交易才會互相衝突
+        affected_parents = {own_manual_tasks[item["task_id"]]["parent_id"] for item in manual_items if own_manual_tasks[item["task_id"]].get("parent_id")}
+        for parent_id in affected_parents:
+            await bump_stage_version({"id": parent_id, "is_parent": True, "user_id": user_id}, session)
+
+    await database.run_transaction(reorder)
 
 
 async def update_scheduling_fields(user_id: str, composite_id: str, data: dict):
     """設定單一項目的排程欄位（due_date、duration）。data 是空的時只檢查 id（格式錯 400、不存在 404），不寫入。"""
     source, raw_id = parse_composite_id(composite_id)
     if source == SOURCE_MANUAL:
-        task = await get_manual_task_by_id(raw_id, user_id)
-        if not data:
-            return
-        if task.get("is_parent") and "duration" in data:
-            raise InvalidRequestError("主任務沒有時長，請修改子任務")
-        await validate_task_change(task, data)
-        await update_manual_task_by_id(raw_id, {**data, "updated": datetime.now(timezone.utc)})
+        async def update(session: AsyncClientSession) -> None:
+            task = await get_manual_task_by_id(raw_id, user_id, session)
+            if not data:
+                return
+            if task.get("is_parent") and "duration" in data:
+                raise InvalidRequestError("主任務沒有時長，請修改子任務")
+            await validate_task_change(task, data, session)
+            await update_stage_task(task, {**data, "updated": datetime.now(timezone.utc)}, session)
+
+        await database.run_transaction(update)
         return
 
     await _find_own_external(source, raw_id, user_id)

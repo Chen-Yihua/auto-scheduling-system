@@ -712,3 +712,23 @@ async def test_ac25_gemini_limit_is_off_when_rate_limit_disabled(logged_in_user,
         statuses = [(await _post_task(ac, _plain())).status_code for _ in range(11)]
 
     assert statuses == [201] * 11
+
+
+@pytest.mark.asyncio
+async def test_stage_transactions_ac26_stage_version_never_appears_in_responses(logged_in_user):
+    """stage-transactions AC26：修改階段後，GET /manual-tasks/me、GET /manual-tasks/{id}、GET /schedule/tasks 的回應都沒有 stage_version。"""
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        parent = (await ac.post("/manual-tasks/", json=_staged_payload([_api_sub("一"), _api_sub("二")]))).json()
+        stage_id = parent["subtasks"][0]["id"]
+        assert (await ac.put(f"/manual-tasks/{stage_id}", json={"title": "階段API 改過"})).status_code == 200
+        assert (await db.manual_tasks.find_one({"_id": parent["id"]}))["stage_version"] == 1
+
+        responses = [
+            (await ac.get("/manual-tasks/me")).json(),
+            (await ac.get(f"/manual-tasks/{parent['id']}")).json(),
+            (await ac.get(f"/manual-tasks/{stage_id}")).json(),
+            (await ac.get("/schedule/tasks")).json(),
+            (await ac.put(f"/manual-tasks/{parent['id']}", json={"title": "階段API 主任務改過"})).json(),
+        ]
+
+    assert "stage_version" not in str(responses)

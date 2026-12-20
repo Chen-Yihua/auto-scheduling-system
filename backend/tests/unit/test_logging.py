@@ -124,6 +124,22 @@ def test_setup_logging_keeps_selenium_loggers_at_info_but_not_others(monkeypatch
     assert "other-debug-marker" in stderr
 
 
+def test_setup_logging_keeps_pymongo_loggers_at_info(monkeypatch, capsys):
+    """LOG_LEVEL=DEBUG 時 pymongo 底下的 logger 不輸出 DEBUG：它會記下整個資料庫指令，包括加密後的金鑰。"""
+    monkeypatch.setenv("LOG_LEVEL", "DEBUG")
+    logging_config.setup_logging()
+    try:
+        logging.getLogger("pymongo.command").debug("command-debug-marker")
+        logging.getLogger("pymongo.connection").debug("connection-debug-marker")
+        stderr = capsys.readouterr().err
+    finally:
+        monkeypatch.setenv("LOG_LEVEL", "INFO")
+        logging_config.setup_logging()
+
+    assert "command-debug-marker" not in stderr
+    assert "connection-debug-marker" not in stderr
+
+
 # ========== 沒有殘留 print() ==========
 
 def test_no_print_left_in_converted_modules():

@@ -1,5 +1,5 @@
 """
-情境測試：透過 HTTP 依序操作任務，用 mongomock 確認跨步驟的資料一致性。
+情境測試：透過 HTTP 依序操作任務，用測試資料庫確認跨步驟的資料一致性。
 clerk_id 用這個檔案獨有的值，避免和其他測試共用的資料庫互相影響。
 """
 from datetime import datetime, timezone
@@ -127,7 +127,7 @@ async def test_manual_task_ai_inference_fills_missing_fields_and_survives_full_l
             assert get_res.json()["priority"] == "Low"
             assert get_res.json()["duration"] == 30
 
-            # 清理，避免留在 mongomock 裡影響其他測試
+            # 清理，避免留在測試資料庫裡影響其他測試
             await ac.delete(f"/manual-tasks/{task_id}")
 
 

@@ -19,7 +19,7 @@
 backend/
 ├── main.py                  # FastAPI app 入口（掛路由、CORS、rate limiter、錯誤處理、啟動時建索引）
 ├── requirements.txt         # 正式環境的套件（Docker image 只裝這份）
-├── requirements-dev.txt     # 本機開發與 CI 用：正式環境套件 + 測試工具（pytest、假資料庫）
+├── requirements-dev.txt     # 本機開發與 CI 用：正式環境套件 + 測試工具（pytest、pyright）
 ├── .env.example             # 環境變數範本（複製成 .env 並填值）
 ├── Dockerfile               # 正式環境用的 image（Cloud Run 部署用這個 build）
 ├── core/                    # 所有功能（登入、外部服務、任務、排程）共用、跟業務無關的基礎設施
@@ -300,7 +300,10 @@ app.include_router(note.router)
 
 ## 測試
 
+測試連本機 Docker 裡真的 MongoDB（單節點 replica set，port 27019），跑測試前先啟動；已經在跑時會直接沿用。要先開 Docker Desktop，WSL 裡才有 `docker` 指令。
+
 ```bash
+bash scripts/start_test_mongo.sh           # 啟動測試用的 MongoDB
 pytest                                     # 全部測試
 pytest --cov=. --cov-report=term-missing   # 含覆蓋率（CI 用這個）
 pytest tests/unit                          # 只跑單元測試（幾秒內跑完，開發時常跑）
@@ -311,6 +314,6 @@ pytest tests/integration                   # 只跑走 HTTP 的測試
 
 - **單元測試**（`tests/unit/`）：不碰 HTTP，直接呼叫函式，資料庫、外部 API 都 mock 掉，測邏輯對不對。
 - **API 測試**（`tests/integration/test_*_api.py`）：走 HTTP 打 endpoint，確認路由、登入驗證、回應格式都接對了。
-- **端對端情境測試**（`tests/integration/test_*_scenario.py`）：不 mock 資料庫，用 `mongomock-motor`（假的、但支援 async/await 的 MongoDB）串好幾個真的 HTTP 呼叫，驗證「上一步寫的資料，下一步真的讀得到、也真的反映更新」——例如建立任務 → 列表看得到 → 編輯 → 確認更新落地 → 刪除 → 確認查不到。
+- **端對端情境測試**（`tests/integration/test_*_scenario.py`）：不 mock 資料庫，用測試資料庫串好幾個真的 HTTP 呼叫，驗證「上一步寫的資料，下一步真的讀得到、也真的反映更新」——例如建立任務 → 列表看得到 → 編輯 → 確認更新落地 → 刪除 → 確認查不到。
 
-> 如果要新增會真的碰資料庫（不整個 mock 掉）的測試，資料庫 fixture 一定要用 `mongomock_motor.AsyncMongoMockClient`（見 `tests/conftest.py`），不能用純同步的 `mongomock.MongoClient()`——後者對 `await` 出來的結果會直接噴 `TypeError`，而且不會在「有 mock 掉」的測試裡被發現。
+> 測試資料庫在 `tests/conftest.py` 接好，只能連本機（`TEST_MONGO_URI` 指到別的主機時直接停止），每個測試開始前會清空資料。新增會碰資料庫的測試直接讀寫它就好，不用自己建連線。

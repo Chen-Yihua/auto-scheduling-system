@@ -1,4 +1,4 @@
-"""同步流程測試共用：可控制何時完成的 fetch、可在寫入某個項目時暫停的 collection、在 mongomock 放帳號。"""
+"""同步流程測試共用：可控制何時完成的 fetch、可在寫入某個項目時暫停的 collection、在測試資料庫放帳號。"""
 import asyncio
 from datetime import datetime, timedelta, timezone
 

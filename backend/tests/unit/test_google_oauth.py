@@ -93,7 +93,7 @@ async def test_refresh_google_calendar_token_still_401s_when_cleanup_delete_fail
     async def mock_delete_one(query):
         raise PyMongoError("connection lost")
 
-    # 記憶體資料庫不會自己失敗，只能換掉 delete_one 讓它丟例外
+    # 測試資料庫不會自己失敗，只能換掉 delete_one 讓它丟例外
     monkeypatch.setattr(db.googleCalendarTokens, "delete_one", mock_delete_one)
     mock_http(monkeypatch, httpx.Response(400, json={"error": "invalid_grant"}))
 

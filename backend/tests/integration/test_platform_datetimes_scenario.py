@@ -64,7 +64,7 @@ PLATFORM_CASES = {
 def _no_retry_wait(monkeypatch):
     async def fake_sleep(seconds):
         return None
-    monkeypatch.setattr("platforms.platform_fetch_retry.asyncio.sleep", fake_sleep)
+    monkeypatch.setattr("platforms.platform_fetch_retry._sleep", fake_sleep)
 
 
 def assert_utc_string(value, expected: datetime):

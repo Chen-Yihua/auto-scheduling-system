@@ -549,7 +549,7 @@ async def test_update_schedule_task_done_delegates_to_crud(monkeypatch):
     assert result == {"task_id": "moodle:https://m/1", "done": True}
 
 
-# ---------- 階段任務（用記憶體資料庫，測 router 與 crud 的串接）----------
+# ---------- 階段任務（用測試資料庫，測 router 與 crud 的串接）----------
 
 from core.database import db
 from core.errors import InvalidRequestError
@@ -998,7 +998,7 @@ async def test_issue_221_overlap_confirm_review_round1_2_release_failure_does_no
     assert any("釋放排程的鎖失敗" in r.getMessage() and mock_user["sub"] in r.getMessage() for r in caplog.records)
 
 
-# ---------- issue-42：處理在 Google 日曆上被刪除的事件（用記憶體資料庫）----------
+# ---------- issue-42：處理在 Google 日曆上被刪除的事件（用測試資料庫）----------
 
 from core.errors import ExternalServiceError, ReauthRequiredError
 from schemas.schedule import ResolveRemovedEventsInput

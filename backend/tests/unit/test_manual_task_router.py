@@ -291,7 +291,7 @@ async def test_create_manual_task_already_done_is_completed_at_creation(created_
     assert todo_task.completed_at is None
 
 
-# ---------- 只能動自己的任務（用真的 crud 加記憶體資料庫，才測得到 router 與 crud 的串接）----------
+# ---------- 只能動自己的任務（用真的 crud 加測試資料庫，才測得到 router 與 crud 的串接）----------
 
 async def _insert_alice_task(task_id):
     await db.manual_tasks.insert_one({"_id": task_id, "user_id": "alice", "title": "Alice 的任務"})
@@ -333,7 +333,7 @@ async def test_delete_manual_task_refuses_other_users_task_and_keeps_it(monkeypa
     assert await db.manual_tasks.find_one({"_id": "router-t3"}) is not None
 
 
-# ---------- 階段任務（用記憶體資料庫，測 router 的規則與 crud 的串接）----------
+# ---------- 階段任務（用測試資料庫，測 router 的規則與 crud 的串接）----------
 
 import pytest_asyncio
 from core.errors import InvalidRequestError
@@ -1239,16 +1239,6 @@ def frozen_now(monkeypatch):
     monkeypatch.setattr(manual_task_router, "datetime", FrozenDatetime)
 
 
-@pytest_asyncio.fixture
-async def key_unique_index(stage_db):
-    """正式環境靠這個唯一索引擋下第二個重送的寫入；測試用的資料庫不會自動建，用完移除以免影響其他測試。"""
-    name = await stage_db.create_index(
-        [("user_id", 1), ("idempotency_key", 1)], unique=True, partialFilterExpression={"idempotency_key": {"$type": "string"}},
-    )
-    yield
-    await stage_db.drop_index(name)
-
-
 async def _fail(*args, **kwargs):
     raise PyMongoError("db down")
 
@@ -1386,7 +1376,7 @@ async def test_issue36_ac6_residue_under_five_minutes_still_in_progress(stage_db
 
 
 @pytest.mark.asyncio
-async def test_issue36_ac7_second_resend_does_not_delete_or_add_after_first_resend_finished(stage_db, key_unique_index, subtask_infer_calls, frozen_now, monkeypatch):
+async def test_issue36_ac7_second_resend_does_not_delete_or_add_after_first_resend_finished(stage_db, subtask_infer_calls, frozen_now, monkeypatch):
     """issue-36 AC7：兩個同 key 的重送都讀到同一筆過期殘留文件，第一個完成後第二個才刪 → 新子任務還在，只多一個，第二個不再新增。"""
     parent = await _three_stage_parent(subtask_infer_calls)
     await _insert_residue(stage_db, "i36-ac7-r", parent["id"], "i36-ac7", ISSUE36_NOW - ISSUE36_STALE)
@@ -1453,14 +1443,6 @@ async def _stage_added_with_key(subtask_infer_calls, key):
     return parent
 
 
-async def _unique_key_index():
-    # 測試用的記憶體資料庫不會自己建 core/database.py 的唯一索引，要靠它才撞得到重複的 key
-    await db.manual_tasks.create_index(
-        [("user_id", 1), ("idempotency_key", 1)], unique=True,
-        partialFilterExpression={"idempotency_key": {"$type": "string"}},
-    )
-
-
 async def _user_doc_count_118():
     return await db.manual_tasks.count_documents({"user_id": STAGE_USER["sub"]})
 
@@ -1516,7 +1498,6 @@ async def test_issue118_ac3_same_key_resend_of_plain_create_returns_first_task(s
 @pytest.mark.asyncio
 async def test_issue118_ac4_concurrent_plain_create_losing_to_add_stage_returns_409(stage_db, subtask_infer_calls, monkeypatch):
     """issue-118 AC4：建立任務查 key 時找不到，寫入時撞到新增階段已用的 key → 409，不回傳那筆子任務，不留下這次的文件。"""
-    await _unique_key_index()
     await _stage_added_with_key(subtask_infer_calls, "k118")
     before = await _user_doc_count_118()
     _first_key_lookup_misses(monkeypatch)
@@ -1531,7 +1512,6 @@ async def test_issue118_ac4_concurrent_plain_create_losing_to_add_stage_returns_
 @pytest.mark.asyncio
 async def test_issue118_ac4_concurrent_create_with_subtasks_losing_to_add_stage_returns_409(stage_db, subtask_infer_calls, monkeypatch):
     """issue-118 AC4：帶 subtasks 的一次建立同樣情況 → 409，這次寫入的主任務與子任務都被清掉。"""
-    await _unique_key_index()
     await _stage_added_with_key(subtask_infer_calls, "k118")
     before = await _user_doc_count_118()
     _first_key_lookup_misses(monkeypatch)

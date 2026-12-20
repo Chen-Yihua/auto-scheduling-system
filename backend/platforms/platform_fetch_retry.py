@@ -10,6 +10,11 @@ from core.upstream_errors import request_error_code
 logger = logging.getLogger(__name__)
 
 
+# 測試換掉這個函式就不用真的等；直接換 asyncio.sleep 會換到所有模組共用的那一個，MongoDB 驅動程式也會跟著卡住
+async def _sleep(seconds: float) -> None:
+    await asyncio.sleep(seconds)
+
+
 class NonRetryableError(Exception):
     """
     馬上重試也沒用的失敗（憑證被拒、限流、我方送錯請求），不重試直接退回舊資料；沒有舊資料時 router 依 error_code 回錯誤。
@@ -80,7 +85,7 @@ async def fetch_with_retry(
                     user_id, attempt + 1, max_attempts, delay,
                     exc_info=True,
                 )
-                await asyncio.sleep(delay)
+                await _sleep(delay)
 
     assert last_exc is not None  # 沒有成功回傳代表至少失敗過一次
     logger.warning("Live fetch failed for user_id=%s after %d attempt(s)", user_id, max_attempts, exc_info=last_exc)

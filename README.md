@@ -57,7 +57,7 @@
   - `tests/unit/`：直接呼叫 crud 與 router 函式，資料庫與外部 API 一律 mock。
   - `tests/integration/`：對應用程式發出真實的 HTTP 請求，包含兩類測試：
     - **API 測試**：逐一驗證每個端點的路由、身分驗證、回應格式與狀態碼。
-    - **情境測試**：以記憶體資料庫（`mongomock-motor`）串接多次呼叫，找出單一端點 mock 看不出的問題（例如「更新是否真的寫入、下一次讀取能否看到」）。
+    - **情境測試**：以本機 Docker 裡的測試用 MongoDB 串接多次呼叫，找出單一端點 mock 看不出的問題（例如「更新是否真的寫入、下一次讀取能否看到」）。
 
   詳見 [`backend/tests/README.md`](backend/tests/README.md)。
 - **前端**：

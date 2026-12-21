@@ -180,8 +180,6 @@ async def test_relinked_during_fetch_writes_nothing(fetch, original_link_id):
     assert "last_sync_error_code" not in doc
 
 
-
-
 # ---------- sync-transactions：寫入一起成功或一起不寫入 ----------
 
 SYNC_FIELDS = ("sync_started_at", "last_synced_at", "last_sync_error_code")
@@ -402,18 +400,25 @@ async def test_sync_transactions_ac10_legacy_lock_fields_do_not_block_and_are_re
 
 @pytest.mark.asyncio
 async def test_sync_transactions_ac11_user_change_before_batch_write_is_kept_after_retry(fetch, pausing_items, pausing_accounts):
-    """sync-transactions AC11：同步讀完帳號、批次寫入前，使用者把 Y 的 priority 改成 High → 同步重跑；Y 的 priority 是 High，平台欄位是這次抓到的值。"""
+    """sync-transactions AC11：同步讀完帳號、批次寫入前，使用者把 Y 的 priority 改成 High、platform_completed_at 設成某時間 → 同步重跑；Y 的 priority 是 High，platform_completed_at 是使用者寫的值（需求 9：依資料庫既有值決定的欄位用交易內讀到的），其他平台欄位是這次抓到的值。"""
     await link_github()
-    await db.github_issues.insert_one({"id": 9, "platform_title": "Y 舊標題", "user_id": USER, "priority": "Low"})
+    await db.github_issues.insert_one({
+        "id": 9, "platform_title": "Y 舊標題", "user_id": USER, "priority": "Low", "platform_completed_at": None,
+    })
     reached, release = pausing_items.pause_before_bulk_write()
     retried = asyncio.Event()
     # 第 1 次讀帳號是第一次嘗試，第 2 次是重跑
     pausing_accounts.on_transaction_read(2, _set_event(retried))
-    _, gate = fetch.plan([item(9, "Y 新標題")])
+    # 平台已完成、沒給完成時間：完成時間保留資料庫已有的值
+    _, gate = fetch.plan([{**item(9, "Y 新標題"), "platform_status": "closed", "platform_completed_at": None}])
     gate.set()
     task = asyncio.create_task(sync_account(GITHUB, USER))
     await reached.wait()
-    await asyncio.wait_for(update_scheduling_fields(USER, "github:9", {"priority": "High"}), timeout=2)
+    completed_at = datetime(2026, 6, 1, tzinfo=timezone.utc)
+    await asyncio.wait_for(
+        update_scheduling_fields(USER, "github:9", {"priority": "High", "platform_completed_at": completed_at}),
+        timeout=2,
+    )
     release.set()
     result = await task
 
@@ -422,6 +427,7 @@ async def test_sync_transactions_ac11_user_change_before_batch_write_is_kept_aft
     doc = await db.github_issues.find_one({"id": 9, "user_id": USER})
     assert doc is not None
     assert doc["priority"] == "High"
+    assert doc["platform_completed_at"] == completed_at
     assert doc["platform_title"] == "Y 新標題"
 
 

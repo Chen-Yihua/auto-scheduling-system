@@ -5,8 +5,8 @@ from datetime import datetime, timedelta, timezone
 import pytest
 import pytest_asyncio
 from httpx import AsyncClient
-from pymongo.errors import PyMongoError
 from httpx._transports.asgi import ASGITransport
+from pymongo.errors import PyMongoError
 
 import routers.scheduled_sync as scheduled_sync_router
 from core.credential_crypto import encrypt_secret

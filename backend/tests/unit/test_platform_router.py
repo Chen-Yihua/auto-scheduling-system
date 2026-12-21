@@ -9,21 +9,19 @@ import pytest
 from fastapi import Response
 from pymongo.errors import OperationFailure, ServerSelectionTimeoutError
 
+import platforms.linked_account_sync as linked_account_sync
 import platforms.router as platform_router
 from core.database import db
 from core.errors import AppError
 from platforms import PLATFORMS
-import platforms.linked_account_sync as linked_account_sync
 from platforms.linked_account_sync import SyncOutcome, SyncResult
 from platforms.github import GITHUB
 from platforms.platform_fetch_retry import InvalidResponseError, NonRetryableError, UpstreamError
 from tests.unit.sync_fakes import (
     ACCOUNT_ID,
-    PAST,
     USER,
     ControlledFetch,
     PausingCollection,
-    account,
     item,
     link_github,
 )

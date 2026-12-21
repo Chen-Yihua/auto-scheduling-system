@@ -1,5 +1,8 @@
 import logging
 from fastapi import APIRouter, Depends, Header, Request
+from pymongo.asynchronous.client_session import AsyncClientSession
+from pymongo.errors import DuplicateKeyError
+from core import database
 from crud import manual_task as manual_task_crud
 from core.errors import ConflictError, InvalidRequestError
 from services.google.calendar_service import delete_calendar_events
@@ -15,7 +18,7 @@ from schemas.manual_task import (
     SubtaskInput,
 )
 from core.user_login import get_current_clerk_user
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from uuid import uuid4
 from core.rate_limit import consume_hourly_quota, limiter
 
@@ -23,14 +26,9 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/manual-tasks", tags=["manual-tasks"])
 
-# 每一輪的條件都不成立，代表別的請求一直在改同一個主任務的階段；不無限重試
-SUBTASK_DELETE_ATTEMPTS = 3
-SUBTASK_DELETE_CONFLICT_DETAIL = "另一個請求正在改動這個主任務的階段，請重新整理後再試"
 # 建立任務與新增階段共用的 Gemini 次數（每小時）
 GEMINI_QUOTA_SCOPE = "gemini-task"
 GEMINI_REQUESTS_PER_HOUR = 10
-# 帶 key 的子任務文件沒放進主任務超過這段時間，視為失敗留下的殘留文件（Cloud Run 的請求時間上限）
-STALE_SUBTASK_AFTER = timedelta(minutes=5)
 KEY_REUSED_MESSAGE = "這個 Idempotency-Key 已經用在其他請求"
 
 
@@ -132,10 +130,10 @@ def _reject_stage_result(task: dict) -> dict:
     return task
 
 
-async def _with_subtasks(task: dict) -> dict:
+async def _with_subtasks(task: dict, session: AsyncClientSession | None = None) -> dict:
     if not task.get("is_parent"):
         return task
-    return {**task, "subtasks": await manual_task_crud.get_subtasks(task["id"], task["user_id"])}
+    return {**task, "subtasks": await manual_task_crud.get_subtasks(task["id"], task["user_id"], session)}
 
 
 # 沒填 priority/duration 時會呼叫 Gemini，限流避免 LLM 額度被燒光；帶子任務時一樣只算一次
@@ -210,75 +208,103 @@ async def add_subtask(
     user_id = clerk_user["sub"]
     task = await manual_task_crud.get_manual_task_by_id(task_id, user_id)
     if idempotency_key:
-        existing = await _subtask_result_for_key(task_id, user_id, idempotency_key, delete_stale=True)
+        existing = await _subtask_result_for_key(task_id, user_id, idempotency_key)
         if existing:
             return existing
-    if task.get("parent_id"):
-        raise InvalidRequestError("子任務不能再拆成子任務")
-    if task.get("is_parent"):
-        stages = await manual_task_crud.get_subtasks(task_id, user_id)
-        if len(stages) >= MAX_SUBTASKS:
-            raise InvalidRequestError(f"一個主任務最多只能有 {MAX_SUBTASKS} 個子任務")
-    else:
-        if task.get("status") == StatusEnum.done:
-            raise InvalidRequestError("已完成的任務不能拆成階段")
-        if task.get("calendar_event_id"):
-            raise InvalidRequestError("已寫入行事曆的任務不能拆成階段")
-        stages = []
-
-    position = subtaskInput.position or len(stages) + 1
-    if position > len(stages) + 1:
-        raise InvalidRequestError(f"插入位置要在 1～{len(stages) + 1} 之間")
+    stages = await _stages_to_add_to(task, user_id)
+    position = _insert_position(subtaskInput.position, stages)
 
     new_subtask = SubtaskInput(**subtaskInput.model_dump(exclude={"position"})).model_dump()
     chain = [*stages[: position - 1], new_subtask, *stages[position - 1:]]
     manual_task_crud.validate_stage_due_dates(task.get("due_date"), chain)
+    # Gemini 在交易之前呼叫：交易重跑時不會重複呼叫、多扣次數（ADR 0008）
     inferred_priority = await _fill_inferred_fields(task["title"], task.get("description") or "", chain, user_id, only={position - 1})
-    adjusted = manual_task_crud.adjust_inferred_priorities(chain, {position - 1} if inferred_priority else set())
-    manual_task_crud.validate_stage_priorities(chain)
 
-    now = datetime.now(timezone.utc)
-    subtask_doc = _subtask_doc(new_subtask, user_id, now)
-    stage_ids = [s.get("id") or subtask_doc["_id"] for s in chain]
-    adjustments = _adjustments_with_ids(adjusted, stage_ids)
-    subtask_doc["priority_adjustments"] = adjustments
-    inserted = await manual_task_crud.insert_subtask(
-        task_id, user_id, subtask_doc, position, idempotency_key,
-        convert=not task.get("is_parent"),
-    )
-    if not inserted:
-        # 同一個 key 的請求同時送達，另一個已經寫入
-        return await _subtask_result_for_key(task_id, user_id, idempotency_key or "")
+    async def add(session: AsyncClientSession) -> dict:
+        if idempotency_key:
+            existing = await _subtask_result_for_key(task_id, user_id, idempotency_key, session, delete_residue=True)
+            if existing:
+                return existing
+        # 重新讀任務與整條階段：交易外讀到之後，別的請求可能已經改過
+        current = await manual_task_crud.get_manual_task_by_id(task_id, user_id, session)
+        current_stages = await _stages_to_add_to(current, user_id, session)
+        current_position = _insert_position(subtaskInput.position, current_stages)
+        candidate = dict(new_subtask)
+        current_chain = [*current_stages[: current_position - 1], candidate, *current_stages[current_position - 1:]]
+        manual_task_crud.validate_stage_due_dates(current.get("due_date"), current_chain)
+        adjusted = manual_task_crud.adjust_inferred_priorities(
+            current_chain, {current_position - 1} if inferred_priority else set(),
+        )
+        manual_task_crud.validate_stage_priorities(current_chain)
 
-    parent = await manual_task_crud.get_manual_task_by_id(task_id, user_id)
-    # 主任務文件上存的是一次建立時的清單，這次的回應只帶這次新增的
-    return {**await _with_subtasks(parent), "priority_adjustments": adjustments}
+        subtask_doc = _subtask_doc(candidate, user_id, datetime.now(timezone.utc))
+        if idempotency_key:
+            subtask_doc["idempotency_key"] = idempotency_key
+        adjustments = _adjustments_with_ids(
+            adjusted, [s.get("id") or subtask_doc["_id"] for s in current_chain],
+        )
+        subtask_doc["priority_adjustments"] = adjustments
+        await manual_task_crud.insert_subtask(
+            task_id, user_id, subtask_doc, current_position, convert=not current.get("is_parent"), session=session,
+        )
+        parent = await manual_task_crud.get_manual_task_by_id(task_id, user_id, session)
+        # 主任務文件上存的是一次建立時的清單，這次的回應只帶這次新增的
+        return {**await _with_subtasks(parent, session), "priority_adjustments": adjustments}
+
+    try:
+        return await database.run_transaction(add)
+    except DuplicateKeyError:
+        # 同一個 key 的另一個請求已經提交；這個交易已經撤銷，回傳它存的結果
+        existing = await _subtask_result_for_key(task_id, user_id, idempotency_key) if idempotency_key else None
+        if existing is None:
+            raise
+        return existing
+
+
+async def _stages_to_add_to(task: dict, user_id: str, session: AsyncClientSession | None = None) -> list[dict]:
+    """要新增階段的任務目前的階段；任務不能新增階段時丟 400。一般任務還沒有階段，回空清單。"""
+    if task.get("parent_id"):
+        raise InvalidRequestError("子任務不能再拆成子任務")
+    if task.get("is_parent"):
+        stages = await manual_task_crud.get_subtasks(task["id"], user_id, session)
+        if len(stages) >= MAX_SUBTASKS:
+            raise InvalidRequestError(f"一個主任務最多只能有 {MAX_SUBTASKS} 個子任務")
+        return stages
+    if task.get("status") == StatusEnum.done:
+        raise InvalidRequestError("已完成的任務不能拆成階段")
+    if task.get("calendar_event_id"):
+        raise InvalidRequestError("已寫入行事曆的任務不能拆成階段")
+    return []
+
+
+def _insert_position(requested: int | None, stages: list[dict]) -> int:
+    position = requested or len(stages) + 1
+    if position > len(stages) + 1:
+        raise InvalidRequestError(f"插入位置要在 1～{len(stages) + 1} 之間")
+    return position
 
 
 async def _subtask_result_for_key(
-    task_id: str, user_id: str, idempotency_key: str, delete_stale: bool = False,
+    task_id: str, user_id: str, idempotency_key: str, session: AsyncClientSession | None = None,
+    delete_residue: bool = False,
 ) -> dict | None:
     """
-    用 key 找第一次新增的結果；找不到、或刪掉了殘留文件時回 None，呼叫端照新請求處理。
+    用 key 找第一次新增的結果；找不到、或找到的子任務文件不在主任務的 subtask_ids 裡時回 None，呼叫端照新請求處理。
 
-    delete_stale 只有一開始的 key 檢查才傳 True：insert_subtask 撞到重複 key 之後找到的文件，是另一個請求剛寫入的。
+    不在清單裡的文件是這個版本之前新增失敗留下的殘留文件（交易不會留下沒提交的文件）；
+    delete_residue=True（在交易裡）時把它刪掉，和接著新增的子任務一起成功或一起不寫入。
     """
-    existing = await manual_task_crud.get_manual_task_by_idempotency_key(user_id, idempotency_key)
+    existing = await manual_task_crud.get_manual_task_by_idempotency_key(user_id, idempotency_key, session)
     if existing is None:
         return None
     if existing.get("parent_id") != task_id:
         raise ConflictError(KEY_REUSED_MESSAGE, error_code="IDEMPOTENCY_KEY_REUSED")
-    parent = await manual_task_crud.get_manual_task_by_id(task_id, user_id)
-    result = await _with_subtasks(parent)
-    # 子任務寫入了但還沒放進主任務的順序：同一個 key 的另一個請求還在處理
+    parent = await manual_task_crud.get_manual_task_by_id(task_id, user_id, session)
+    result = await _with_subtasks(parent, session)
     if existing["id"] not in {s["id"] for s in result.get("subtasks", [])}:
-        created = existing.get("created")
-        # 沒有 created 時保守地不刪
-        if delete_stale and created and created <= datetime.now(timezone.utc) - STALE_SUBTASK_AFTER:
-            # 沒刪到代表另一個重送已經刪了；之後 insert_subtask 撞到重複 key 會走既有流程
-            await manual_task_crud.delete_stale_subtask_document(existing)
-            return None
-        raise ConflictError("同一個請求還在處理中，請稍後再試", error_code="REQUEST_IN_PROGRESS")
+        if delete_residue:
+            await manual_task_crud.delete_manual_task_document(existing["id"], user_id, session)
+        return None
     # 用這個階段存的清單，蓋掉主任務文件上一次建立時存的
     return {**result, "priority_adjustments": existing.get("priority_adjustments") or []}
 
@@ -309,22 +335,24 @@ async def update_manual_task(
     更新指定的任務，只能改自己的。主任務只能改標題、描述、截止日；
     主任務和子任務的修改都要符合階段之間的優先序與截止日限制。
     """
-    task = await manual_task_crud.get_manual_task_by_id(task_id, clerk_user["sub"])
     # exclude_none：沒帶的欄位保留原值，不被 None 覆蓋
     changes = taskInput.model_dump(exclude_none=True)
-    if task.get("is_parent") and any(field in changes for field in manual_task_crud.PARENT_ONLY_FROM_SUBTASKS):
-        raise InvalidRequestError(manual_task_crud.PARENT_FIELDS_REJECTED)
-    await manual_task_crud.validate_task_change(task, changes)
 
-    now = datetime.now(timezone.utc)
-    fields = {**changes, "updated": now}
-    if taskInput.status is not None:
-        fields["completed_at"] = manual_task_crud.completed_at_after_status_change(
-            task.get("status"), task.get("completed_at"), taskInput.status, now
-        )
+    async def update(session: AsyncClientSession):
+        task = await manual_task_crud.get_manual_task_by_id(task_id, clerk_user["sub"], session)
+        if task.get("is_parent") and any(field in changes for field in manual_task_crud.PARENT_ONLY_FROM_SUBTASKS):
+            raise InvalidRequestError(manual_task_crud.PARENT_FIELDS_REJECTED)
+        await manual_task_crud.validate_task_change(task, changes, session)
 
-    updated_task = await manual_task_crud.update_manual_task_by_id(task_id, fields)
-    return updated_task
+        now = datetime.now(timezone.utc)
+        fields = {**changes, "updated": now}
+        if taskInput.status is not None:
+            fields["completed_at"] = manual_task_crud.completed_at_after_status_change(
+                task.get("status"), task.get("completed_at"), taskInput.status, now
+            )
+        return await manual_task_crud.update_stage_task(task, fields, session)
+
+    return await database.run_transaction(update)
 
 async def _calendar_events_to_delete(task: dict, user_id: str) -> list[str]:
     """
@@ -345,47 +373,20 @@ async def _calendar_events_to_delete(task: dict, user_id: str) -> list[str]:
     return [event_id] if event_id else []
 
 
-async def _delete_subtask_records(subtask: dict) -> None:
-    """
-    從資料庫刪掉一個子任務；它是主任務唯一的子任務時，連主任務一起刪。
-
-    參數：
-    - subtask：要刪的子任務，已確認屬於這個使用者，它的事件已經刪掉。
-
-    每一步的條件都寫在同一次寫入的 filter 裡（ADR 0001），依序嘗試：
-    1. 清單裡有它、而且至少 2 個 → 只刪它。
-    2. 清單正好只有它 → 刪整個主任務。
-    3. 都不成立時重新讀取：主任務不在、或它已經不在清單裡（前一次刪除已生效）→ 刪掉它剩下的文件，算成功；
-       還在清單裡（另一個請求剛好新增或刪除了階段）→ 回到第 1 步。
-    第 1、2 步的第二次寫入（刪文件）和第 3 步的刪文件失敗時，只寫 warning log、當作成功。
-    嘗試 SUBTASK_DELETE_ATTEMPTS 輪仍不成立丟 ConflictError（409 REQUEST_IN_PROGRESS）；
-    這時子任務還在清單裡、事件已刪，重試時事件會被當作已刪除。
-    """
-    for _ in range(SUBTASK_DELETE_ATTEMPTS):
-        if await manual_task_crud.delete_subtask(subtask):
-            return
-        if await manual_task_crud.delete_parent_if_only_subtask(subtask):
-            return
-        if not await manual_task_crud.is_subtask_listed(subtask):
-            await manual_task_crud.delete_subtask_document(subtask)
-            return
-    raise ConflictError(SUBTASK_DELETE_CONFLICT_DETAIL, error_code="REQUEST_IN_PROGRESS")
-
-
 async def _delete_task_records(task: dict, user_id: str) -> None:
     """
-    從資料庫刪掉任務，呼叫前事件要已經刪掉。
+    從資料庫刪掉任務，呼叫前事件要已經刪掉；寫入失敗時丟資料庫的例外，任務都保留。
 
     參數：
     - task：要刪的任務，已確認屬於 user_id。
     - user_id：任務擁有者。
 
-    主任務 → 主任務和所有子任務；子任務 → 見 _delete_subtask_records；一般任務 → 只刪它。
+    主任務 → 主任務和所有子任務；子任務 → 見 crud 的 delete_subtask；一般任務 → 只刪它。
     """
     if task.get("is_parent"):
         await manual_task_crud.delete_parent_with_subtasks(task["id"], user_id)
     elif task.get("parent_id"):
-        await _delete_subtask_records(task)
+        await manual_task_crud.delete_subtask(task)
     else:
         await manual_task_crud.delete_manual_task_by_id(task["id"], user_id)
 
@@ -410,7 +411,7 @@ async def delete_manual_task(
     - 一般任務：刪它和它的事件。
     刪事件失敗（要重新連接 Google 409、Google 暫時失敗 502／503／504）時任務都保留，已刪的事件不復原，
     使用者可以重試，重試時已經不存在的事件當作刪除成功。
-    資料庫的第二次寫入（刪子任務文件）失敗時，任務已經讀不到，當作刪除成功，只寫 warning log；第一次寫入失敗照舊回錯誤。
+    資料庫的寫入用交易（ADR 0008）：任何一次寫入失敗時回錯誤，任務都保留，使用者可以重試。
     """
     user_id = clerk_user["sub"]
     task = await manual_task_crud.get_manual_task_by_id(task_id, user_id)  # 確認是自己的任務，不存在會 404

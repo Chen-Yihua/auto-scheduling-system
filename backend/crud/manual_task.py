@@ -1,5 +1,6 @@
 import logging
 from datetime import datetime, timezone
+from pymongo.asynchronous.client_session import AsyncClientSession
 from core import database
 from core.datetimes import to_utc_datetime
 from schemas.manual_task import MAX_SUBTASKS, ManualTaskOut, StatusEnum
@@ -148,13 +149,17 @@ def completed_at_after_status_change(previous_status, previous_completed_at, new
     return now
 
 
-async def get_manual_task_by_idempotency_key(user_id: str, idempotency_key: str) -> dict | None:
-    doc = await database.get_db().manual_tasks.find_one({"user_id": user_id, "idempotency_key": idempotency_key})
+async def get_manual_task_by_idempotency_key(
+    user_id: str, idempotency_key: str, session: AsyncClientSession | None = None,
+) -> dict | None:
+    doc = await database.get_db().manual_tasks.find_one(
+        {"user_id": user_id, "idempotency_key": idempotency_key}, session=session,
+    )
     if not doc:
         return None
     task = _to_task(doc)
     if task.get("is_parent"):
-        _with_parent_fields(task, await get_subtasks(task["id"], user_id))
+        _with_parent_fields(task, await get_subtasks(task["id"], user_id, session))
     return task
 
 
@@ -167,33 +172,34 @@ def _is_duplicate_key_error(error: PyMongoError) -> bool:
     return False
 
 
-async def get_subtasks(parent_id: str, user_id: str) -> list[dict]:
+async def get_subtasks(parent_id: str, user_id: str, session: AsyncClientSession | None = None) -> list[dict]:
     """依主任務 subtask_ids 排序的子任務，附上階段編號。"""
-    parent = await database.get_db().manual_tasks.find_one({"_id": parent_id, "user_id": user_id})
+    parent = await database.get_db().manual_tasks.find_one({"_id": parent_id, "user_id": user_id}, session=session)
     if not parent:
         return []
     docs = await database.get_db().manual_tasks.find(
-        {"user_id": user_id, "_id": {"$in": parent.get("subtask_ids") or []}}
+        {"user_id": user_id, "_id": {"$in": parent.get("subtask_ids") or []}}, session=session,
     ).to_list(length=None)
     return _ordered_subtasks(_to_task(parent), {doc["_id"]: _to_task(doc) for doc in docs})
 
 
 async def create_manual_task_with_subtasks(parent: dict, subtasks: list[dict], idempotency_key: str | None = None) -> dict:
     """
-    一次寫入主任務和子任務（文件用 _id）。回傳主任務，subtasks 欄位放依階段排序的子任務。
-
-    不用交易（ADR 0001），所以寫入失敗時刪掉這次已寫入的文件，不留下只有一半的主任務。
+    用一個交易寫入主任務和子任務（文件用 _id）。回傳主任務，subtasks 欄位放依階段排序的子任務。
+    任何一筆寫入失敗，全部不寫入（ADR 0008）。
     """
     parent = {**parent, "subtask_ids": [doc["_id"] for doc in subtasks]}
     if idempotency_key:
         parent["idempotency_key"] = idempotency_key
-    # 主任務放最後：中途失敗時，已寫入的子任務不在任何主任務的順序裡，讀取時不會出現
     docs = [*subtasks, parent]
+
+    async def write(session: AsyncClientSession) -> None:
+        await database.get_db().manual_tasks.insert_many(docs, session=session)
+
     try:
-        await database.get_db().manual_tasks.insert_many(docs)
+        await database.run_transaction(write)
     except PyMongoError as e:
-        await database.get_db().manual_tasks.delete_many({"_id": {"$in": [doc["_id"] for doc in docs]}})
-        # 同一個 key 的請求同時送達，另一個已經建立成功，回傳那一筆
+        # 同一個 key 的請求同時送達，另一個已經建立成功；交易已經撤銷，回傳那一筆
         existing = (
             await get_manual_task_by_idempotency_key(parent["user_id"], idempotency_key)
             if idempotency_key and _is_duplicate_key_error(e) else None
@@ -210,26 +216,19 @@ async def create_manual_task_with_subtasks(parent: dict, subtasks: list[dict], i
 
 async def insert_subtask(
     parent_id: str, user_id: str, subtask: dict, position: int,
-    idempotency_key: str | None = None, convert: bool = False,
-) -> bool:
+    convert: bool = False, session: AsyncClientSession | None = None,
+) -> None:
     """
     在 position（從 1 開始）插入子任務（文件用 _id）。convert=True 時同時把一般任務轉成主任務。
 
-    先寫入子任務，再用一次主任務的更新放進 subtask_ids；數量上限、插入位置、可以轉換的條件都寫在
-    那次更新的 filter 裡，同時送出的請求也不會超過上限或產生空號（ADR 0001）。條件不成立時刪掉剛寫入的
-    子任務並丟 400。同一個 Idempotency-Key 已經用過時什麼都不改，回傳 False。
+    要在交易裡呼叫（session 是那個交易的）：子任務寫入後，更新主任務失敗或條件不成立時，由交易撤銷子任務。
+    更新主任務的 filter 帶著數量上限、插入位置、可以轉換的條件，呼叫端用交易內讀到的資料檢查之外多一層保護；
+    條件不成立丟 400。帶 Idempotency-Key 的子任務撞到唯一索引時丟 DuplicateKeyError。
+    主任務的 stage_version 加 1，讓同時改同一條階段的交易互相衝突（ADR 0008）。
     """
     doc = {**subtask, "user_id": user_id, "parent_id": parent_id}
     doc.pop("stage", None)
-    if idempotency_key:
-        doc["idempotency_key"] = idempotency_key
-    # 重複的 key 在第一步就被唯一索引擋下，不會動到主任務
-    try:
-        await database.get_db().manual_tasks.insert_one(doc)
-    except DuplicateKeyError:
-        if idempotency_key:
-            return False
-        raise
+    await database.get_db().manual_tasks.insert_one(doc, session=session)
 
     now = datetime.now(timezone.utc)
     if convert:
@@ -241,6 +240,7 @@ async def insert_subtask(
         }
         update = {
             "$set": {"is_parent": True, "subtask_ids": [doc["_id"]], "inferred_fields": [], "updated": now},
+            "$inc": {"stage_version": 1},
             # 主任務的優先序、時長、狀態與 AI 推斷結果都交給子任務
             "$unset": {
                 "priority": "", "duration": "", "inference_reason": "", "inference_hint": "",
@@ -257,144 +257,72 @@ async def insert_subtask(
         update = {
             "$push": {"subtask_ids": {"$each": [doc["_id"]], "$position": position - 1}},
             "$set": {"updated": now},
+            "$inc": {"stage_version": 1},
         }
         rejected = f"子任務已達 {MAX_SUBTASKS} 個上限，或插入位置已經不存在，請重新整理後再試"
 
-    try:
-        result = await database.get_db().manual_tasks.update_one({"_id": parent_id, "user_id": user_id, **condition}, update)
-    except PyMongoError:
-        await database.get_db().manual_tasks.delete_one({"_id": doc["_id"]})
-        raise
-    if result.matched_count == 0:
-        await database.get_db().manual_tasks.delete_one({"_id": doc["_id"]})
-        raise InvalidRequestError(rejected)
-    return True
-
-
-async def delete_subtask(subtask: dict) -> bool:
-    """
-    主任務還有其他子任務時，把這個子任務移出主任務的 subtask_ids，再刪掉它的文件。
-
-    參數：
-    - subtask：要刪的子任務，至少要有 id、parent_id、user_id。
-
-    「清單裡有它、而且至少 2 個」寫在同一次更新的 filter 裡（ADR 0001），同時送出的刪除也不會刪到一個都不剩。
-    條件不成立（它是唯一的子任務，或已經不在清單裡）時什麼都不改，回傳 False；成功回傳 True。
-    移出清單後刪文件失敗時，只寫 warning log、當作成功（見 _delete_leftover_subtask_documents）。
-    """
     result = await database.get_db().manual_tasks.update_one(
-        {
-            "_id": subtask["parent_id"], "user_id": subtask["user_id"],
-            "subtask_ids": subtask["id"], "subtask_ids.1": {"$exists": True},
-        },
-        {"$pull": {"subtask_ids": subtask["id"]}, "$set": {"updated": datetime.now(timezone.utc)}},
+        {"_id": parent_id, "user_id": user_id, **condition}, update, session=session,
     )
     if result.matched_count == 0:
-        return False
-    await delete_subtask_document(subtask)
-    return True
+        raise InvalidRequestError(rejected)
 
 
-async def delete_parent_if_only_subtask(subtask: dict) -> bool:
-    """
-    主任務的 subtask_ids 正好只有這個子任務時，刪掉主任務和它底下所有子任務的文件。
-
-    參數：
-    - subtask：要刪的子任務，至少要有 id、parent_id、user_id。
-
-    「正好只有它」寫在刪除主任務的 filter 裡，用的是當下清單的內容，不是另外讀到的數量。
-    條件不成立時什麼都不改，回傳 False；成功回傳 True。
-    主任務文件刪掉後刪子任務文件失敗時，只寫 warning log、當作成功（見 _delete_leftover_subtask_documents）。
-    """
-    result = await database.get_db().manual_tasks.delete_one({
-        "_id": subtask["parent_id"], "user_id": subtask["user_id"],
-        "subtask_ids": subtask["id"], "subtask_ids.1": {"$exists": False},
-    })
-    if result.deleted_count == 0:
-        return False
-    await _delete_leftover_subtask_documents(
-        {"user_id": subtask["user_id"], "parent_id": subtask["parent_id"]}, subtask["parent_id"],
-    )
-    return True
-
-
-async def is_subtask_listed(subtask: dict) -> bool:
-    """
-    主任務還在、而且它的 subtask_ids 還有這個子任務時回傳 True。
-
-    參數：
-    - subtask：要查的子任務，至少要有 id、parent_id、user_id。
-    """
-    parent = await database.get_db().manual_tasks.find_one(
-        {"_id": subtask["parent_id"], "user_id": subtask["user_id"], "subtask_ids": subtask["id"]},
-        {"_id": 1},
-    )
-    return parent is not None
-
-
-async def _delete_leftover_subtask_documents(
-    query: dict, parent_id: str, subtask_id: str | None = None,
-) -> None:
-    """
-    子任務已經讀不到之後（已移出 subtask_ids 或主任務已刪），刪掉剩下的子任務文件。
-    有 subtask_id 時只刪 query 對到的那一筆，否則依 query 刪全部。
-
-    不用 MongoDB 交易、也不把第一次寫入改回去（issue-110）：子任務已經讀不到，
-    所以這裡的資料庫錯誤只寫 warning log、當作刪除成功；其他例外照舊往外丟。
-    """
-    collection = database.get_db().manual_tasks
-    try:
-        if subtask_id is None:
-            await collection.delete_many(query)
-        else:
-            await collection.delete_one(query)
-    except PyMongoError:
-        detail = f"parent_id={parent_id}" + (f" subtask_id={subtask_id}" if subtask_id else "")
-        logger.warning("刪除任務時刪子任務文件失敗，可能留下子任務文件 %s", detail, exc_info=True)
-
-
-async def delete_subtask_document(subtask: dict) -> None:
-    """
-    只刪子任務本身的文件，不動主任務的 subtask_ids；給已經不在清單裡的子任務用。
-
-    參數：
-    - subtask：要刪的子任務，至少要有 id、parent_id、user_id。
-
-    子任務已經不在清單裡，讀取時看不到它；刪文件失敗時只寫 warning log、當作成功。
-    """
-    await _delete_leftover_subtask_documents(
-        {"_id": subtask["id"], "user_id": subtask["user_id"]}, subtask["parent_id"], subtask["id"],
-    )
-
-
-async def delete_stale_subtask_document(subtask: dict) -> bool:
-    """
-    刪掉帶著 Idempotency-Key 的殘留子任務文件（不在主任務 subtask_ids 裡）；回傳有沒有刪到。
-
-    參數：
-    - subtask：當初讀到的文件，至少要有 id、user_id、idempotency_key、created。
-
-    每筆子任務文件的 _id 都是新的 uuid，所以文件被同一個 key 的另一筆新文件換掉時，用舊的 _id 刪不到新的；idempotency_key 與 created 是額外的確認。
-    """
-    result = await database.get_db().manual_tasks.delete_one({
-        "_id": subtask["id"], "user_id": subtask["user_id"],
-        "idempotency_key": subtask["idempotency_key"], "created": subtask["created"],
-    })
+async def delete_manual_task_document(task_id: str, user_id: str, session: AsyncClientSession | None = None) -> bool:
+    """只刪這一份文件，不動主任務的 subtask_ids；回傳有沒有刪到。"""
+    result = await database.get_db().manual_tasks.delete_one({"_id": task_id, "user_id": user_id}, session=session)
     return result.deleted_count > 0
+
+
+async def delete_subtask(subtask: dict) -> None:
+    """
+    用一個交易刪掉子任務；它是主任務唯一的子任務時，連主任務與所有子任務文件一起刪。
+
+    參數：
+    - subtask：要刪的子任務，至少要有 id、parent_id、user_id。
+
+    交易內讀主任務的 subtask_ids，依讀到的狀態決定（同時有別的請求改同一個主任務時，交易會重跑，重新判斷）：
+    1. 清單有它、而且至少 2 個 → 移出清單、刪它的文件。
+    2. 清單只有它 → 刪主任務與所有子任務文件。
+    3. 主任務不在、或它不在清單裡 → 刪它的文件。
+    任何一次寫入失敗，全部不寫入。
+    """
+    parent_id, user_id, subtask_id = subtask["parent_id"], subtask["user_id"], subtask["id"]
+
+    async def delete(session: AsyncClientSession) -> None:
+        collection = database.get_db().manual_tasks
+        parent = await collection.find_one({"_id": parent_id, "user_id": user_id}, {"subtask_ids": 1}, session=session)
+        listed = (parent.get("subtask_ids") or []) if parent else []
+        if subtask_id in listed and len(listed) >= 2:
+            await collection.update_one(
+                {"_id": parent_id, "user_id": user_id},
+                {"$pull": {"subtask_ids": subtask_id}, "$set": {"updated": datetime.now(timezone.utc)}, "$inc": {"stage_version": 1}},
+                session=session,
+            )
+            await collection.delete_one({"_id": subtask_id, "user_id": user_id}, session=session)
+        elif subtask_id in listed:
+            await collection.delete_one({"_id": parent_id, "user_id": user_id}, session=session)
+            await collection.delete_many({"user_id": user_id, "parent_id": parent_id}, session=session)
+        else:
+            await collection.delete_one({"_id": subtask_id, "user_id": user_id}, session=session)
+
+    await database.run_transaction(delete)
 
 
 async def delete_parent_with_subtasks(parent_id: str, user_id: str) -> None:
     """
-    刪掉主任務，以及 parent_id 是這個主任務的所有子任務文件。
+    用一個交易刪掉主任務，以及 parent_id 是這個主任務的所有子任務文件；任何一次寫入失敗，全部不寫入。
 
     參數：
     - parent_id：要刪的主任務 id。
     - user_id：任務擁有者，只刪這個使用者的文件。
-
-    主任務文件刪掉後刪子任務文件失敗時，只寫 warning log、當作成功（見 _delete_leftover_subtask_documents）。
     """
-    await database.get_db().manual_tasks.delete_one({"_id": parent_id, "user_id": user_id})
-    await _delete_leftover_subtask_documents({"user_id": user_id, "parent_id": parent_id}, parent_id)
+    async def delete(session: AsyncClientSession) -> None:
+        collection = database.get_db().manual_tasks
+        await collection.delete_one({"_id": parent_id, "user_id": user_id}, session=session)
+        await collection.delete_many({"user_id": user_id, "parent_id": parent_id}, session=session)
+
+    await database.run_transaction(delete)
 
 
 async def create_manual_task(task: ManualTaskOut, idempotency_key: str | None = None) -> dict:
@@ -429,30 +357,30 @@ async def create_manual_task(task: ManualTaskOut, idempotency_key: str | None = 
         "completed_at": doc.get("completed_at"),
     }
 
-async def get_manual_task_by_id(task_id: str, user_id: str):
-    task = await database.get_db().manual_tasks.find_one({"_id": task_id, "user_id": user_id})
+async def get_manual_task_by_id(task_id: str, user_id: str, session: AsyncClientSession | None = None):
+    task = await database.get_db().manual_tasks.find_one({"_id": task_id, "user_id": user_id}, session=session)
     if not task:
         raise NotFoundError(TASK_NOT_FOUND_DETAIL)
     task = _to_task(task)
-    return await _with_stage_fields(task)
+    return await _with_stage_fields(task, session)
 
 
-async def _with_stage_fields(task: dict) -> dict:
+async def _with_stage_fields(task: dict, session: AsyncClientSession | None = None) -> dict:
     """主任務算出狀態與進度；子任務算出階段編號，不在主任務順序裡的子任務當作不存在。"""
     if task.get("is_parent"):
-        _with_parent_fields(task, await get_subtasks(task["id"], task["user_id"]))
+        _with_parent_fields(task, await get_subtasks(task["id"], task["user_id"], session))
     elif task.get("parent_id"):
-        stage = next((s["stage"] for s in await get_subtasks(task["parent_id"], task["user_id"]) if s["id"] == task["id"]), None)
+        stage = next((s["stage"] for s in await get_subtasks(task["parent_id"], task["user_id"], session) if s["id"] == task["id"]), None)
         if stage is None:
             raise NotFoundError(TASK_NOT_FOUND_DETAIL)
         task["stage"] = stage
     return task
 
-async def get_manual_tasks_by_user_id(user_id: str):
-    tasks = await database.get_db().manual_tasks.find({"user_id": user_id}).to_list()
+async def get_manual_tasks_by_user_id(user_id: str, session: AsyncClientSession | None = None):
+    tasks = await database.get_db().manual_tasks.find({"user_id": user_id}, session=session).to_list()
     return _with_parents_computed([_to_task(task) for task in tasks])
 
-async def write_manual_task_order(user_id: str, items: list[dict]) -> None:
+async def write_manual_task_order(user_id: str, items: list[dict], session: AsyncClientSession | None = None) -> None:
     """
     寫回拖拉排序後的 priority 和 sort_order。sort_order 由呼叫端依跨來源的完整清單指定。
 
@@ -464,7 +392,9 @@ async def write_manual_task_order(user_id: str, items: list[dict]) -> None:
         fields = {"sort_order": item["sort_order"], "updated": now}
         if item["priority"] is not None:  # 沒送 priority 的只寫順序
             fields["priority"] = item["priority"]
-        await database.get_db().manual_tasks.update_one({"_id": item["task_id"], "user_id": user_id}, {"$set": fields})
+        await database.get_db().manual_tasks.update_one(
+            {"_id": item["task_id"], "user_id": user_id}, {"$set": fields}, session=session,
+        )
 
 
 def validate_reordered_stages(own_tasks: dict[str, dict], items: list[dict]) -> None:
@@ -484,19 +414,22 @@ def validate_reordered_stages(own_tasks: dict[str, dict], items: list[dict]) -> 
         validate_stage_priorities([{**t, "priority": new_priority.get(t["id"], t.get("priority"))} for t in stages])
 
 
-async def validate_task_change(task: dict, changes: dict) -> None:
+async def validate_task_change(task: dict, changes: dict, session: AsyncClientSession | None = None) -> None:
     """
     修改主任務或子任務前檢查階段之間的限制；一般任務不檢查。
-    task 是目前的內容，changes 是要寫入的欄位。
+    task 是目前的內容，changes 是要寫入的欄位。在交易裡呼叫時帶交易的 session，檢查用的是交易內讀到的資料。
     """
     if task.get("is_parent"):
         if "due_date" in changes:
-            validate_stage_due_dates(changes["due_date"], await get_subtasks(task["id"], task["user_id"]))
+            validate_stage_due_dates(changes["due_date"], await get_subtasks(task["id"], task["user_id"], session))
         return
     if not task.get("parent_id"):
         return
-    parent = await get_manual_task_by_id(task["parent_id"], task["user_id"])
-    stages = [{**s, **changes} if s["id"] == task["id"] else s for s in await get_subtasks(task["parent_id"], task["user_id"])]
+    parent = await get_manual_task_by_id(task["parent_id"], task["user_id"], session)
+    stages = [
+        {**s, **changes} if s["id"] == task["id"] else s
+        for s in await get_subtasks(task["parent_id"], task["user_id"], session)
+    ]
     validate_stage_chain(parent.get("due_date"), stages)
 
 
@@ -534,7 +467,27 @@ async def clear_calendar_event_id(task_id: str, user_id: str, calendar_event_id:
     return result.matched_count == 1
 
 
-async def update_manual_task_by_id(task_id: str, data: dict):
+async def bump_stage_version(task: dict, session: AsyncClientSession | None = None) -> None:
+    """
+    task 是主任務或子任務時，把它所屬主任務的 stage_version 加 1；一般任務什麼都不做。
+
+    這個內部欄位只用來讓同時改同一條階段的交易寫到同一份文件而衝突，由驅動程式重跑後提交的那個（ADR 0008）。
+    """
+    parent_id = task["id"] if task.get("is_parent") else task.get("parent_id")
+    if parent_id:
+        await database.get_db().manual_tasks.update_one(
+            {"_id": parent_id, "user_id": task["user_id"]}, {"$inc": {"stage_version": 1}}, session=session,
+        )
+
+
+async def update_stage_task(task: dict, data: dict, session: AsyncClientSession | None = None):
+    """在交易裡修改一個任務（內容見 update_manual_task_by_id）；主任務或子任務同時把主任務的 stage_version 加 1。"""
+    updated = await update_manual_task_by_id(task["id"], data, session=session)
+    await bump_stage_version(task, session)
+    return updated
+
+
+async def update_manual_task_by_id(task_id: str, data: dict, session: AsyncClientSession | None = None):
     """
     只寫入 data 裡的欄位。呼叫端只傳這次操作改到的欄位，不傳整筆讀到的任務：
     讀取後別的請求可能改了其他欄位（例如清掉 calendar_event_id），寫回舊值會蓋掉。
@@ -552,20 +505,20 @@ async def update_manual_task_by_id(task_id: str, data: dict):
     query: dict = {"_id": task_id}
     if any(field in fields for field in PARENT_FORBIDDEN_FIELDS):
         query["is_parent"] = {"$ne": True}
-    result = await database.get_db().manual_tasks.update_one(query, {"$set": fields})
+    result = await database.get_db().manual_tasks.update_one(query, {"$set": fields}, session=session)
     if result.matched_count == 0:
-        existing = await database.get_db().manual_tasks.find_one({"_id": task_id}, {"_id": 1})
+        existing = await database.get_db().manual_tasks.find_one({"_id": task_id}, {"_id": 1}, session=session)
         if existing is None:
             raise NotFoundError(TASK_NOT_FOUND_DETAIL)
         raise InvalidRequestError(PARENT_FIELDS_REJECTED)
     if result.modified_count == 0:
         raise InvalidRequestError("No valid fields to update")
-    doc = await database.get_db().manual_tasks.find_one({"_id": task_id})
+    doc = await database.get_db().manual_tasks.find_one({"_id": task_id}, session=session)
     if doc is None:
         raise NotFoundError(TASK_NOT_FOUND_DETAIL)
     task = _to_task(doc)
     if task.get("is_parent") or task.get("parent_id"):
-        return await _with_stage_fields(task)
+        return await _with_stage_fields(task, session)
     return task
 
 async def delete_manual_task_by_id(task_id: str, user_id: str) -> None:

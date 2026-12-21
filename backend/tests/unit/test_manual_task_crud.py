@@ -466,31 +466,6 @@ def test_ac6_inferred_priority_higher_than_previous_stage_is_lowered_to_previous
 
 # ---------- 階段任務：一次建立（AC4）----------
 
-@pytest.mark.asyncio
-async def test_ac4_write_failure_removes_documents_already_written():
-    """AC4 / 假設 4：insert_many 寫到一半失敗 → 刪掉這次已寫入的文件，主任務和子任務都不留下，例外照樣往外丟。"""
-    from pymongo.errors import PyMongoError
-
-    collection = manual_task_crud.database.db.manual_tasks
-    real_insert_one = collection.insert_one
-
-    async def insert_first_then_fail(docs, **kwargs):
-        await real_insert_one(docs[0])
-        raise PyMongoError("寫入中斷")
-
-    parent = {"_id": "ac4-p", "user_id": "alice", "title": "報告", "is_parent": True, "subtask_ids": ["ac4-s1"]}
-    subtasks = [{"_id": "ac4-s1", "user_id": "alice", "title": "一", "parent_id": "ac4-p", "status": "To Do"}]
-    original = collection.insert_many
-    collection.insert_many = insert_first_then_fail
-    try:
-        with pytest.raises(PyMongoError):
-            await manual_task_crud.create_manual_task_with_subtasks(parent, subtasks)
-        assert await collection.count_documents({"_id": {"$in": ["ac4-p", "ac4-s1"]}}) == 0
-    finally:
-        collection.insert_many = original
-        await collection.delete_many({"_id": {"$regex": "^ac4-"}})
-
-
 # ---------- 階段任務：插入與刪除時調整階段編號（AC10、AC29）----------
 
 async def _insert_chain(prefix, count):
@@ -505,6 +480,14 @@ async def _insert_chain(prefix, count):
     )
 
 
+async def _insert_in_transaction(parent_id, subtask, position, convert=False):
+    """insert_subtask 要在交易裡呼叫：條件不成立時，由交易撤銷已寫入的子任務。"""
+    async def insert(session):
+        await manual_task_crud.insert_subtask(parent_id, "alice", subtask, position, convert=convert, session=session)
+
+    await manual_task_crud.database.run_transaction(insert)
+
+
 async def _stage_titles(parent_id):
     return [s["title"] for s in await manual_task_crud.get_subtasks(parent_id, "alice")]
 
@@ -514,7 +497,7 @@ async def test_ac10_inserting_shifts_later_stages_by_one():
     """AC10：在位置 2 插入 → 新的子任務成為階段 2，原本的階段 2、3 變成 3、4。"""
     await _insert_chain("ac10", 3)
     new = {"_id": "ac10-new", "user_id": "alice", "title": "插入的", "status": "To Do", "priority": "Medium", "duration": 30}
-    await manual_task_crud.insert_subtask("ac10-p", "alice", new, position=2)
+    await _insert_in_transaction("ac10-p", new, position=2)
 
     stages = await manual_task_crud.get_subtasks("ac10-p", "alice")
     assert [(s["title"], s["stage"]) for s in stages] == [("階段1", 1), ("插入的", 2), ("階段2", 3), ("階段3", 4)]
@@ -544,6 +527,29 @@ async def test_ac28_deleting_parent_removes_all_its_subtasks_only():
 
     remaining = await manual_task_crud.database.db.manual_tasks.find({"_id": {"$regex": "^ac28-"}}).to_list(length=None)
     assert [d["_id"] for d in remaining] == ["ac28-other"]
+
+
+@pytest.mark.asyncio
+async def test_stage_transactions_delete_subtask_decides_by_parents_current_list():
+    """stage-transactions 需求 3：清單有它且至少 2 個 → 只刪它；清單只有它 → 連主任務一起刪；已不在清單裡 → 只刪它的文件。"""
+    await _insert_chain("dst2", 2)
+    await _insert_chain("dst1", 1)
+    await _insert_chain("dst0", 2)
+    collection = manual_task_crud.database.db.manual_tasks
+    await collection.update_one({"_id": "dst0-p"}, {"$pull": {"subtask_ids": "dst0-s1"}})
+
+    for subtask_id in ("dst2-s1", "dst1-s1", "dst0-s1"):
+        await manual_task_crud.delete_subtask(await _subtask_for_delete(subtask_id))
+
+    assert await _visible_titles("dst2-p") == ["階段2"]
+    assert await collection.count_documents({"_id": {"$regex": "^dst1-"}}) == 0
+    assert await collection.find_one({"_id": "dst0-s1"}) is None
+    assert await _visible_titles("dst0-p") == ["階段2"]
+
+
+async def _subtask_for_delete(subtask_id):
+    doc = await manual_task_crud.database.db.manual_tasks.find_one({"_id": subtask_id})
+    return {"id": doc["_id"], "parent_id": doc["parent_id"], "user_id": doc["user_id"]}
 
 
 def test_ac6_inferred_priority_lower_than_next_stage_is_raised_to_next():
@@ -616,7 +622,7 @@ async def test_ac39_insert_into_full_parent_is_rejected_and_leaves_no_trace():
     """AC39：主任務在寫入當下已經有 10 個子任務（例如另一個請求先放進去）→ 400，數量不超過 10，也不留下新的子任務。"""
     await _insert_chain("ac39a", 10)
     with pytest.raises(InvalidRequestError):
-        await manual_task_crud.insert_subtask("ac39a-p", "alice", _new_subtask("ac39a-new"), position=11)
+        await _insert_in_transaction("ac39a-p", _new_subtask("ac39a-new"), position=11)
 
     assert len(await _visible_titles("ac39a-p")) == 10
     assert await manual_task_crud.database.db.manual_tasks.find_one({"_id": "ac39a-new"}) is None
@@ -627,34 +633,9 @@ async def test_ac39_insert_position_beyond_current_count_is_rejected():
     """AC39：插入位置在寫入當下已經不存在（例如另一個請求刪掉了階段）→ 400，不產生空號。"""
     await _insert_chain("ac39b", 2)
     with pytest.raises(InvalidRequestError):
-        await manual_task_crud.insert_subtask("ac39b-p", "alice", _new_subtask("ac39b-new"), position=4)
+        await _insert_in_transaction("ac39b-p", _new_subtask("ac39b-new"), position=4)
 
     assert await _visible_titles("ac39b-p") == ["階段1", "階段2"]
-
-
-@pytest.mark.asyncio
-async def test_ac39_failure_updating_parent_keeps_stages_unchanged():
-    """AC39：子任務寫入後、更新主任務順序時失敗 → 使用者看到的子任務數量和階段編號不變，例外照樣往外丟。"""
-    from pymongo.errors import PyMongoError
-
-    await _insert_chain("ac39c", 2)
-    collection = manual_task_crud.database.db.manual_tasks
-    original = collection.update_one
-
-    async def fail_on_parent(filter, update, **kwargs):
-        if filter.get("_id") == "ac39c-p":
-            raise PyMongoError("寫入中斷")
-        return await original(filter, update, **kwargs)
-
-    collection.update_one = fail_on_parent
-    try:
-        with pytest.raises(PyMongoError):
-            await manual_task_crud.insert_subtask("ac39c-p", "alice", _new_subtask("ac39c-new"), position=1)
-    finally:
-        collection.update_one = original
-    assert await _visible_titles("ac39c-p") == ["階段1", "階段2"]
-    listed = [t["id"] for t in await manual_task_crud.get_manual_tasks_by_user_id("alice")]
-    assert "ac39c-new" not in listed
 
 
 @pytest.mark.asyncio
@@ -663,7 +644,7 @@ async def test_ac39_converting_task_that_changed_meanwhile_is_rejected_and_uncha
     collection = manual_task_crud.database.db.manual_tasks
     await collection.insert_one({"_id": "ac39d-t", "user_id": "alice", "title": "一般", "status": "Done", "priority": "Low"})
     with pytest.raises(InvalidRequestError):
-        await manual_task_crud.insert_subtask("ac39d-t", "alice", _new_subtask("ac39d-new"), position=1, convert=True)
+        await _insert_in_transaction("ac39d-t", _new_subtask("ac39d-new"), position=1, convert=True)
 
     stored = await collection.find_one({"_id": "ac39d-t"})
     assert stored.get("is_parent") is None and stored["priority"] == "Low"
@@ -678,35 +659,11 @@ async def test_ac39_conversion_sets_parent_fields_and_first_subtask_in_one_updat
         "_id": "ac39e-t", "user_id": "alice", "title": "一般", "status": "In Progress", "priority": "Low",
         "duration": 30, "inference_hint": "提醒",
     })
-    await manual_task_crud.insert_subtask("ac39e-t", "alice", _new_subtask("ac39e-new"), position=1, convert=True)
+    await _insert_in_transaction("ac39e-t", _new_subtask("ac39e-new"), position=1, convert=True)
 
     stored = await collection.find_one({"_id": "ac39e-t"})
     assert stored["is_parent"] is True and stored["subtask_ids"] == ["ac39e-new"]
     assert all(field not in stored for field in ("priority", "duration", "inference_hint", "status"))
-
-
-@pytest.mark.asyncio
-async def test_issue30_ac6_removing_the_only_stage_from_the_list_is_refused():
-    """issue-30 AC6、AC17：主任務只剩這個子任務時，「移出清單」不成立（回 False、不改資料），改由刪整個主任務處理。"""
-    await _insert_chain("ac39f", 1)
-    only = await manual_task_crud.get_manual_task_by_id("ac39f-s1", "alice")
-    assert await manual_task_crud.delete_subtask(only) is False
-
-    assert await _visible_titles("ac39f-p") == ["階段1"]
-
-
-@pytest.mark.asyncio
-async def test_issue30_ac6_deleting_parent_through_only_subtask_requires_list_to_be_exactly_it():
-    """issue-30 AC6、AC24：清單正好只有這個子任務才刪整個主任務；清單還有別的子任務時回 False、什麼都不刪。"""
-    await _insert_chain("i30only", 1)
-    await _insert_chain("i30two", 2)
-    two_s1 = await manual_task_crud.get_manual_task_by_id("i30two-s1", "alice")
-    assert await manual_task_crud.delete_parent_if_only_subtask(two_s1) is False
-    assert await _visible_titles("i30two-p") == ["階段1", "階段2"]
-
-    only = await manual_task_crud.get_manual_task_by_id("i30only-s1", "alice")
-    assert await manual_task_crud.delete_parent_if_only_subtask(only) is True
-    assert await manual_task_crud.database.db.manual_tasks.count_documents({"_id": {"$regex": "^i30only-"}}) == 0
 
 
 @pytest.mark.asyncio
@@ -733,17 +690,3 @@ async def test_ac39_subtask_not_in_parent_order_is_hidden_everywhere():
 
 # ---------- issue-36：刪殘留子任務文件只刪當初讀到的那一筆 ----------
 
-@pytest.mark.asyncio
-async def test_issue36_ac8_delete_stale_subtask_document_skips_replaced_document():
-    """issue-36 AC8：讀到舊文件之後、刪除之前，同一個 key 的文件被換成 created 是現在的另一筆 → 回傳沒刪到，新文件還在。"""
-    collection = manual_task_crud.database.db.manual_tasks
-    old = {
-        "id": "i36-old", "user_id": "alice", "idempotency_key": "k",
-        "created": datetime(2026, 12, 1, 11, 0, tzinfo=timezone.utc),
-    }
-    await collection.insert_one({
-        "_id": "i36-new", "user_id": "alice", "idempotency_key": "k", "created": datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc),
-    })
-
-    assert await manual_task_crud.delete_stale_subtask_document(old) is False
-    assert await collection.find_one({"_id": "i36-new"}) is not None

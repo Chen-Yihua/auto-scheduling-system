@@ -240,12 +240,16 @@ async def test_set_done_external_item_sets_done_flag():
 def _other_tab_changes_task_after_read(monkeypatch):
     """讀出任務之後、寫回之前，另一個分頁清掉 Google 日曆事件編號並改了標題。"""
     original = schedulable_items.get_manual_task_by_id
+    changed = []
 
-    async def read_then_changed(task_id, user_id):
-        task = await original(task_id, user_id)
-        await db.manual_tasks.update_one(
-            {"_id": task_id}, {"$set": {"calendar_event_id": None, "title": "另一個分頁改的標題"}},
-        )
+    async def read_then_changed(task_id, user_id, session=None):
+        task = await original(task_id, user_id, session)
+        # 交易因為這次改動衝突而重跑時不再改，否則每一輪都會衝突
+        if not changed:
+            changed.append(True)
+            await db.manual_tasks.update_one(
+                {"_id": task_id}, {"$set": {"calendar_event_id": None, "title": "另一個分頁改的標題"}},
+            )
         return task
 
     monkeypatch.setattr(schedulable_items, "get_manual_task_by_id", read_then_changed)

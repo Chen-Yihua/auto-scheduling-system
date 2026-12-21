@@ -37,7 +37,7 @@ crud、services、platforms 丟 `core/errors.py` 的例外，由 `core/exception
 |---|---|---|
 | `users` | 使用者（由 Clerk webhook 與 `POST /users/` 建立）；選填的 `schedule_preferences` 存排程精靈上次填的偏好 | Clerk user id |
 | `linkedAccounts` | 外部平台帳號，憑證加密儲存；另存最近一次的同步結果（成功時間、失敗的 `error_code`）、同步用的寫入鎖與開始時間，以及每次連結產生的 `link_id` | `{clerk_id}_{platform}` |
-| `manual_tasks` | 手動建立的任務；主任務（`is_parent`，階段順序存在 `subtask_ids`，見 ADR 0001）和子任務（`parent_id`）也存在這裡 | uuid |
+| `manual_tasks` | 手動建立的任務；主任務（`is_parent`，階段順序存在 `subtask_ids`，見 ADR 0001）和子任務（`parent_id`）也存在這裡；改到階段的寫入（建立主任務、新增或刪除階段、刪除任務、修改階段、拖拉排序）用交易，見 ADR 0008 | uuid |
 | `github_issues`、`jira_issues`、`moodle_assignments` | 外部平台項目的同步快取，加上使用者設定的排程欄位。平台來的值存在 `platform_` 開頭的欄位（`platform_title`、`platform_status`、`platform_url`、`platform_completed_at`，Jira 另有 `platform_priority`、`platform_due_date`，Moodle 另有 `platform_due_date`），使用者設定的值用系統欄位名稱（`priority`、`due_date`、`done`、`completed_at` 等），見 [ADR 0006](decisions/0006-platform-field-prefix.md) | `(user_id, id)` |
 | `googleCalendarTokens` | Google OAuth token | Clerk user id |
 
@@ -49,6 +49,6 @@ crud、services、platforms 丟 `core/errors.py` 的例外，由 `core/exception
 
 **排程建議與確認**：`POST /schedule/suggest` 以 Google Calendar 空檔扣掉不工作時段後計算建議，並把結果存成快照（存在快取，不存 MongoDB）；`POST /schedule/confirm` 只寫入快照內容，不重新計算，同一份快照只能確認一次。每個使用者只留最新一份快照，產生建議時帶一個 `suggestion_id`，確認要帶它：編號不是最新那份的就不寫入（回 409），避免在別的分頁寫入使用者沒看過的建議。
 
-**在 Google 上被刪除的事件**：確認排程後任務存下 Google 日曆事件編號，有編號就算已排入。進入排程精靈時，`GET /schedule/removed-events` 逐一向 Google 查已排入、還沒完成的項目的事件還在不在，列出已被刪除的讓使用者選擇；`POST /schedule/removed-events/resolve` 照選擇刪除任務或清掉編號（回到待排）。不用資料庫交易：先刪 Google 上的事件、後清編號，清除時以「編號還是處理時讀到的那一個」為條件，中途失敗時留下的項目下次查詢會再列出。修改任務、調整截止日與時長、標記完成都只寫入改到的欄位，不會把清掉的編號寫回。
+**在 Google 上被刪除的事件**：確認排程後任務存下 Google 日曆事件編號，有編號就算已排入。進入排程精靈時，`GET /schedule/removed-events` 逐一向 Google 查已排入、還沒完成的項目的事件還在不在，列出已被刪除的讓使用者選擇；`POST /schedule/removed-events/resolve` 照選擇刪除任務或清掉編號（回到待排）。清編號不用資料庫交易：先刪 Google 上的事件、後清編號，清除時以「編號還是處理時讀到的那一個」為條件，中途失敗時留下的項目下次查詢會再列出；刪除任務的資料庫寫入照 ADR 0008 用交易。修改任務、調整截止日與時長、標記完成都只寫入改到的欄位，不會把清掉的編號寫回。
 
 **AI**：Gemini 用於推估任務的優先度與所需時間（建立任務時未填才呼叫，有限流），以及 GitHub PR 摘要機器人（`POST /webhook`，結果貼到 Discord，供本專案自己的開發流程使用）。

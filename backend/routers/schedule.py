@@ -304,7 +304,7 @@ async def _delete_removed_item(user_id: str, composite_id: str) -> dict | None:
     await delete_calendar_events(user_id, await _calendar_events_to_delete(task, user_id))
     try:
         await _delete_task_records(task, user_id)
-    except (NotFoundError, ConflictError) as e:
+    except NotFoundError as e:
         return _failure(composite_id, e.detail, e.error_code)
     return None
 
@@ -368,9 +368,9 @@ async def resolve_removed_events(
     處理使用者在「處理已刪除的事件」步驟的選擇：先刪除 delete 的項目，再把 reschedule 的項目放回待排。
 
     依序處理，每一項都用處理當下的資料，處理前再向 Google 確認事件仍然不存在。
-    單一項目的問題（id 格式錯、不存在或不屬於自己、要刪除外部項目、編號已被換掉、階段正在被別的請求改動）
-    列在 failed，繼續處理下一項。Google 的錯誤（包括授權失效）直接丟出，還沒處理的項目都不處理；
-    已處理成功的不復原。不用資料庫交易（ADR 0001）。
+    單一項目的問題（id 格式錯、不存在或不屬於自己、要刪除外部項目、編號已被換掉）
+    列在 failed，繼續處理下一項。Google 與資料庫的錯誤（包括授權失效）直接丟出，還沒處理的項目都不處理；
+    已處理成功的不復原。刪除任務的資料庫寫入各自用交易（ADR 0008），項目之間不在同一個交易裡。
     """
     user_id = clerk_user["sub"]
     requested_ids = set(body.reschedule) | set(body.delete)
@@ -444,7 +444,7 @@ async def reschedule_tasks(
     把已排進 Google 日曆的任務放回待排。重複的 id 只處理一次。
 
     單一任務的問題（id 格式錯、不存在或不屬於自己、主任務、已完成、編號已被換掉）列在 failed，繼續處理下一個。
-    Google 的錯誤（包括授權失效）直接丟出，還沒處理的任務都不處理；已處理成功的不復原。不用資料庫交易（ADR 0001）。
+    Google 的錯誤（包括授權失效）直接丟出，還沒處理的任務都不處理；已處理成功的不復原。清編號各自寫入，不用資料庫交易。
     """
     user_id = clerk_user["sub"]
     task_ids = list(dict.fromkeys(body.task_ids))

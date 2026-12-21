@@ -1,6 +1,6 @@
 # 刪除任務時資料庫寫入做到一半失敗，當作刪除成功
 
-- 狀態：已核准
+- 狀態：部分被 [階段與拖拉排序的資料庫寫入改用交易](stage-transactions.md) 取代（AC1～AC11、AC15）
 - 等級：高風險（改變刪除任務時，資料庫寫入中途失敗後的回應與資料狀態，屬於資料一致性）
 - 規格審查：有
 - issue：[#110](https://github.com/Chen-Yihua/auto-scheduling-system/issues/110)

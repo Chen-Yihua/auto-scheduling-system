@@ -121,10 +121,13 @@ jobs:
         timeout-minutes: 5
       # 不用 services：job 結束時 GitHub 會把 service container 的 log 印進公開的 CI log，
       # 加 --log-driver none 又會印出讀不到 log 的錯誤。27018 跟 e2eEnv.ts 的 mongoPort 一致
+      # 單節點 replica set：後端的階段與拖拉排序用交易，交易需要 replica set（做法和 backend/scripts/start_test_mongo.sh 相同）
       - name: 啟動 MongoDB
         run: |
-          docker run -d --name e2e-mongo --log-driver none -p 27018:27017 mongo:7 > /dev/null
+          docker run -d --name e2e-mongo --log-driver none -p 27018:27017 mongo:7 --replSet rs0 > /dev/null
           timeout 60 bash -c 'until docker exec e2e-mongo mongosh --quiet --eval "db.runCommand({ping:1})" > /dev/null 2>&1; do sleep 1; done'
+          docker exec e2e-mongo mongosh --quiet --eval 'rs.initiate({_id: "rs0", members: [{_id: 0, host: "localhost:27017"}]})' > /dev/null
+          timeout 60 bash -c 'until docker exec e2e-mongo mongosh --quiet --eval "db.hello().isWritablePrimary" 2>/dev/null | grep -q true; do sleep 1; done'
       - run: npm run test:e2e
 
   deploy-backend:

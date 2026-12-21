@@ -117,7 +117,7 @@ async def test_fetch_with_retry_waits_at_least_retry_after(monkeypatch):
     async def fake_sleep(seconds):
         sleep_calls.append(seconds)
 
-    monkeypatch.setattr("platforms.platform_fetch_retry.asyncio.sleep", fake_sleep)
+    monkeypatch.setattr("platforms.platform_fetch_retry._sleep", fake_sleep)
 
     async def fetch():
         raise UpstreamError("限流", error_code="RATE_LIMITED", retry_after=5)

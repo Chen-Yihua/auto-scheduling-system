@@ -4,6 +4,7 @@ import logging
 
 import pytest
 import pytest_asyncio
+from pymongo.errors import PyMongoError
 
 import routers.scheduled_sync as scheduled_sync_router
 from core.credential_crypto import encrypt_secret
@@ -47,18 +48,16 @@ async def test_processes_one_account_at_a_time(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_each_outcome_is_counted_in_its_category(monkeypatch):
-    """AC66、AC67、AC70：被取代、帳號已變更、憑證解不開、憑證資料不完整算 skipped；等不到鎖、鎖被拿走、失敗算 failed；成功算 succeeded。"""
+    """AC66、AC67、AC70、sync-transactions AC13：被取代、帳號已變更、憑證解不開、憑證資料不完整算 skipped；抓取失敗與資料庫錯誤算 failed；成功算 succeeded。"""
     outcomes = iter([
         SyncResult(SyncOutcome.SUCCEEDED),
         SyncResult(SyncOutcome.FAILED, error_code="UPSTREAM_ERROR"),
-        SyncResult(SyncOutcome.LOCK_TIMEOUT, error_code="SERVICE_UNAVAILABLE"),
-        SyncResult(SyncOutcome.LOCK_LOST),
         SyncResult(SyncOutcome.SUPERSEDED),
         SyncResult(SyncOutcome.ACCOUNT_CHANGED),
         SyncResult(SyncOutcome.UNDECRYPTABLE),
         SyncResult(SyncOutcome.INCOMPLETE_CREDENTIALS),
     ])
-    for i in range(4, 8):
+    for i in range(4, 6):
         await db.linkedAccounts.insert_one({"_id": f"extra-{i}_github", "clerk_id": f"extra-{i}", "platform": "github"})
 
     async def fake_sync(platform, user_id):
@@ -68,7 +67,7 @@ async def test_each_outcome_is_counted_in_its_category(monkeypatch):
 
     counts = await scheduled_sync_router.run_scheduled_sync()
 
-    assert counts == {"succeeded": 1, "failed": 3, "skipped": 4}
+    assert counts == {"succeeded": 1, "failed": 1, "skipped": 4}
 
 
 @pytest.mark.asyncio
@@ -92,3 +91,22 @@ async def test_unexpected_exception_is_failed_and_logs_class_name_only(monkeypat
     assert any(USERS[0] in r.getMessage() and "github" in r.getMessage() and "RuntimeError" in r.getMessage()
                for r in caplog.records)
     assert "message-that-may-contain-secrets" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_sync_transactions_ac3_database_error_is_failed_and_next_account_still_syncs(monkeypatch):
+    """sync-transactions AC3：某個帳號的同步丟 PyMongoError（資料庫出錯）→ 算 failed，下一個帳號照常同步。"""
+    calls = []
+
+    async def fake_sync(platform, user_id):
+        calls.append(user_id)
+        if user_id == USERS[0]:
+            raise PyMongoError("write failed")
+        return SyncResult(SyncOutcome.SUCCEEDED)
+
+    monkeypatch.setattr(scheduled_sync_router, "sync_account", fake_sync)
+
+    counts = await scheduled_sync_router.run_scheduled_sync()
+
+    assert counts == {"succeeded": len(USERS) - 1, "failed": 1, "skipped": 0}
+    assert calls == USERS

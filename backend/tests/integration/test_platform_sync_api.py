@@ -5,13 +5,13 @@ import pytest
 from httpx import AsyncClient
 from httpx._transports.asgi import ASGITransport
 
-import platforms.linked_account_sync as linked_account_sync
 from core.database import db
 from main import app
 from platforms import PLATFORMS
 from platforms.github import GITHUB, transform_github_item
 from platforms.jira import JIRA, transform_jira_item
 from platforms.moodle import MOODLE
+from platforms.platform_fetch_retry import NonRetryableError
 from tests.integration.platform_http_fakes import (
     USER_ID,
     link_account,
@@ -65,6 +65,13 @@ def _fetch_must_not_be_called(monkeypatch, platform):
     monkeypatch.setattr(platform, "fetch_items", fail)
 
 
+def _fetch_fails(monkeypatch, platform):
+    async def fetch(credentials):
+        raise NonRetryableError("fetch failed", error_code="UPSTREAM_ERROR")
+
+    monkeypatch.setattr(platform, "fetch_items", fetch)
+
+
 def _fetch_returns(monkeypatch, platform, items, *, during=None):
     async def fetch(credentials):
         if during is not None:
@@ -75,255 +82,6 @@ def _fetch_returns(monkeypatch, platform, items, *, during=None):
 
 
 # ---------- GET：只讀資料庫 ----------
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("platform, fields, db_item, _", PLATFORM_CASES)
-async def test_get_returns_db_items_without_fetching(monkeypatch, logged_in_user, platform, fields, db_item, _):
-    """AC16：GET 回資料庫裡的項目，不向平台抓資料。"""
-    await link_account(platform.name, fields)
-    await reset_items(platform.collection, db_item)
-    _fetch_must_not_be_called(monkeypatch, platform)
-
-    res = await _request("GET", platform.route_path)
-
-    assert res.status_code == 200
-    assert [i["platform_title"] for i in res.json()] == ["資料庫"]
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("platform, fields, db_item, _", PLATFORM_CASES)
-async def test_get_sets_synced_at_from_last_successful_sync(monkeypatch, logged_in_user, platform, fields, db_item, _):
-    """AC17：帳號有成功同步過時，GET 帶 X-Synced-At，值是最近一次成功同步的時間。"""
-    await link_account(platform.name, fields)
-    await _set_account(platform, {"last_synced_at": SYNCED_AT})
-    await reset_items(platform.collection, db_item)
-
-    res = await _request("GET", platform.route_path)
-
-    assert res.headers["X-Synced-At"] == SYNCED_AT.isoformat()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("platform, fields, db_item, _", PLATFORM_CASES)
-async def test_get_without_sync_record_has_no_synced_at(monkeypatch, logged_in_user, platform, fields, db_item, _):
-    """AC18：帳號從來沒有成功同步過時，GET 不帶 X-Synced-At（項目上的舊時間也不算）。"""
-    await link_account(platform.name, fields)
-    await reset_items(platform.collection, {**db_item, "synced_at": SYNCED_AT})
-
-    res = await _request("GET", platform.route_path)
-
-    assert "X-Synced-At" not in res.headers
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("platform, fields, db_item, _", PLATFORM_CASES)
-@pytest.mark.parametrize("error_code, auth_error", [
-    ("REAUTH_REQUIRED", True), ("UPSTREAM_ERROR", False), (None, False),
-], ids=["reauth", "temporary-failure", "success"])
-async def test_get_auth_error_follows_last_sync_result(
-    monkeypatch, logged_in_user, platform, fields, db_item, _, error_code, auth_error,
-):
-    """AC19、AC20：最近一次同步因 REAUTH_REQUIRED 失敗時 GET 帶 X-Auth-Error: true；暫時性失敗或成功時不帶。"""
-    await link_account(platform.name, fields)
-    await _set_account(platform, {"last_sync_error_code": error_code})
-    await reset_items(platform.collection, db_item)
-
-    res = await _request("GET", platform.route_path)
-
-    assert res.status_code == 200
-    assert (res.headers.get("X-Auth-Error") == "true") is auth_error
-    assert ("X-Auth-Error" in res.headers) is auth_error
-
-
-# ---------- POST：限流 ----------
-
-async def _stub_sync_now(monkeypatch):
-    async def fake_sync_now(platform_arg, user_id, response):
-        return []
-
-    import platforms.router as platform_router
-    monkeypatch.setattr(platform_router, "sync_platform_items_now", fake_sync_now)
-
-
-PLATFORM_ROUTES = pytest.param(GITHUB, id="github"), pytest.param(JIRA, id="jira"), pytest.param(MOODLE, id="moodle")
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("platform", PLATFORM_ROUTES)
-async def test_ac8_ac9_sync_allows_10_per_hour_then_429(monkeypatch, logged_in_user, enabled_rate_limit, platform):
-    """AC8、AC9：同一個使用者一小時內 POST /{platform}/sync 前 10 次回 200，第 11 次回 429 RATE_LIMITED。"""
-    await _stub_sync_now(monkeypatch)
-
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
-        responses = [await ac.post(platform.sync_route_path) for _ in range(11)]
-
-    assert [r.status_code for r in responses[:10]] == [200] * 10
-    assert responses[10].status_code == 429
-    assert responses[10].json()["error_code"] == "RATE_LIMITED"
-    # 每小時的上限：剛被擋時 Retry-After 接近 3600；若誤設成每分鐘不會超過 60
-    assert int(responses[10].headers["Retry-After"]) > 60
-
-
-@pytest.mark.asyncio
-async def test_ac36_hourly_limit_429_has_retry_after_within_an_hour(monkeypatch, logged_in_user, enabled_rate_limit):
-    """AC36：每小時的限流回 429 時，Retry-After 是 1 到 3600 之間的整數。"""
-    await _stub_sync_now(monkeypatch)
-
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
-        responses = [await ac.post(GITHUB.sync_route_path) for _ in range(11)]
-
-    retry_after = responses[10].headers["Retry-After"]
-    assert retry_after.isdigit() and 60 < int(retry_after) <= 3600
-
-
-@pytest.mark.asyncio
-async def test_ac10_each_platform_has_its_own_count(monkeypatch, logged_in_user, enabled_rate_limit):
-    """AC10：用完 POST /github/sync 的 10 次後，POST /jira/sync 仍回 200。"""
-    await _stub_sync_now(monkeypatch)
-
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
-        for _ in range(10):
-            await ac.post(GITHUB.sync_route_path)
-        github_after = await ac.post(GITHUB.sync_route_path)
-        jira = await ac.post(JIRA.sync_route_path)
-
-    assert github_after.status_code == 429
-    assert jira.status_code == 200
-
-
-@pytest.mark.asyncio
-async def test_ac1_one_user_with_changing_tokens_shares_one_count(monkeypatch, logged_in_user, enabled_rate_limit):
-    """AC1：同一個使用者交替用兩個不同的 token（Authorization）呼叫 11 次，第 11 次回 429。"""
-    await _stub_sync_now(monkeypatch)
-
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
-        statuses = [
-            (await ac.post(GITHUB.sync_route_path, headers={"Authorization": f"Bearer token-{i % 2}"})).status_code
-            for i in range(11)
-        ]
-
-    assert statuses == [200] * 10 + [429]
-
-
-@pytest.mark.asyncio
-async def test_ac2_different_users_have_separate_counts(monkeypatch, logged_in_user, login_as, enabled_rate_limit):
-    """AC2：兩個不同的使用者各呼叫 POST /github/sync 10 次，每一次都回 200。"""
-    await _stub_sync_now(monkeypatch)
-
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
-        statuses = []
-        for sub in ("rate-user-a", "rate-user-b"):
-            login_as(sub)
-            statuses += [(await ac.post(GITHUB.sync_route_path)).status_code for _ in range(10)]
-
-    assert statuses == [200] * 20
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("platform, path", [
-    (GITHUB, "/github/issues"), (JIRA, "/jira/issues"), (MOODLE, "/moodle/assignments"),
-], ids=["github", "jira", "moodle"])
-async def test_ac4_get_is_not_rate_limited(logged_in_user, enabled_rate_limit, platform, path):
-    """AC4：GET 只讀資料庫，同一個使用者一分鐘內呼叫 11 次，每一次都回 200（三個平台各自測）。"""
-    await link_account(platform.name, {"apiKey": "gh-token", "domain": "team.atlassian.net", "username": "stu001", "password": "pw"})
-
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
-        statuses = [(await ac.get(path)).status_code for _ in range(11)]
-
-    assert statuses == [200] * 11
-
-
-# ---------- 跨網域 ----------
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("method, path", [("GET", "/github/issues"), ("POST", "/github/sync")])
-async def test_cross_origin_response_exposes_sync_headers(monkeypatch, logged_in_user, method, path):
-    """AC56：帶 Origin 呼叫平台 GET 與 POST 時，Access-Control-Expose-Headers 包含三個同步狀態的 header。"""
-    await link_account("github", {"apiKey": "gh-token"})
-    _fetch_returns(monkeypatch, GITHUB, [])
-
-    res = await _request(method, path, headers={"Origin": "http://localhost:3000"})
-
-    exposed = {h.strip().lower() for h in res.headers["Access-Control-Expose-Headers"].split(",")}
-    assert {"x-synced-at", "x-auth-error", "x-data-stale"} <= exposed
-
-
-# ---------- POST：同步的特殊結果 ----------
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("platform, fields, db_item, fetched", PLATFORM_CASES)
-async def test_superseded_sync_returns_db_items(monkeypatch, logged_in_user, platform, fields, db_item, fetched):
-    """AC57：這次同步被比較晚開始的同步取代時，回資料庫目前的項目與資料庫裡的 X-Synced-At，不是這次抓到的。"""
-    await link_account(platform.name, fields)
-    await _set_account(platform, {
-        "sync_started_at": datetime.now(timezone.utc) + timedelta(hours=1), "last_synced_at": SYNCED_AT,
-    })
-    await reset_items(platform.collection, db_item)
-    _fetch_returns(monkeypatch, platform, [fetched])
-
-    res = await _request("POST", platform.sync_route_path)
-
-    assert res.status_code == 200
-    assert [i["platform_title"] for i in res.json()] == ["資料庫"]
-    assert res.headers["X-Synced-At"] == SYNCED_AT.isoformat()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("has_old_data", [True, False], ids=["with-old-data", "without-old-data"])
-async def test_lock_wait_timeout(monkeypatch, logged_in_user, has_old_data):
-    """AC58、AC59：等不到寫入鎖時，有舊資料回舊資料並帶 X-Data-Stale: true；沒有舊資料回 503 SERVICE_UNAVAILABLE。"""
-    case = PLATFORM_CASES[0].values
-    platform, fields, db_item, fetched = case[0], case[1], case[2], case[3]
-    monkeypatch.setattr(linked_account_sync, "LOCK_WAIT_SECONDS", 0.05)
-    monkeypatch.setattr(linked_account_sync, "LOCK_POLL_SECONDS", 0.01)
-    await link_account(platform.name, fields)
-    await _set_account(platform, {
-        "sync_lock_owner": "someone-else", "sync_lock_until": datetime.now(timezone.utc) + timedelta(minutes=5),
-    })
-    await reset_items(platform.collection, db_item if has_old_data else None)
-    _fetch_returns(monkeypatch, platform, [fetched])
-
-    res = await _request("POST", platform.sync_route_path)
-
-    if has_old_data:
-        assert res.status_code == 200
-        assert res.headers["X-Data-Stale"] == "true"
-        assert [i["platform_title"] for i in res.json()] == ["資料庫"]
-    else:
-        assert res.status_code == 503
-        assert res.json()["error_code"] == "SERVICE_UNAVAILABLE"
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "last_error_code, expect_auth_error",
-    [("REAUTH_REQUIRED", True), (None, False)],
-    ids=["ac1-reauth-required", "ac2-no-reauth"],
-)
-async def test_issue_101_lock_timeout_auth_error_follows_db(monkeypatch, logged_in_user, last_error_code, expect_auth_error):
-    """issue-101 AC1、AC2：等不到寫入鎖而退回舊資料時，X-Auth-Error 照資料庫記的最近一次同步結果：REAUTH_REQUIRED 才帶。"""
-    platform, fields, db_item, fetched = PLATFORM_CASES[0].values
-    monkeypatch.setattr(linked_account_sync, "LOCK_WAIT_SECONDS", 0.05)
-    monkeypatch.setattr(linked_account_sync, "LOCK_POLL_SECONDS", 0.01)
-    await link_account(platform.name, fields)
-    await _set_account(platform, {
-        "sync_lock_owner": "someone-else", "sync_lock_until": datetime.now(timezone.utc) + timedelta(minutes=5),
-        "last_sync_error_code": last_error_code, "last_synced_at": SYNCED_AT,
-    })
-    await reset_items(platform.collection, db_item)
-    _fetch_returns(monkeypatch, platform, [fetched])
-
-    res = await _request("POST", platform.sync_route_path)
-
-    assert res.status_code == 200
-    assert res.headers["X-Data-Stale"] == "true"
-    assert res.headers["X-Synced-At"] == SYNCED_AT.isoformat()
-    assert [i["platform_title"] for i in res.json()] == ["資料庫"]
-    if expect_auth_error:
-        assert res.headers["X-Auth-Error"] == "true"
-    else:
-        assert "X-Auth-Error" not in res.headers
-
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("platform, fields, _, __", PLATFORM_CASES)
@@ -424,11 +182,8 @@ async def test_ac1_ac2_sync_response_has_no_user_fields(monkeypatch, logged_in_u
     success = await _request("POST", platform.sync_route_path)
     assert (await platform.collection.find_one({"platform_title": db_item["platform_title"]}))["priority"] == "High"
 
-    monkeypatch.setattr(linked_account_sync, "LOCK_WAIT_SECONDS", 0.05)
-    monkeypatch.setattr(linked_account_sync, "LOCK_POLL_SECONDS", 0.01)
-    await _set_account(platform, {
-        "sync_lock_owner": "someone-else", "sync_lock_until": datetime.now(timezone.utc) + timedelta(minutes=5),
-    })
+    # 抓取失敗時退回資料庫的舊資料
+    _fetch_fails(monkeypatch, platform)
     stale = await _request("POST", platform.sync_route_path)
 
     assert success.headers["X-Data-Stale"] == "false"

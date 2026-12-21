@@ -9,11 +9,11 @@ import pytest
 from fastapi import Response
 from pymongo.errors import OperationFailure, ServerSelectionTimeoutError
 
-import platforms.linked_account_sync as linked_account_sync
 import platforms.router as platform_router
 from core.database import db
 from core.errors import AppError
 from platforms import PLATFORMS
+import platforms.linked_account_sync as linked_account_sync
 from platforms.linked_account_sync import SyncOutcome, SyncResult
 from platforms.github import GITHUB
 from platforms.platform_fetch_retry import InvalidResponseError, NonRetryableError, UpstreamError
@@ -199,9 +199,9 @@ async def test_database_error_during_sync(monkeypatch, error, error_code):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("outcome", [SyncOutcome.SUPERSEDED, SyncOutcome.LOCK_LOST, SyncOutcome.ACCOUNT_CHANGED])
+@pytest.mark.parametrize("outcome", [SyncOutcome.SUPERSEDED, SyncOutcome.ACCOUNT_CHANGED])
 async def test_results_replaced_by_another_sync_return_db_items(monkeypatch, outcome):
-    """AC57、AC63、AC65：被取代、鎖被拿走、換成另一次連結 → 回資料庫目前的項目與資料庫裡的同步時間、授權狀態。"""
+    """AC57、AC65：被取代、換成另一次連結 → 回資料庫目前的項目與資料庫裡的同步時間、授權狀態。"""
     await link_github(last_synced_at=SYNCED_AT, last_sync_error_code="REAUTH_REQUIRED")
     await db.github_issues.insert_one({"id": 1, "platform_title": "資料庫", "user_id": USER})
     monkeypatch.setattr(platform_router, "sync_account", _sync_returning(SyncResult(outcome)))
@@ -225,68 +225,23 @@ async def test_account_changed_and_removed_is_not_linked(monkeypatch):
     assert exc_info.value.error_code == "NOT_LINKED"
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("has_old_data", [True, False], ids=["with-old-data", "without-old-data"])
-async def test_lock_timeout(monkeypatch, has_old_data):
-    """AC58、AC59：等不到鎖 → 有舊資料回舊資料與 X-Data-Stale；沒有就 SERVICE_UNAVAILABLE。"""
-    await link_github()
-    if has_old_data:
-        await db.github_issues.insert_one({"id": 1, "platform_title": "舊資料", "user_id": USER})
-    monkeypatch.setattr(platform_router, "sync_account", _sync_returning(
-        SyncResult(SyncOutcome.LOCK_TIMEOUT, error_code="SERVICE_UNAVAILABLE"),
-    ))
-
-    response = Response()
-    if has_old_data:
-        result = await platform_router.sync_platform_items_now(GITHUB, USER, response)
-        assert [i["platform_title"] for i in result] == ["舊資料"]
-        assert response.headers["X-Data-Stale"] == "true"
-    else:
-        with pytest.raises(AppError) as exc_info:
-            await platform_router.sync_platform_items_now(GITHUB, USER, response)
-        assert exc_info.value.error_code == "SERVICE_UNAVAILABLE"
-
-
 # ---------- 寫入途中被打斷（真的同步流程） ----------
 
 @pytest.fixture
 def paused_write(monkeypatch):
     """抓到的項目「這次抓到」寫入時暫停；回傳 (reached, release)。"""
-    monkeypatch.setattr(linked_account_sync, "LOCK_POLL_SECONDS", 0.01)
     fetch = ControlledFetch()
     monkeypatch.setattr(GITHUB, "fetch_items", fetch)
     _, gate = fetch.plan([item(1, "這次抓到")])
     gate.set()
     items = PausingCollection(db.github_issues)
     monkeypatch.setattr(db, "github_issues", items)
-    return items.pause_on("這次抓到")
-
-
-@pytest.mark.asyncio
-async def test_lock_taken_while_writing_returns_db_items(paused_write):
-    """AC63：寫入途中發現鎖已經不是自己的 → 回資料庫目前的項目（含這次抓不到的那筆）與資料庫的 X-Synced-At，同步結果不變。"""
-    reached, release = paused_write
-    await link_github(last_synced_at=PAST)
-    await db.github_issues.insert_one({"id": 9, "platform_title": "這次抓不到", "user_id": USER})
-
-    response = Response()
-    task = asyncio.create_task(platform_router.sync_platform_items_now(GITHUB, USER, response))
-    await reached.wait()
-    await db.linkedAccounts.update_one({"_id": ACCOUNT_ID}, {"$set": {"sync_lock_owner": "someone-else"}})
-    release.set()
-    result = await task
-
-    assert "這次抓不到" in [i["platform_title"] for i in result]
-    assert response.headers["X-Synced-At"] == PAST.isoformat()
-    doc = await account()
-    assert doc is not None
-    assert doc["last_synced_at"] == PAST
-    assert "last_sync_error_code" not in doc
+    return items.pause_after_bulk_write()
 
 
 @pytest.mark.asyncio
 async def test_account_deleted_while_writing_is_not_linked(paused_write):
-    """AC64：寫入項目期間帳號連結被刪除 → NOT_LINKED。"""
+    """AC64、sync-transactions AC2：寫入項目期間帳號連結被刪除 → NOT_LINKED。"""
     reached, release = paused_write
     await link_github()
 
@@ -298,6 +253,80 @@ async def test_account_deleted_while_writing_is_not_linked(paused_write):
     with pytest.raises(AppError) as exc_info:
         await task
     assert exc_info.value.error_code == "NOT_LINKED"
+
+
+@pytest.fixture
+def two_syncs(monkeypatch):
+    """帳號上有兩次同步：先開始的 first、後開始的 second 各自抓不同標題的同一筆項目；回傳 (fetch, accounts 的暫停攔截)。"""
+    monkeypatch.setattr(GITHUB, "fetch_items", fetch := ControlledFetch())
+    accounts = PausingCollection(db.linkedAccounts)
+    monkeypatch.setattr(db, "linkedAccounts", accounts)
+    return fetch, accounts
+
+
+async def _immediate_sync_conflicts_with_paused_sync(fetch, accounts, immediate_first: bool):
+    """
+    兩次同步抓到同一筆項目：一次是 sync_account（寫完項目、寫帳號前停住），一次是立即同步。
+    立即同步因衝突重跑時，才放行停住的那次，並讓立即同步的第二次嘗試等對方提交後才繼續。
+    immediate_first 為 True 時立即同步比較早開始。回傳 (立即同步的項目與回應 header, sync_account 的結果)。
+    """
+    paused_reached, paused_release = accounts.pause_before_sync_write()
+    first_entered, first_gate = fetch.plan([item(1, "immediate" if immediate_first else "paused")])
+    second_entered, second_gate = fetch.plan([item(1, "paused" if immediate_first else "immediate")])
+    immediate_coro = platform_router.sync_platform_items_now(GITHUB, USER, response := Response())
+    paused_coro = linked_account_sync.sync_account(GITHUB, USER)
+    first = asyncio.create_task(immediate_coro if immediate_first else paused_coro)
+    await first_entered.wait()
+    await asyncio.sleep(0.005)  # 讓兩次的開始時間一定不同
+    second = asyncio.create_task(paused_coro if immediate_first else immediate_coro)
+    await second_entered.wait()
+    paused_task, immediate_task = (second, first) if immediate_first else (first, second)
+    paused_gate, immediate_gate = (second_gate, first_gate) if immediate_first else (first_gate, second_gate)
+
+    paused_done, retried = asyncio.Event(), asyncio.Event()
+    paused_task.add_done_callback(lambda _: paused_done.set())
+
+    async def wait_for_paused_sync_on_retry():
+        retried.set()
+        await asyncio.wait_for(paused_done.wait(), timeout=10)
+
+    paused_gate.set()
+    await paused_reached.wait()
+    # 這個之後第 1 次讀帳號是立即同步的第一次嘗試，第 2 次是它因衝突重跑
+    accounts.on_transaction_read(2, wait_for_paused_sync_on_retry)
+    immediate_gate.set()
+    await asyncio.wait_for(retried.wait(), timeout=10)
+    paused_release.set()
+    return await immediate_task, await paused_task, response
+
+
+@pytest.mark.asyncio
+async def test_sync_transactions_ac8_immediate_sync_waits_for_earlier_sync_and_returns_its_own_items(two_syncs):
+    """sync-transactions AC8：沒有舊資料，比較早開始的同步寫完項目、還沒提交時按立即同步 → 不回 503；衝突重跑，等對方提交後寫入，回這次抓到的項目。"""
+    fetch, accounts = two_syncs
+    await link_github()
+
+    items, paused_result, response = await _immediate_sync_conflicts_with_paused_sync(fetch, accounts, immediate_first=False)
+
+    assert [i["platform_title"] for i in items] == ["immediate"]
+    assert paused_result.outcome is SyncOutcome.SUCCEEDED
+    assert response.headers["X-Data-Stale"] == "false"
+    stored = await db.github_issues.find_one({"id": 1, "user_id": USER})
+    assert stored is not None and stored["platform_title"] == "immediate"
+
+
+@pytest.mark.asyncio
+async def test_sync_transactions_ac9_immediate_sync_superseded_by_later_sync_returns_db_items(two_syncs):
+    """sync-transactions AC9：比較晚開始的同步寫完項目、還沒提交時按立即同步 → 衝突重跑，等對方提交後回資料庫目前的項目（對方的）。"""
+    fetch, accounts = two_syncs
+    await link_github()
+
+    items, paused_result, response = await _immediate_sync_conflicts_with_paused_sync(fetch, accounts, immediate_first=True)
+
+    assert [i["platform_title"] for i in items] == ["paused"]
+    assert paused_result.outcome is SyncOutcome.SUCCEEDED
+    stored = await db.github_issues.find_one({"id": 1, "user_id": USER})
+    assert stored is not None and stored["platform_title"] == "paused"
 
 
 # ---------- GET ----------

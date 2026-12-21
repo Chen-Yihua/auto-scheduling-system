@@ -1,6 +1,6 @@
 # 外部平台定時同步
 
-- 狀態：部分被 [標題列改成首頁、任務管理、排程、分析 4 個頁面](issue-178-nav-pages.md) 取代（AC34、AC35、AC36）、部分被 [調整限流次數並補上限流的驗收條件](issue-100-rate-limits.md) 取代（需求 23、AC26）、部分被 [抓外部平台項目遇到限流不重試](rate-limit-no-retry.md) 取代（需求 7：429 改成不重試）；部分被 [重試只針對暫時性錯誤，限流時延後重試](retry-policy.md) 取代（需求 7：重試規則）
+- 狀態：部分被 [標題列改成首頁、任務管理、排程、分析 4 個頁面](issue-178-nav-pages.md) 取代（AC34、AC35、AC36）、部分被 [調整限流次數並補上限流的驗收條件](issue-100-rate-limits.md) 取代（需求 23、AC26）、部分被 [抓外部平台項目遇到限流不重試](rate-limit-no-retry.md) 取代（需求 7：429 改成不重試）；部分被 [重試只針對暫時性錯誤，限流時延後重試](retry-policy.md) 取代（需求 7：重試規則）；部分被 [外部平台同步的寫入改用交易](sync-transactions.md) 取代（需求 13a 的等不到鎖與鎖被拿走、需求 24b、24e、AC51、AC52、AC53、AC58、AC59、AC63、AC67 的等不到鎖與鎖被拿走、AC68、AC69，實作計畫第 1、2、4、5 點的寫入鎖）
 - 等級：高風險（批次解密所有使用者的憑證；改變和外部平台同步的一致性，包括定時同步與手動同步同時發生；新增定時觸發的部署方式，屬於重大架構決策，見 [ADR 0003](../decisions/0003-scheduled-sync-trigger.md)）
 - issue：[#13](https://github.com/Chen-Yihua/auto-scheduling-system/issues/13)
 - PR：[#97](https://github.com/Chen-Yihua/auto-scheduling-system/pull/97)

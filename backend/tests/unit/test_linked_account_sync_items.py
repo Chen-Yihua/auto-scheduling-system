@@ -1,4 +1,4 @@
-"""platforms/linked_account_sync.py 的平台項目讀寫；同步流程（鎖、新舊判斷）由 test_linked_account_sync.py 負責。"""
+"""platforms/linked_account_sync.py 的平台項目讀寫；同步流程（交易、新舊判斷）由 test_linked_account_sync.py 負責。"""
 import pytest
 from datetime import datetime, timezone
 
@@ -16,7 +16,7 @@ class FakeCursor:
 
 
 class FakeCollection:
-    """簡化的 in-memory collection，模擬 update_one(upsert)、find().to_list() 和 delete_many。"""
+    """簡化的 in-memory collection，模擬 bulk_write(UpdateOne upsert)、find().to_list() 和 delete_many；session 參數收下不使用。"""
 
     def __init__(self, initial=None):
         self._docs = list(initial or [])
@@ -30,11 +30,15 @@ class FakeCollection:
         if upsert:
             self._docs.append(dict(doc))
 
-    def find(self, filter):
+    async def bulk_write(self, requests, session=None):
+        for request in requests:
+            await self.update_one(request._filter, request._doc, upsert=request._upsert)
+
+    def find(self, filter, session=None):
         matched = [d for d in self._docs if all(d.get(k) == v for k, v in filter.items())]
         return FakeCursor(matched)
 
-    async def delete_many(self, filter):
+    async def delete_many(self, filter, session=None):
         """簡化版：只支援這裡實際會用到的兩種條件——一般 key=value，和 {"$nin": [...]}。"""
         def matches(doc):
             for k, v in filter.items():

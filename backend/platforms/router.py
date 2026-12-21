@@ -85,8 +85,6 @@ async def _stale_or_raise(platform: PlatformAdapter, user_id: str, response: Res
     """立即同步失敗：有舊資料就退回舊資料，沒有就回錯誤。"""
     old_items = await read_items(platform.collection, user_id)
     if not old_items:
-        if result.outcome is SyncOutcome.LOCK_TIMEOUT:
-            raise AppError(platform.fetch_failed_detail, error_code="SERVICE_UNAVAILABLE")
         raise _fetch_failure_error(platform, user_id, result.error)
 
     response.headers["X-Data-Stale"] = "true"
@@ -118,10 +116,10 @@ async def sync_platform_items_now(platform: PlatformAdapter, user_id: str, respo
         raise ReauthRequiredError(_credentials_unreadable_detail(platform))
     if outcome is SyncOutcome.INCOMPLETE_CREDENTIALS:
         raise _not_linked(platform)
-    if outcome in (SyncOutcome.FAILED, SyncOutcome.LOCK_TIMEOUT):
+    if outcome is SyncOutcome.FAILED:
         return await _stale_or_raise(platform, user_id, response, result)
 
-    # 被取代、鎖被拿走、帳號已變更：回資料庫目前的狀態
+    # 被取代、帳號已變更：回資料庫目前的狀態
     account = await find_linked_account(user_id, platform.name)
     if not account:
         raise _not_linked(platform)

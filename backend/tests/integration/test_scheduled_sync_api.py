@@ -6,8 +6,8 @@ import pytest
 import pytest_asyncio
 from httpx import AsyncClient
 from httpx._transports.asgi import ASGITransport
+from pymongo.errors import PyMongoError
 
-import platforms.linked_account_sync as linked_account_sync
 import routers.scheduled_sync as scheduled_sync_router
 from core.credential_crypto import encrypt_secret
 from core.database import db
@@ -21,7 +21,7 @@ from tests.integration.platform_http_fakes import skip_retry_delay
 SECRET = "scheduler-test-secret"
 AUTH = {"Authorization": f"Bearer {SECRET}"}
 USERS = ["sched-u1", "sched-u2", "sched-u3"]
-CATEGORY_USERS = ["ok", "fails", "superseded", "unlinked", "unlinked-writing", "incomplete", "locked"]
+CATEGORY_USERS = ["ok", "fails", "superseded", "unlinked", "unlinked-writing", "incomplete", "db-error"]
 PAST = datetime(2026, 1, 1, tzinfo=timezone.utc)
 
 # 每個平台用憑證認出是哪個使用者，抓到的項目 id 帶上使用者，才看得出寫到誰身上
@@ -54,20 +54,21 @@ async def _link(uid: str, platform: str, **extra) -> None:
     })
 
 
-class _DeletesAccountOnWrite:
-    """寫入指定使用者的項目時，先刪掉他的 GitHub 帳號再寫入，模擬寫入項目期間帳號被刪除。"""
+class _OnDeleteMissing:
+    """寫項目的交易走到刪除平台上已不存在的項目時，對指定的使用者先執行動作（刪帳號、丟例外）。"""
 
-    def __init__(self, inner, uid: str):
+    def __init__(self, inner, actions: dict):
         self._inner = inner
-        self._uid = uid
+        self._actions = actions
 
     def __getattr__(self, name):
         return getattr(self._inner, name)
 
-    async def update_one(self, filter, update, *args, **kwargs):
-        if filter.get("user_id") == self._uid:
-            await db.linkedAccounts.delete_one({"_id": f"{self._uid}_github"})
-        return await self._inner.update_one(filter, update, *args, **kwargs)
+    async def delete_many(self, filter, *args, **kwargs):
+        action = self._actions.get(filter.get("user_id"))
+        if action is not None:
+            await action()
+        return await self._inner.delete_many(filter, *args, **kwargs)
 
 
 def _fetch_by_user(monkeypatch, platform, behaviours: dict | None = None, calls: list | None = None):
@@ -227,9 +228,7 @@ async def test_syncing_one_user_does_not_touch_another_users_data(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_each_result_is_counted_in_its_category(monkeypatch):
-    """AC66、AC67、AC70：成功算 succeeded；抓取失敗（有舊資料）、等不到鎖算 failed；被取代、帳號已變更（抓資料期間或寫入項目期間刪除）、憑證資料不完整算 skipped。"""
-    monkeypatch.setattr(linked_account_sync, "LOCK_WAIT_SECONDS", 0.05)
-    monkeypatch.setattr(linked_account_sync, "LOCK_POLL_SECONDS", 0.01)
+    """AC66、AC67、AC70、sync-transactions AC13：成功算 succeeded；抓取失敗（有舊資料）、寫入時資料庫出錯算 failed；被取代、帳號已變更（抓資料期間或寫入項目期間刪除）、憑證資料不完整算 skipped。"""
     future = datetime.now(timezone.utc) + timedelta(hours=1)
     await _link("ok", "github")
     await _link("fails", "github")
@@ -238,17 +237,25 @@ async def test_each_result_is_counted_in_its_category(monkeypatch):
     await _link("unlinked", "github")
     await _link("unlinked-writing", "github")
     await _link("incomplete", "github", apiKey="")
-    await _link("locked", "github", sync_lock_owner="someone-else", sync_lock_until=future)
+    await _link("db-error", "github")
 
     async def unlink():
         await db.linkedAccounts.delete_one({"_id": "unlinked_github"})
         return []
 
+    async def unlink_writing():
+        await db.linkedAccounts.delete_one({"_id": "unlinked-writing_github"})
+
+    async def database_error():
+        raise PyMongoError("write failed")
+
     _fetch_by_user(monkeypatch, GITHUB, {
         "fails": NonRetryableError("401", error_code="REAUTH_REQUIRED"),
         "unlinked": unlink,
     })
-    monkeypatch.setattr(db, "github_issues", _DeletesAccountOnWrite(db.github_issues, "unlinked-writing"))
+    monkeypatch.setattr(db, "github_issues", _OnDeleteMissing(
+        db.github_issues, {"unlinked-writing": unlink_writing, "db-error": database_error},
+    ))
 
     res = await _post(AUTH)
 

@@ -5,13 +5,13 @@ import pytest
 from httpx import AsyncClient
 from httpx._transports.asgi import ASGITransport
 
-import platforms.linked_account_sync as linked_account_sync
 from core.database import db
 from main import app
 from platforms import PLATFORMS
 from platforms.github import GITHUB, transform_github_item
 from platforms.jira import JIRA, transform_jira_item
 from platforms.moodle import MOODLE
+from platforms.platform_fetch_retry import NonRetryableError
 from tests.integration.platform_http_fakes import (
     USER_ID,
     link_account,
@@ -63,6 +63,13 @@ def _fetch_must_not_be_called(monkeypatch, platform):
         raise AssertionError("不能向平台抓資料")
 
     monkeypatch.setattr(platform, "fetch_items", fail)
+
+
+def _fetch_fails(monkeypatch, platform):
+    async def fetch(credentials):
+        raise NonRetryableError("fetch failed", error_code="UPSTREAM_ERROR")
+
+    monkeypatch.setattr(platform, "fetch_items", fetch)
 
 
 def _fetch_returns(monkeypatch, platform, items, *, during=None):
@@ -269,63 +276,6 @@ async def test_superseded_sync_returns_db_items(monkeypatch, logged_in_user, pla
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("has_old_data", [True, False], ids=["with-old-data", "without-old-data"])
-async def test_lock_wait_timeout(monkeypatch, logged_in_user, has_old_data):
-    """AC58、AC59：等不到寫入鎖時，有舊資料回舊資料並帶 X-Data-Stale: true；沒有舊資料回 503 SERVICE_UNAVAILABLE。"""
-    case = PLATFORM_CASES[0].values
-    platform, fields, db_item, fetched = case[0], case[1], case[2], case[3]
-    monkeypatch.setattr(linked_account_sync, "LOCK_WAIT_SECONDS", 0.05)
-    monkeypatch.setattr(linked_account_sync, "LOCK_POLL_SECONDS", 0.01)
-    await link_account(platform.name, fields)
-    await _set_account(platform, {
-        "sync_lock_owner": "someone-else", "sync_lock_until": datetime.now(timezone.utc) + timedelta(minutes=5),
-    })
-    await reset_items(platform.collection, db_item if has_old_data else None)
-    _fetch_returns(monkeypatch, platform, [fetched])
-
-    res = await _request("POST", platform.sync_route_path)
-
-    if has_old_data:
-        assert res.status_code == 200
-        assert res.headers["X-Data-Stale"] == "true"
-        assert [i["platform_title"] for i in res.json()] == ["資料庫"]
-    else:
-        assert res.status_code == 503
-        assert res.json()["error_code"] == "SERVICE_UNAVAILABLE"
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "last_error_code, expect_auth_error",
-    [("REAUTH_REQUIRED", True), (None, False)],
-    ids=["ac1-reauth-required", "ac2-no-reauth"],
-)
-async def test_issue_101_lock_timeout_auth_error_follows_db(monkeypatch, logged_in_user, last_error_code, expect_auth_error):
-    """issue-101 AC1、AC2：等不到寫入鎖而退回舊資料時，X-Auth-Error 照資料庫記的最近一次同步結果：REAUTH_REQUIRED 才帶。"""
-    platform, fields, db_item, fetched = PLATFORM_CASES[0].values
-    monkeypatch.setattr(linked_account_sync, "LOCK_WAIT_SECONDS", 0.05)
-    monkeypatch.setattr(linked_account_sync, "LOCK_POLL_SECONDS", 0.01)
-    await link_account(platform.name, fields)
-    await _set_account(platform, {
-        "sync_lock_owner": "someone-else", "sync_lock_until": datetime.now(timezone.utc) + timedelta(minutes=5),
-        "last_sync_error_code": last_error_code, "last_synced_at": SYNCED_AT,
-    })
-    await reset_items(platform.collection, db_item)
-    _fetch_returns(monkeypatch, platform, [fetched])
-
-    res = await _request("POST", platform.sync_route_path)
-
-    assert res.status_code == 200
-    assert res.headers["X-Data-Stale"] == "true"
-    assert res.headers["X-Synced-At"] == SYNCED_AT.isoformat()
-    assert [i["platform_title"] for i in res.json()] == ["資料庫"]
-    if expect_auth_error:
-        assert res.headers["X-Auth-Error"] == "true"
-    else:
-        assert "X-Auth-Error" not in res.headers
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("platform, fields, _, __", PLATFORM_CASES)
 async def test_undecryptable_credentials_keep_sync_result(monkeypatch, logged_in_user, platform, fields, _, __):
     """AC60：POST 解不開憑證時回 REAUTH_REQUIRED，不改這個帳號的同步結果與 sync_started_at。"""
@@ -424,11 +374,8 @@ async def test_ac1_ac2_sync_response_has_no_user_fields(monkeypatch, logged_in_u
     success = await _request("POST", platform.sync_route_path)
     assert (await platform.collection.find_one({"platform_title": db_item["platform_title"]}))["priority"] == "High"
 
-    monkeypatch.setattr(linked_account_sync, "LOCK_WAIT_SECONDS", 0.05)
-    monkeypatch.setattr(linked_account_sync, "LOCK_POLL_SECONDS", 0.01)
-    await _set_account(platform, {
-        "sync_lock_owner": "someone-else", "sync_lock_until": datetime.now(timezone.utc) + timedelta(minutes=5),
-    })
+    # 抓取失敗時退回資料庫的舊資料
+    _fetch_fails(monkeypatch, platform)
     stale = await _request("POST", platform.sync_route_path)
 
     assert success.headers["X-Data-Stale"] == "false"

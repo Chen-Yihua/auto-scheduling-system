@@ -54,7 +54,7 @@ def _now() -> datetime:
     return now.replace(microsecond=now.microsecond // 1000 * 1000)
 
 
-def _link_filter(link_id: Optional[str]) -> dict:
+def link_filter(link_id: Optional[str]) -> dict:
     # 上線前建立的帳號沒有 link_id，只對到同樣沒有 link_id 的帳號
     return {"link_id": link_id} if link_id is not None else {"link_id": {"$exists": False}}
 
@@ -98,7 +98,7 @@ async def _write_in_transaction(
         # 帳號文件最後才寫：前面寫項目期間，交易外的重新連結、刪除帳號不會被擋住，
         # 這裡寫入時才衝突、重跑，重跑時第一步就回「帳號已變更」
         updated = await accounts.update_one(
-            {"_id": account_id, **_link_filter(link_id)},
+            {"_id": account_id, **link_filter(link_id)},
             {
                 "$set": {"sync_started_at": started_at, **sync_result},
                 "$unset": {"sync_lock_owner": "", "sync_lock_until": ""},

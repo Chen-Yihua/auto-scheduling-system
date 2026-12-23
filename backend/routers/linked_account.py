@@ -47,7 +47,8 @@ async def update_linked_account(
         data.model_dump(exclude_none=True)
     )
     if not success:
-        raise NotFoundError("Linked account not found")
+        # crud 分不出是一開始就不存在，還是驗證期間被刪除、重新連結或更新，所以用同一句
+        raise NotFoundError("帳號已刪除或重新連結，請重新整理頁面後再試")
     return {"success": True}
 
 

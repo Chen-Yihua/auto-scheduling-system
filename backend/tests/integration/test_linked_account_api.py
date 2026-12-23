@@ -93,7 +93,7 @@ async def test_update_linked_account_not_found(monkeypatch, logged_in_user):
         res = await ac.patch("/users/me/linked-accounts/github", json={"status": "connected"})
 
     assert res.status_code == status.HTTP_404_NOT_FOUND
-    assert res.json() == {"detail": "Linked account not found", "error_code": "NOT_FOUND"}
+    assert res.json() == {"detail": "帳號已刪除或重新連結，請重新整理頁面後再試", "error_code": "NOT_FOUND"}
 
 
 @pytest.mark.asyncio

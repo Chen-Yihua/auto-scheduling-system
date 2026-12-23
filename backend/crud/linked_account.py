@@ -5,7 +5,7 @@ from core import database
 from core.credential_crypto import SecretDecryptError, encrypt_secret, decrypt_secret, mask_secret
 from schemas.linked_account import LinkedAccountCreate
 from platforms import PLATFORMS
-from platforms.linked_account_sync import SyncOutcome, sync_account
+from platforms.linked_account_sync import SyncOutcome, link_filter, sync_account
 from platforms.base import PlatformAdapter
 from pymongo.errors import DuplicateKeyError
 from core.errors import ConflictError, InvalidRequestError, NotFoundError
@@ -110,9 +110,14 @@ async def update_linked_account_by_clerk_id(clerk_id: str, platform: str, data: 
         data = await reverified_platform.verify_account_update(data, existing)
         data["link_id"] = _new_link_id()
 
+    # 驗證要等平台回應，期間帳號可能被刪除、重新連結或被另一個請求更新：
+    # 帶 link_id 條件，帳號被換掉就寫不進去
+    write_filter = {"_id": composite_id}
+    if reverified_platform:
+        write_filter.update(link_filter(existing.get("link_id")))
     # 不 upsert：帳號不存在要回 404
     # 用 matched_count：值沒變時 modified_count 是 0，但不算失敗
-    result = await database.get_db().linkedAccounts.update_one({"_id": composite_id}, {"$set": data})
+    result = await database.get_db().linkedAccounts.update_one(write_filter, {"$set": data})
     if result.matched_count == 0:
         return False
     if reverified_platform:

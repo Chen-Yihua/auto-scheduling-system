@@ -32,7 +32,7 @@
 |---|---|---|---|---|---|
 | GET | `/users/me/linked-accounts/` | ✅ | — | `list[LinkedAccountOut]` | 憑證一律遮蔽；`last_synced_at` 是最近一次成功同步的時間，沒有同步紀錄時是 `null` |
 | POST | `/users/me/linked-accounts/` | ✅ | `LinkedAccountCreate` | `LinkedAccountOut`（201） | 儲存前實際驗證憑證，平台拒絕憑證回 400 `INVALID_CREDENTIALS`；成功後馬上同步該平台一次，同步失敗仍回 201；限流 10/時 |
-| PATCH | `/users/me/linked-accounts/{platform}` | ✅ | `LinkedAccountUpdate` | — | 改到憑證時重新驗證，驗證成功後馬上同步該平台一次，同步失敗仍回成功；沒有可更新的欄位回 400；限流 10/時 |
+| PATCH | `/users/me/linked-accounts/{platform}` | ✅ | `LinkedAccountUpdate` | — | 改到憑證時重新驗證，驗證成功後馬上同步該平台一次，同步失敗仍回成功；驗證期間帳號被刪除、重新連結或被另一個請求更新時不寫入、不同步，回 404；沒有可更新的欄位回 400；限流 10/時 |
 | DELETE | `/users/me/linked-accounts/{platform}` | ✅ | — | — | |
 
 ## 外部平台項目

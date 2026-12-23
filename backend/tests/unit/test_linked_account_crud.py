@@ -353,6 +353,176 @@ async def test_update_moodle_without_stored_password_skips_verify_but_stays_conn
     assert (await db.linkedAccounts.find_one({"_id": "uid123_moodle"}))["status"] == "connected"
 
 
+SPEC = "issue-248-linked-account-update-race"
+
+
+def _race_old_account(platform):
+    base = {"_id": f"uid123_{platform}", "clerk_id": "uid123", "link_id": "link-1"}
+    if platform == "github":
+        return {**base, "apiKey": encrypt_secret("old-token"), "username": "old"}
+    if platform == "jira":
+        return {**base, "apiKey": encrypt_secret("old-key"), "domain": "old.atlassian.net", "username": "old"}
+    return {**base, "username": "stu001", "password": encrypt_secret("old-pass")}
+
+
+_RACE_CHANGES = {
+    "github": {"apiKey": "tab-a-token"},
+    "jira": {"apiKey": "tab-a-key"},
+    "moodle": {"password": "tab-a-pass"},
+}
+
+
+def _fake_verify(monkeypatch, platform, during_verify):
+    """替換各平台的 verify_credentials，在「驗證期間」執行 during_verify。"""
+    adapter = linked_mod.PLATFORMS[platform]
+
+    async def fake(credentials):
+        await during_verify()
+        return {"username": "tab-a-user"}
+
+    monkeypatch.setattr(adapter, "verify_credentials", fake)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("platform", ["github", "jira", "moodle"])
+async def test_update_does_not_overwrite_relinked_account(monkeypatch, no_sync_after_link, platform):
+    """issue-248-linked-account-update-race AC1：驗證期間帳號被刪除並重新連結 → 不寫入、不同步。"""
+    await db.linkedAccounts.insert_one(_race_old_account(platform))
+    relinked = {**_race_old_account(platform), "link_id": "link-2", "username": "tab-b"}
+
+    async def during():
+        await db.linkedAccounts.delete_one({"_id": f"uid123_{platform}"})
+        await db.linkedAccounts.insert_one(dict(relinked))
+
+    _fake_verify(monkeypatch, platform, during)
+
+    result = await update_linked_account_by_clerk_id("uid123", platform, dict(_RACE_CHANGES[platform]))
+
+    assert result is False
+    assert await db.linkedAccounts.find_one({"_id": f"uid123_{platform}"}) == relinked
+    assert no_sync_after_link == []
+
+
+@pytest.mark.asyncio
+async def test_update_does_not_overwrite_credentials_written_first(monkeypatch, no_sync_after_link):
+    """issue-248-linked-account-update-race AC2：驗證期間另一個請求先更新了憑證 → 後寫入的不寫入、不同步。"""
+    await db.linkedAccounts.insert_one(_race_old_account("github"))
+    other = {"link_id": "link-2", "apiKey": encrypt_secret("tab-c-token")}
+
+    async def during():
+        await db.linkedAccounts.update_one({"_id": "uid123_github"}, {"$set": other})
+
+    _fake_verify(monkeypatch, "github", during)
+
+    result = await update_linked_account_by_clerk_id("uid123", "github", {"apiKey": "tab-a-token"})
+
+    assert result is False
+    stored = await db.linkedAccounts.find_one({"_id": "uid123_github"})
+    assert stored == {**_race_old_account("github"), **other}
+    assert no_sync_after_link == []
+
+
+@pytest.mark.asyncio
+async def test_update_when_account_deleted_during_verify(monkeypatch, no_sync_after_link):
+    """issue-248-linked-account-update-race AC3：驗證期間帳號被刪除、沒有重新連結 → 不寫入、不同步。"""
+    await db.linkedAccounts.insert_one(_race_old_account("github"))
+
+    async def during():
+        await db.linkedAccounts.delete_one({"_id": "uid123_github"})
+
+    _fake_verify(monkeypatch, "github", during)
+
+    result = await update_linked_account_by_clerk_id("uid123", "github", {"apiKey": "tab-a-token"})
+
+    assert result is False
+    assert await db.linkedAccounts.find_one({"_id": "uid123_github"}) is None
+    assert no_sync_after_link == []
+
+
+@pytest.mark.asyncio
+async def test_update_succeeds_when_sync_wrote_result_during_verify(monkeypatch, no_sync_after_link):
+    """issue-248-linked-account-update-race AC4：驗證期間只有同步寫了結果（link_id 不動）→ 照常更新並同步。"""
+    await db.linkedAccounts.insert_one(_race_old_account("github"))
+
+    async def during():
+        await db.linkedAccounts.update_one(
+            {"_id": "uid123_github"},
+            {"$set": {"last_sync_error_code": "UPSTREAM_ERROR", "sync_started_at": "2026-01-01"}},
+        )
+
+    _fake_verify(monkeypatch, "github", during)
+
+    result = await update_linked_account_by_clerk_id("uid123", "github", {"apiKey": "tab-a-token"})
+
+    assert result is True
+    stored = await db.linkedAccounts.find_one({"_id": "uid123_github"})
+    assert decrypt_secret(stored["apiKey"]) == "tab-a-token"
+    assert stored["link_id"] not in (None, "link-1")
+    assert no_sync_after_link == [("github", "uid123")]
+
+
+def _legacy_github():
+    doc = _race_old_account("github")
+    del doc["link_id"]
+    return doc
+
+
+@pytest.mark.asyncio
+async def test_update_legacy_account_without_link_id_succeeds(monkeypatch, no_sync_after_link):
+    """issue-248-linked-account-update-race AC5：沒有 link_id 的舊帳號、驗證期間沒有變更 → 照常更新並同步。"""
+    await db.linkedAccounts.insert_one(_legacy_github())
+
+    async def during():
+        pass
+
+    _fake_verify(monkeypatch, "github", during)
+
+    result = await update_linked_account_by_clerk_id("uid123", "github", {"apiKey": "tab-a-token"})
+
+    assert result is True
+    stored = await db.linkedAccounts.find_one({"_id": "uid123_github"})
+    assert decrypt_secret(stored["apiKey"]) == "tab-a-token"
+    assert stored["link_id"]
+    assert no_sync_after_link == [("github", "uid123")]
+
+
+@pytest.mark.asyncio
+async def test_update_legacy_account_relinked_during_verify_is_rejected(monkeypatch, no_sync_after_link):
+    """issue-248-linked-account-update-race AC5：沒有 link_id 的舊帳號，驗證期間被刪除並重新連結 → 不寫入、不同步。"""
+    await db.linkedAccounts.insert_one(_legacy_github())
+    relinked = {**_race_old_account("github"), "link_id": "link-2", "username": "tab-b"}
+
+    async def during():
+        await db.linkedAccounts.delete_one({"_id": "uid123_github"})
+        await db.linkedAccounts.insert_one(dict(relinked))
+
+    _fake_verify(monkeypatch, "github", during)
+
+    result = await update_linked_account_by_clerk_id("uid123", "github", {"apiKey": "tab-a-token"})
+
+    assert result is False
+    assert await db.linkedAccounts.find_one({"_id": "uid123_github"}) == relinked
+    assert no_sync_after_link == []
+
+
+@pytest.mark.asyncio
+async def test_update_legacy_account_written_first_is_rejected(monkeypatch, no_sync_after_link):
+    """issue-248-linked-account-update-race AC5：沒有 link_id 的舊帳號，驗證期間另一個請求先寫入 → 不寫入、不同步。"""
+    await db.linkedAccounts.insert_one(_legacy_github())
+    other = {"link_id": "link-2", "apiKey": encrypt_secret("tab-c-token")}
+
+    async def during():
+        await db.linkedAccounts.update_one({"_id": "uid123_github"}, {"$set": other})
+
+    _fake_verify(monkeypatch, "github", during)
+
+    result = await update_linked_account_by_clerk_id("uid123", "github", {"apiKey": "tab-a-token"})
+
+    assert result is False
+    assert await db.linkedAccounts.find_one({"_id": "uid123_github"}) == {**_legacy_github(), **other}
+    assert no_sync_after_link == []
+
+
 @pytest.mark.asyncio
 async def test_delete_linked_account_success():
     """刪除綁定帳號成功 → 資料庫裡沒有這筆。"""

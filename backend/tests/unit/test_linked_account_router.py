@@ -84,7 +84,7 @@ async def test_update_linked_account(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_update_linked_account_fail(monkeypatch):
-    """AC3：crud 回傳 False（找不到帳號）→ 404 NOT_FOUND，detail 是 "帳號已刪除或重新連結，請重新整理頁面後再試"。"""
+    """issue-90-http-exception-to-app-error AC3、issue-248-linked-account-update-race R4：crud 回傳 False（找不到帳號）→ 404 NOT_FOUND，detail 是 "帳號已刪除或重新連結，請重新整理頁面後再試"。"""
     async def mock_update(clerk_id, platform, data):
         return False
 

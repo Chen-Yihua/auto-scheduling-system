@@ -83,7 +83,7 @@ async def test_delete_linked_account(monkeypatch, logged_in_user):
 
 @pytest.mark.asyncio
 async def test_update_linked_account_not_found(monkeypatch, logged_in_user):
-    """AC3：要更新的綁定帳號不存在 → 404 NOT_FOUND 加說明。"""
+    """issue-90-http-exception-to-app-error AC3、issue-248-linked-account-update-race R4：要更新的綁定帳號不存在 → 404 NOT_FOUND 加說明。"""
     async def mock_update(clerk_id, platform, data):
         return False
 

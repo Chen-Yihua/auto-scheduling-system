@@ -353,9 +353,6 @@ async def test_update_moodle_without_stored_password_skips_verify_but_stays_conn
     assert (await db.linkedAccounts.find_one({"_id": "uid123_moodle"}))["status"] == "connected"
 
 
-SPEC = "issue-248-linked-account-update-race"
-
-
 def _race_old_account(platform):
     base = {"_id": f"uid123_{platform}", "clerk_id": "uid123", "link_id": "link-1"}
     if platform == "github":

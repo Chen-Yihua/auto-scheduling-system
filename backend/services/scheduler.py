@@ -498,7 +498,6 @@ def _moved_task_ids(old_values: dict[str, dict], new_values: dict[str, dict], id
 def find_affected_tasks(
     snapshot_values: dict[str, dict],
     scheduled: list[dict],
-    unscheduled: list[dict],
     current_tasks: list[dict],
     free_slots: list[dict],
     previous_event_ends: dict[str, datetime | None],
@@ -508,7 +507,7 @@ def find_affected_tasks(
     """
     比對產生建議時與現在，找出受影響的任務：removed（要拿掉）、replan（要重排）、added（要新加入）。
     規則見 docs/specs/issue-238-replan-algorithm.md「找出受影響的任務」。
-    scheduled 是建議，unscheduled 是當時的無法排入；free_slots 是現在的 Google 空檔（不套不工作時段）。
+    scheduled 是建議；free_slots 是現在的 Google 空檔（不套不工作時段）。
     """
     buffer = timedelta(minutes=buffer_minutes)
     current_by_id = {t["id"]: t for t in current_tasks if t.get("id")}
@@ -605,16 +604,18 @@ def replan_suggestion(
     added_ids = set(affected.added)
     fixed_candidates = [i for i in scheduled if i["task_id"] not in gone]
 
+    forced: dict[str, dict] = {}
+    # forced 的固定階段改成無法排入後要重排：讓後面的階段看到前一個階段沒排入，並釋出被它占的時段
     while True:
-        fixed = [i for i in fixed_candidates if i["task_id"] not in retry_ids]
+        fixed = [i for i in fixed_candidates if i["task_id"] not in retry_ids and i["task_id"] not in forced]
         built = build_schedule_suggestion(
             current_tasks, free_slots,
             buffer_minutes=buffer_minutes, daily_max_minutes=daily_max_minutes, now=now, tz_name=tz_name,
             previous_event_ends=previous_event_ends, fixed=fixed, only_task_ids=retry_ids | added_ids,
         )
         placed_end = {i["task_id"]: i["end"] for i in fixed + built["scheduled"]}
-        unscheduled_ids = {u["task_id"] for u in kept_unscheduled} | {u["task_id"] for u in built["unscheduled"]}
-        forced = []
+        unscheduled_ids = {u["task_id"] for u in kept_unscheduled} | {u["task_id"] for u in built["unscheduled"]} | set(forced)
+        new_forced: dict[str, dict] = {}
         violation = None
         for item in sorted(fixed, key=lambda i: (str(i.get("parent_id")), current_by_id[i["task_id"]].get("stage") or 0)):
             task = current_by_id[item["task_id"]]
@@ -623,7 +624,7 @@ def replan_suggestion(
             if previous is None or previous.get("status") == "Done":
                 continue
             if previous["id"] in unscheduled_ids:
-                forced.append(item)
+                new_forced[item["task_id"]] = item
                 unscheduled_ids.add(item["task_id"])
                 continue
             if previous.get("calendar_event_id"):
@@ -634,12 +635,14 @@ def replan_suggestion(
             if previous_end is not None and item["start"] < previous_end + buffer:
                 violation = item["task_id"]
                 break
-        if violation is None:
+        if violation is not None:
+            retry_ids.add(violation)
+        elif new_forced:
+            forced.update(new_forced)
+        else:
             break
-        retry_ids.add(violation)
 
-    forced_ids = {i["task_id"] for i in forced}
-    final_scheduled = [i for i in fixed if i["task_id"] not in forced_ids]
+    final_scheduled = list(fixed)
     final_scheduled += [
         {**i, "change": CHANGE_ADJUSTED if i["task_id"] in retry_ids else CHANGE_ADDED} for i in built["scheduled"]
     ]
@@ -648,6 +651,6 @@ def replan_suggestion(
             "task_id": i["task_id"], "title": i["title"], "priority": i["priority"],
             "reason": PREVIOUS_STAGE_NOT_SCHEDULED,
         }
-        for i in forced
+        for i in forced.values()
     ] + built["unscheduled"]
     return {"scheduled": final_scheduled, "unscheduled": final_unscheduled}

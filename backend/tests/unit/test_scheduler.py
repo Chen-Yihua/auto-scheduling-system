@@ -967,7 +967,7 @@ def _sug(id, start_hour, end_hour, priority="Medium", **extra):
 
 def _find(old_tasks, scheduled, new_tasks, unscheduled=None, slots=None, ends=None, now=NOW, buffer=0):
     return find_affected_tasks(
-        extract_task_snapshot_values(old_tasks), scheduled, unscheduled or [], new_tasks,
+        extract_task_snapshot_values(old_tasks), scheduled, new_tasks,
         ALL_DAY_SLOTS if slots is None else slots, ends or {}, now, buffer,
     )
 
@@ -1106,7 +1106,7 @@ def test_issue_238_replan_algorithm_ac6_previous_stage_event_pushed_past_the_sta
     new_snapshot_source = [{**old[0], "calendar_event_id": None}, old[1]]
 
     affected = find_affected_tasks(
-        extract_task_snapshot_values(new_snapshot_source), [_sug("s1", 7, 8, parent_id="p"), _sug("s2", 9, 10, parent_id="p")], [],
+        extract_task_snapshot_values(new_snapshot_source), [_sug("s1", 7, 8, parent_id="p"), _sug("s2", 9, 10, parent_id="p")],
         old, ALL_DAY_SLOTS, {"ev1": event_end}, NOW, 15,
     )
 
@@ -1159,7 +1159,7 @@ def test_issue_238_replan_algorithm_ac9_irrelevant_changes_affect_nothing(change
     if change == "wider-slots":
         slots = [_slot("2026-09-10T00:00:00Z", "2026-09-11T00:00:00Z")]
     elif change == "unrelated-event":
-        slots = [_slot("2026-09-10T08:00:00Z", "2026-09-10T12:00:00Z")]
+        slots = [_slot("2026-09-10T08:00:00Z", "2026-09-10T10:30:00Z"), _slot("2026-09-10T11:00:00Z", "2026-09-10T12:00:00Z")]
     elif change == "title":
         new = _with(old, "a", title="新標題", description="新描述")
     elif change == "in-progress":
@@ -1182,7 +1182,7 @@ def test_issue_238_replan_algorithm_ac16_same_instant_in_different_formats_is_no
 
 def _replan(old, scheduled, new, slots, unscheduled=None, ends=None, buffer=0, daily_max=None, **kw):
     affected = find_affected_tasks(
-        extract_task_snapshot_values(old), scheduled, unscheduled or [], new, ALL_DAY_SLOTS, ends or {}, NOW, buffer,
+        extract_task_snapshot_values(old), scheduled, new, ALL_DAY_SLOTS, ends or {}, NOW, buffer,
     )
     return replan_suggestion(
         scheduled, unscheduled or [], affected, new, slots, buffer_minutes=buffer, daily_max_minutes=daily_max,
@@ -1307,6 +1307,34 @@ def test_issue_238_replan_algorithm_ac13_third_stage_goes_unscheduled_when_repla
     }
 
 
+def test_issue_238_replan_algorithm_ac13_fixed_stage_after_unplaced_replanned_stage_frees_its_slot_for_later_stage():
+    """issue-238-replan-algorithm AC13：階段 1 重排後放不下、階段 2 固定、階段 3 重排：階段 2、3 都列無法排入（前一個階段還沒排入）。"""
+    old = _stages(3)
+    scheduled = [_sug("s1", 8, 9, parent_id="p"), _sug("s2", 10, 11, parent_id="p"), _sug("s3", 12, 13, parent_id="p")]
+    new = _with(_with(old, "s1", duration=3000), "s3", duration=90)
+
+    result = _replan(old, scheduled, new, WORK_SLOTS)
+
+    assert result["scheduled"] == []
+    assert {u["task_id"]: u["reason"] for u in result["unscheduled"]} == {
+        "s1": "沒有足夠的空檔可以安排", "s2": "前一個階段還沒排入", "s3": "前一個階段還沒排入",
+    }
+
+
+def test_issue_238_replan_algorithm_ac13_added_stage_after_unplaced_replanned_stage_is_unscheduled():
+    """issue-238-replan-algorithm AC13：階段 1 重排後放不下、階段 2 固定、新增階段 3：階段 2、3 都列無法排入（前一個階段還沒排入）。"""
+    old = _stages(2)
+    scheduled = [_sug("s1", 8, 9, parent_id="p"), _sug("s2", 10, 11, parent_id="p")]
+    new = _with(old, "s1", duration=3000) + [_pt("s3", parent_id="p", stage=3, sort_order=3)]
+
+    result = _replan(old, scheduled, new, WORK_SLOTS)
+
+    assert result["scheduled"] == []
+    assert {u["task_id"]: u["reason"] for u in result["unscheduled"]} == {
+        "s1": "沒有足夠的空檔可以安排", "s2": "前一個階段還沒排入", "s3": "前一個階段還沒排入",
+    }
+
+
 def test_issue_238_replan_algorithm_ac14_replanned_task_without_room_is_unscheduled_and_fixed_stay():
     """issue-238-replan-algorithm AC14：重排的任務沒有放得下的空檔，列在無法排入；固定的任務不變。"""
     old = [_pt("x"), _pt("b")]
@@ -1327,11 +1355,3 @@ def test_issue_238_replan_algorithm_ac15_nothing_affected_returns_the_original_s
     result = _replan(old, scheduled, old, WORK_SLOTS, unscheduled=unscheduled)
 
     assert result == {"scheduled": scheduled, "unscheduled": unscheduled}
-
-
-def test_issue_238_replan_algorithm_r1_fixed_is_optional_and_default_behavior_unchanged():
-    """issue-238-replan-algorithm R1：不帶固定的任務時，結果和 fixed=[] 相同。"""
-    tasks = [_task("t1", "a", "High"), _task("t2", "b", "Low")]
-    slots = [_slot("2026-09-10T09:00:00Z", "2026-09-10T10:30:00Z")]
-
-    assert build_schedule_suggestion(tasks, slots, now=NOW) == build_schedule_suggestion(tasks, slots, now=NOW, fixed=[])

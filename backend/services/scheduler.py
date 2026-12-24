@@ -1,4 +1,5 @@
 import logging
+from dataclasses import dataclass, field
 from datetime import MAXYEAR, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -192,6 +193,8 @@ def build_schedule_suggestion(
     now: datetime | None = None,
     tz_name: str = "UTC",
     previous_event_ends: dict[str, datetime | None] | None = None,
+    fixed: list[dict] | None = None,
+    only_task_ids: set[str] | None = None,
 ) -> dict:
     """
     規則式排程建議（貪婪 First-Fit），只回傳建議，不寫入 Google Calendar。
@@ -211,15 +214,23 @@ def build_schedule_suggestion(
     階段任務：主任務不排。子任務一定在前一個階段之後處理，開始時間不早於前一個階段的結束時間加緩衝；
     前一個階段已完成則不受限制，已寫入行事曆則用 previous_event_ends（calendar_event_id → Google 上
     最新的結束時間，事件已不存在是 None，不受限制）。前一個階段沒排進去，後面的階段也不排。
+
+    fixed：固定在原時段的建議項目（局部重排用）。不重新排，但它們的時段加前後緩衝從空檔扣掉、
+    分鐘數算進每日上限、結束時間當成後面階段的最早開始時間。
+    only_task_ids：有值時只排這些任務，其他任務只當作階段順序的參照。
     """
     now = now or datetime.now(timezone.utc)
     zone = ZoneInfo(tz_name)
     previous_event_ends = previous_event_ends or {}
+    fixed = fixed or []
+    fixed_ids = {item["task_id"] for item in fixed}
     by_stage = {key: t for t in tasks if (key := _stage_key(t, 0))}
     derived_deadlines = _derived_deadlines(tasks, by_stage, task_duration_minutes)
     pending = [
         t for t in tasks
         if not t.get("is_parent") and t.get("status") != "Done" and not t.get("calendar_event_id")
+        and t.get("id") not in fixed_ids
+        and (only_task_ids is None or t.get("id") in only_task_ids)
     ]
 
     def sort_key(t):
@@ -258,6 +269,18 @@ def build_schedule_suggestion(
     daily_used_minutes: dict = {}
     buffer = timedelta(minutes=buffer_minutes)
     scheduled_end: dict[str, datetime] = {}
+
+    reserved = []
+    for item in fixed:
+        start, end = to_utc_datetime(item["start"]), to_utc_datetime(item["end"])
+        reserved.append((start - buffer, end + buffer))
+        scheduled_end[item["task_id"]] = end
+        if daily_max_minutes is not None:
+            day = start.astimezone(zone).date()
+            daily_used_minutes[day] = daily_used_minutes.get(day, 0) + int((end - start).total_seconds() // 60)
+    if reserved:
+        slots = [{"start": s, "end": e} for s, e in _subtract_intervals([(x["start"], x["end"]) for x in slots], reserved)]
+        slots.sort(key=lambda s: s["start"])
 
     def unschedule(task, reason):
         unscheduled.append({"task_id": task["id"], "title": task["title"], "priority": task["priority"], "reason": reason})
@@ -393,3 +416,238 @@ def check_suggestion_still_valid(
         failed.append({"task_id": item["task_id"], "title": item["title"], "reason": reason, "error_code": None})
 
     return to_write, failed
+
+
+CHANGE_ADJUSTED = "adjusted"
+CHANGE_ADDED = "added"
+
+
+def _is_pending(task: dict) -> bool:
+    return not task.get("is_parent") and task.get("status") != "Done" and not task.get("calendar_event_id")
+
+
+def extract_task_snapshot_values(tasks: list[dict]) -> dict[str, dict]:
+    """
+    取出每個待排任務排程用到的值（task id → 值），產生建議時存下來，之後和現在的任務比對。
+    不套預設值：沒填的欄位就是 None，才看得出「從沒填變成填了」。截止日轉成 UTC 時間點的字串。
+    """
+    values = {}
+    for t in tasks:
+        if not t.get("id") or not _is_pending(t):
+            continue
+        due = to_utc_datetime(t.get("due_date"))
+        values[t["id"]] = {
+            "duration": t.get("duration"),
+            "due_date": due.isoformat() if due is not None else None,
+            "priority": t.get("priority"),
+            "sort_order": t.get("sort_order"),
+            "parent_id": t.get("parent_id"),
+            "stage": t.get("stage"),
+        }
+    return values
+
+
+@dataclass
+class AffectedTasks:
+    removed: list[str] = field(default_factory=list)
+    replan: list[str] = field(default_factory=list)
+    added: list[str] = field(default_factory=list)
+
+    def __bool__(self) -> bool:
+        return bool(self.removed or self.replan or self.added)
+
+
+_COMPARED_FIELDS = ("duration", "priority", "parent_id", "stage")
+
+
+def _order_key(values: dict) -> tuple:
+    # 和 build_schedule_suggestion 的同優先序排法一致：有排序值的在前，沒有的照截止日期
+    if values.get("sort_order") is not None:
+        return (0, values["sort_order"])
+    return (1, _sortable_due_date(values.get("due_date")))
+
+
+def _moved_task_ids(old_values: dict[str, dict], new_values: dict[str, dict], ids: list[str]) -> set[str]:
+    """
+    同一優先序內，找出「先後順序變了」而被移動的任務。
+    取現在順序的最長遞增子序列當作沒被移動的；有多個最長時，留下新順序較前面的。
+    """
+    old_order = sorted(ids, key=lambda i: (_order_key(old_values[i]), i))
+    new_position = {i: n for n, i in enumerate(sorted(ids, key=lambda i: (_order_key(new_values[i]), i)))}
+    positions = [new_position[i] for i in old_order]
+    size = len(positions)
+    longest_from = [1] * size
+    for i in range(size - 1, -1, -1):
+        for j in range(i + 1, size):
+            if positions[j] > positions[i]:
+                longest_from[i] = max(longest_from[i], 1 + longest_from[j])
+
+    kept: set[str] = set()
+    previous_index, previous_position = -1, -1
+    for remaining in range(max(longest_from, default=0), 0, -1):
+        candidates = [
+            k for k in range(previous_index + 1, size)
+            if longest_from[k] == remaining and positions[k] > previous_position
+        ]
+        previous_index = min(candidates, key=lambda k: positions[k])
+        previous_position = positions[previous_index]
+        kept.add(old_order[previous_index])
+    return set(ids) - kept
+
+
+def find_affected_tasks(
+    snapshot_values: dict[str, dict],
+    scheduled: list[dict],
+    unscheduled: list[dict],
+    current_tasks: list[dict],
+    free_slots: list[dict],
+    previous_event_ends: dict[str, datetime | None],
+    now: datetime,
+    buffer_minutes: int = 0,
+) -> AffectedTasks:
+    """
+    比對產生建議時與現在，找出受影響的任務：removed（要拿掉）、replan（要重排）、added（要新加入）。
+    規則見 docs/specs/issue-238-replan-algorithm.md「找出受影響的任務」。
+    scheduled 是建議，unscheduled 是當時的無法排入；free_slots 是現在的 Google 空檔（不套不工作時段）。
+    """
+    buffer = timedelta(minutes=buffer_minutes)
+    current_by_id = {t["id"]: t for t in current_tasks if t.get("id")}
+    by_stage = {key: t for t in current_tasks if (key := _stage_key(t, 0))}
+    slots = [(to_utc_datetime(s["start"]), to_utc_datetime(s["end"])) for s in free_slots if s.get("start") and s.get("end")]
+    derived = _derived_deadlines(current_tasks, by_stage, DEFAULT_TASK_DURATION_MINUTES)
+    result = AffectedTasks()
+
+    # 1.1、1.2
+    undecided = []
+    replan_ids: set[str] = set()
+    for item in scheduled:
+        task_id = item["task_id"]
+        task = current_by_id.get(task_id)
+        if task is None or not _is_pending(task):
+            result.removed.append(task_id)
+            continue
+        old = snapshot_values.get(task_id)
+        current = extract_task_snapshot_values([task])[task_id]
+        if old is None or any(old.get(f) != current[f] for f in _COMPARED_FIELDS) or to_utc_datetime(old.get("due_date")) != to_utc_datetime(current["due_date"]):
+            replan_ids.add(task_id)
+        else:
+            undecided.append(item)
+
+    # 1.3：24 小時內到期的任務照截止日期排，順序不影響排程，不比較
+    def is_urgent(task_id: str) -> bool:
+        due = to_utc_datetime(snapshot_values[task_id]["due_date"]) or derived.get(task_id)
+        return due is not None and due <= now + URGENT_WINDOW
+
+    by_priority: dict[str | None, list[str]] = {}
+    for item in undecided:
+        if not is_urgent(item["task_id"]):
+            by_priority.setdefault(snapshot_values[item["task_id"]]["priority"], []).append(item["task_id"])
+    new_values = {i["task_id"]: extract_task_snapshot_values([current_by_id[i["task_id"]]])[i["task_id"]] for i in undecided}
+    moved: set[str] = set()
+    for ids in by_priority.values():
+        moved |= _moved_task_ids(snapshot_values, new_values, ids)
+    replan_ids |= moved
+
+    for item in undecided:
+        task_id = item["task_id"]
+        if task_id in replan_ids:
+            continue
+        start, end = to_utc_datetime(item["start"]), to_utc_datetime(item["end"])
+        if start < now or not any(s <= start and end <= e for s, e in slots):
+            replan_ids.add(task_id)
+            continue
+        key = _stage_key(current_by_id[task_id], -1)
+        previous = by_stage.get(key) if key else None
+        if previous is not None and previous.get("status") != "Done" and previous.get("calendar_event_id"):
+            event_end = previous_event_ends.get(previous["calendar_event_id"])
+            if event_end is not None and to_utc_datetime(event_end) + buffer > start:
+                replan_ids.add(task_id)
+
+    result.replan = [i["task_id"] for i in scheduled if i["task_id"] in replan_ids]
+
+    # 2
+    known = set(snapshot_values)
+    result.added = [t["id"] for t in current_tasks if t.get("id") and _is_pending(t) and t["id"] not in known]
+    return result
+
+
+def replan_suggestion(
+    scheduled: list[dict],
+    unscheduled: list[dict],
+    affected: AffectedTasks,
+    current_tasks: list[dict],
+    free_slots: list[dict],
+    buffer_minutes: int = 0,
+    daily_max_minutes: int | None = None,
+    now: datetime | None = None,
+    tz_name: str = "UTC",
+    previous_event_ends: dict[str, datetime | None] | None = None,
+) -> dict:
+    """
+    局部重排：沒受影響的建議任務固定在原時段，只把要重排、要新加入的任務排進剩下的空檔。
+    free_slots 是現在的空檔（已套不工作時段）。回傳 {"scheduled", "unscheduled"}，格式同 build_schedule_suggestion；
+    scheduled 每一筆的 change 是 "adjusted"（重排）、"added"（新加入），固定的沒有 change。
+    無法排入的任務不重試；被刪除、完成、已排程或變成主任務的從無法排入拿掉。
+    """
+    now = now or datetime.now(timezone.utc)
+    buffer = timedelta(minutes=buffer_minutes)
+    previous_event_ends = previous_event_ends or {}
+    current_by_id = {t["id"]: t for t in current_tasks if t.get("id")}
+    by_stage = {key: t for t in current_tasks if (key := _stage_key(t, 0))}
+
+    scheduled = [{**i, "start": to_utc_datetime(i["start"]), "end": to_utc_datetime(i["end"])} for i in scheduled]
+    gone = set(affected.removed)
+    kept_unscheduled = [
+        u for u in unscheduled
+        if u["task_id"] in current_by_id and _is_pending(current_by_id[u["task_id"]])
+    ]
+    retry_ids = set(affected.replan)
+    added_ids = set(affected.added)
+    fixed_candidates = [i for i in scheduled if i["task_id"] not in gone]
+
+    while True:
+        fixed = [i for i in fixed_candidates if i["task_id"] not in retry_ids]
+        built = build_schedule_suggestion(
+            current_tasks, free_slots,
+            buffer_minutes=buffer_minutes, daily_max_minutes=daily_max_minutes, now=now, tz_name=tz_name,
+            previous_event_ends=previous_event_ends, fixed=fixed, only_task_ids=retry_ids | added_ids,
+        )
+        placed_end = {i["task_id"]: i["end"] for i in fixed + built["scheduled"]}
+        unscheduled_ids = {u["task_id"] for u in kept_unscheduled} | {u["task_id"] for u in built["unscheduled"]}
+        forced = []
+        violation = None
+        for item in sorted(fixed, key=lambda i: (str(i.get("parent_id")), current_by_id[i["task_id"]].get("stage") or 0)):
+            task = current_by_id[item["task_id"]]
+            key = _stage_key(task, -1)
+            previous = by_stage.get(key) if key else None
+            if previous is None or previous.get("status") == "Done":
+                continue
+            if previous["id"] in unscheduled_ids:
+                forced.append(item)
+                unscheduled_ids.add(item["task_id"])
+                continue
+            if previous.get("calendar_event_id"):
+                event_end = previous_event_ends.get(previous["calendar_event_id"])
+                previous_end = to_utc_datetime(event_end) if event_end is not None else None
+            else:
+                previous_end = placed_end.get(previous["id"])
+            if previous_end is not None and item["start"] < previous_end + buffer:
+                violation = item["task_id"]
+                break
+        if violation is None:
+            break
+        retry_ids.add(violation)
+
+    forced_ids = {i["task_id"] for i in forced}
+    final_scheduled = [i for i in fixed if i["task_id"] not in forced_ids]
+    final_scheduled += [
+        {**i, "change": CHANGE_ADJUSTED if i["task_id"] in retry_ids else CHANGE_ADDED} for i in built["scheduled"]
+    ]
+    final_unscheduled = kept_unscheduled + [
+        {
+            "task_id": i["task_id"], "title": i["title"], "priority": i["priority"],
+            "reason": PREVIOUS_STAGE_NOT_SCHEDULED,
+        }
+        for i in forced
+    ] + built["unscheduled"]
+    return {"scheduled": final_scheduled, "unscheduled": final_unscheduled}

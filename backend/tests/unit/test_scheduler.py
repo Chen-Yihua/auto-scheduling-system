@@ -1061,6 +1061,25 @@ def test_issue_238_replan_algorithm_ac3_urgent_tasks_are_not_compared_by_order()
     assert urgent.replan == []
 
 
+def test_issue_238_replan_algorithm_ac3_urgent_check_includes_derived_deadline():
+    """issue-238-replan-algorithm AC3：沒有截止日期的階段 1，推算期限在 24 小時內，排序值改了，不受影響。"""
+    def tasks(s2_due, s1_order, x_order):
+        return [
+            _pt("s1", parent_id="p", stage=1, sort_order=s1_order),
+            _pt("s2", parent_id="p", stage=2, due_date=s2_due, sort_order=5),
+            _pt("x", sort_order=x_order),
+        ]
+
+    scheduled = [_sug("s1", 9, 10, parent_id="p"), _sug("x", 10, 11), _sug("s2", 11, 12, parent_id="p")]
+    now = datetime(2026, 8, 31, 20, tzinfo=timezone.utc)
+    soon, later = "2026-09-01T12:00:00Z", "2026-09-20T12:00:00Z"
+
+    old = tasks(later, 0, 1)
+    assert "s1" in _find(old, scheduled, tasks(later, 1, 0), now=now).replan  # 對照：推算期限不緊急時要重排
+    old = tasks(soon, 0, 1)
+    assert "s1" not in _find(old, scheduled, tasks(soon, 1, 0), now=now).replan
+
+
 @pytest.mark.parametrize("changes, expected", [
     (None, "removed"),
     ({"status": "Done"}, "removed"),

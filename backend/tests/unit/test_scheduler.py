@@ -965,7 +965,7 @@ def _sug(id, start_hour, end_hour, priority="Medium", **extra):
     return {"task_id": id, "title": id, "priority": priority, "start": _at(start_hour), "end": _at(end_hour), **extra}
 
 
-def _find(old_tasks, scheduled, new_tasks, unscheduled=None, slots=None, ends=None, now=NOW, buffer=0):
+def _find(old_tasks, scheduled, new_tasks, slots=None, ends=None, now=NOW, buffer=0):
     return find_affected_tasks(
         extract_task_snapshot_values(old_tasks), scheduled, new_tasks,
         ALL_DAY_SLOTS if slots is None else slots, ends or {}, now, buffer,
@@ -1149,7 +1149,7 @@ def test_issue_238_replan_algorithm_ac8_changes_only_to_unscheduled_tasks_affect
                    {"task_id": "u2", "title": "u2", "priority": "Medium", "reason": "沒有足夠的空檔可以安排"}]
     new = [old[0], _pt("u1", duration=999)]
 
-    assert not _find(old, [_sug("a", 9, 10)], new, unscheduled=unscheduled)
+    assert not _find(old, [_sug("a", 9, 10)], new)
 
 
 def test_issue_238_replan_algorithm_ac8_replan_keeps_changed_unscheduled_and_drops_deleted_ones():
@@ -1159,7 +1159,7 @@ def test_issue_238_replan_algorithm_ac8_replan_keeps_changed_unscheduled_and_dro
                    {"task_id": "u2", "title": "u2", "priority": "Medium", "reason": "原因二"}]
     new = [_pt("a", duration=120), _pt("u1", duration=999)]
     scheduled = [_sug("a", 9, 10)]
-    affected = _find(old, scheduled, new, unscheduled=unscheduled)
+    affected = _find(old, scheduled, new)
 
     result = replan_suggestion(scheduled, unscheduled, affected, new, [_slot("2026-09-10T09:00:00Z", "2026-09-10T18:00:00Z")], now=NOW)
 
@@ -1231,6 +1231,17 @@ def test_issue_238_replan_algorithm_ac10_fixed_tasks_keep_their_slots_and_replan
     for i in result["scheduled"]:
         minutes_per_day[i["start"].date()] = minutes_per_day.get(i["start"].date(), 0) + (i["end"] - i["start"]).seconds // 60
     assert max(minutes_per_day.values()) <= 360
+
+
+def test_issue_238_replan_algorithm_ac10_replanned_task_keeps_buffer_before_a_fixed_task():
+    """issue-238-replan-algorithm AC10：固定的 B 在 11–12 點、緩衝 15 分：X（3 小時）不能排在 8–11 點，要留緩衝，排到 B 之後。"""
+    old = [_pt("x"), _pt("b")]
+    scheduled = [_sug("x", 8, 9), _sug("b", 11, 12)]
+
+    result = _replan(old, scheduled, _with(old, "x", duration=180), WORK_SLOTS, buffer=15)
+
+    x = next(i for i in result["scheduled"] if i["task_id"] == "x")
+    assert x["start"] >= _at(12, 15)
 
 
 def test_issue_238_replan_algorithm_ac10_fixed_tasks_use_up_the_daily_cap_so_replanned_task_goes_to_next_day():
@@ -1352,6 +1363,20 @@ def test_issue_238_replan_algorithm_ac13_added_stage_after_unplaced_replanned_st
     assert {u["task_id"]: u["reason"] for u in result["unscheduled"]} == {
         "s1": "沒有足夠的空檔可以安排", "s2": "前一個階段還沒排入", "s3": "前一個階段還沒排入",
     }
+
+
+def test_issue_238_replan_algorithm_ac13_stage_forced_unscheduled_is_replanned_when_previous_stage_fits_in_a_later_round():
+    """issue-238-replan-algorithm AC13：階段 1 改 3 小時，原空檔被固定的階段 2 占住而放不下；階段 2 的時段釋出後階段 1 排得進去，階段 2 要跟著重排，不能留在「前一個階段還沒排入」。"""
+    old = _stages(2)
+    scheduled = [_sug("s1", 8, 9, parent_id="p"), _sug("s2", 9, 17, parent_id="p")]
+    new = _with(old, "s1", duration=180)
+
+    result = _replan(old, scheduled, new, WORK_SLOTS[:1])
+
+    by_id = {i["task_id"]: i for i in result["scheduled"]}
+    assert by_id["s1"]["change"] == "adjusted" and by_id["s1"]["end"] <= _at(11)
+    assert result["unscheduled"] == []
+    assert by_id["s2"]["change"] == "adjusted" and by_id["s1"]["end"] <= by_id["s2"]["start"]
 
 
 def test_issue_238_replan_algorithm_ac14_replanned_task_without_room_is_unscheduled_and_fixed_stay():

@@ -637,9 +637,20 @@ def replan_suggestion(
                 break
         if violation is not None:
             retry_ids.add(violation)
-        elif new_forced:
-            forced.update(new_forced)
-        else:
+            continue
+        forced.update(new_forced)
+        # 前一個階段在後面幾輪排進去了：forced 的階段不再是「前一個階段還沒排入」，改成重排
+        released = [
+            task_id for task_id in forced
+            if (key := _stage_key(current_by_id[task_id], -1))
+            and (previous := by_stage.get(key)) is not None
+            and previous["id"] in placed_end
+        ]
+        if released:
+            for task_id in released:
+                del forced[task_id]
+                retry_ids.add(task_id)
+        elif not new_forced:
             break
 
     final_scheduled = list(fixed)

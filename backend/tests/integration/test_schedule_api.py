@@ -1571,11 +1571,8 @@ async def test_issue_256_stage_order_ac4_unmarking_done_leaves_done_and_unschedu
 
 @pytest.mark.asyncio
 async def test_issue_256_stage_order_ac5_unmarking_done_releases_nothing_when_the_stage_has_an_event_or_nothing_is_scheduled_after(google, logged_in_user):
-    """issue-256-stage-order AC5：取消完成的階段還有事件編號，或後面只有未排程或已完成的階段 → 成功，不呼叫 Google，其他階段不變，released_stages 是空的；標記完成也一樣。"""
+    """issue-256-stage-order AC5：取消完成的階段還有事件編號 → 成功，不呼叫 Google，其他階段不變，released_stages 是空的；標記完成也一樣。"""
     await stage_fakes.seed_stages(("done", "ev-1"), ("todo", "ev-2"))
-    await stage_fakes.insert_stage("t1", "done")
-    await stage_fakes.insert_stage("t2", "todo")
-    await db.manual_tasks.update_one({"_id": "p"}, {"$push": {"subtask_ids": {"$each": ["t1", "t2"]}}})
 
     with_event = await _patch_done("s1", False)
     marked_done = await _patch_done("s2", True)

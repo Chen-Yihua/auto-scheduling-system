@@ -944,7 +944,7 @@ async def test_issue_256_stage_order_ac7_insert_and_put_fail_when_google_keeps_r
 
 @pytest.mark.asyncio
 async def test_issue_256_stage_order_ac8_insert_before_open_stages_is_rejected_while_the_schedule_lock_is_taken(google, logged_in_user):
-    """issue-256-stage-order AC8：同一個使用者正在產生建議或確認排程時，在已排程或未排程的未完成階段前面插入 → 409 REQUEST_IN_PROGRESS，不呼叫 Google，階段數不變；插在最後照常成功。"""
+    """issue-256-stage-order AC8：同一個使用者正在產生建議或確認排程時，在已排程或未排程的未完成階段前面插入 → 409 REQUEST_IN_PROGRESS，不呼叫 Google，階段數不變；插在最後、插入已完成的階段照常成功。"""
     await fakes.seed_stages(("todo", "ev-1"), ("todo", None))
     await fakes.hold_schedule_lock()
 
@@ -952,12 +952,14 @@ async def test_issue_256_stage_order_ac8_insert_before_open_stages_is_rejected_w
         before_scheduled = await _insert(ac, position=1)
         before_unscheduled = await _insert(ac, position=2)
         at_end = await _insert(ac)
+        done_stage = await _insert(ac, position=1, status="Done")
 
+    assert done_stage.status_code == 201
     assert before_scheduled.status_code == before_unscheduled.status_code == 409
     assert before_scheduled.json()["error_code"] == before_unscheduled.json()["error_code"] == "REQUEST_IN_PROGRESS"
     assert before_scheduled.json()["detail"] == "排程正在產生或寫入中，請稍後再試"
     assert at_end.status_code == 201
-    assert google.deleted == [] and len(await _subtask_ids()) == 3
+    assert google.deleted == [] and len(await _subtask_ids()) == 4
 
 
 @pytest.mark.asyncio

@@ -1584,7 +1584,7 @@ describe('useTaskForm：階段改回未排程的通知', () => {
     await ctx.onAddSubtask();
   }
 
-  it('AC21、AC22：插入成功、released_stages 有兩個階段 → 另外跳一則通知列出編號與標題，並重新載入清單與首頁日曆', async () => {
+  it('issue-256-stage-order AC21、AC22：插入成功、released_stages 有兩個階段 → 另外跳一則通知列出編號與標題，並重新載入清單與首頁日曆', async () => {
     await insertWith(RELEASED);
 
     expect(releasedToast()).toEqual(
@@ -1595,14 +1595,14 @@ describe('useTaskForm：階段改回未排程的通知', () => {
     expect(triggerCalendarReloadSpy).toHaveBeenCalledTimes(1);
   });
 
-  it('AC21、AC22：released_stages 是空陣列 → 不跳這則通知、不重新載入日曆', async () => {
+  it('issue-256-stage-order AC21、AC22：released_stages 是空陣列 → 不跳這則通知、不重新載入日曆', async () => {
     await insertWith([]);
 
     expect(releasedToast()).toBeUndefined();
     expect(triggerCalendarReloadSpy).not.toHaveBeenCalled();
   });
 
-  it('AC21、AC22：修改任務成功、released_stages 有一個階段 → 跳同樣的通知並重新載入首頁日曆', async () => {
+  it('issue-256-stage-order AC21、AC22：修改任務成功、released_stages 有一個階段 → 跳同樣的通知並重新載入首頁日曆', async () => {
     const ctx = useTaskForm();
     ctx.startEditTask(fakeTask('s1'));
     ctx.state.status = 'To Do';

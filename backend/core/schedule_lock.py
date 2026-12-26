@@ -14,7 +14,7 @@ SCHEDULE_LOCK_TTL_SECONDS = 300
 
 @asynccontextmanager
 async def schedule_lock(user_id: str):
-    """同一個使用者的產生建議與確認同一時間只有一個在進行；拿不到鎖回 409 REQUEST_IN_PROGRESS。"""
+    """同一個使用者同一時間只有一個拿鎖的操作在進行；拿不到鎖回 409 REQUEST_IN_PROGRESS。"""
     key = f"schedule_lock:{user_id}"
     token = secrets.token_hex(16)
     if not await cache_set_if_absent(key, token, SCHEDULE_LOCK_TTL_SECONDS):

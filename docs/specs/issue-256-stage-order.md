@@ -119,7 +119,7 @@ issue：#256。
 |---|---|---|
 | AC6 | 4、5 | 在已排程的階段前面插入新階段，或用修改任務取消完成，但截止日或優先序不符合階段的限制：回 400，不呼叫 Google，沒有新增階段，取消完成的階段還是已完成，後面的階段保留事件編號 |
 | AC7 | 4、6 | 在已排程的階段前面插入新階段或取消完成，刪除 Google 事件時 Google 回授權失效，或自動重試後仍暫時失敗：回對應的錯誤（`REAUTH_REQUIRED` 409，或 502／503／504），沒有新增階段，取消完成的階段還是已完成，後面的階段都保留事件編號。Google 恢復後，用同一個 Idempotency-Key 再插入一次，成功，而且只新增一個階段 |
-| AC8 | 9 | 同一個使用者正在產生建議或確認排程時，在之後還有未完成階段的位置插入新階段，或取消完成之後還有未完成階段的階段（不論那些階段有沒有排程）：回 409 `REQUEST_IN_PROGRESS`，不呼叫 Google，什麼都不改。插在最後，或之後的階段都已完成時，照常成功 。帶同一個 Idempotency-Key 同時送出兩個這類插入：只多一個階段，第二個回 409 `REQUEST_IN_PROGRESS`，之後用同一個 key 再送，回第一次的結果 |
+| AC8 | 9 | 同一個使用者正在產生建議或確認排程時，在之後還有未完成階段的位置插入新階段，或取消完成之後還有未完成階段的階段（不論那些階段有沒有排程）：回 409 `REQUEST_IN_PROGRESS`，不呼叫 Google，什麼都不改。插在最後，或之後的階段都已完成時，照常成功。帶同一個 Idempotency-Key 同時送出兩個這類插入：只多一個階段，第二個回 409 `REQUEST_IN_PROGRESS`，之後用同一個 key 再送，回第一次的結果 |
 
 ### 技術保證
 
@@ -243,9 +243,9 @@ Google 回 503 的情境，mock 要在自動重試的每一次都回 503，並�
 | AC6：在已排程的階段前面插入優先序高於前一個階段的新階段 | 回 400；Google 沒有被呼叫；階段數不變 |
 | AC6：`PUT` 把已完成的階段改成 To Do，同時改出不合法的截止日 | 回 400；Google 沒有被呼叫；階段還是已完成 |
 | AC7：插入時 Google 刪除回 401（授權失效） | 回 409 `REAUTH_REQUIRED`；階段數不變；後面的階段保留事件編號 |
-| AC7：插入時 Google 刪除一直回 503 | 回 503；結果同上 |
-| AC7：`PATCH /schedule/tasks/done` 取消完成，Google 刪除一直回 503 | 回 503；階段仍是 Done；後面的階段保留事件編號 |
-| AC7：`PUT` 取消完成，Google 刪除一直回 503 | 回 503；階段仍是 Done；後面的階段保留事件編號 |
+| AC7：插入時 Google 刪除一直回 503 | 回 502 `UPSTREAM_ERROR`（Google 暫時失敗）；結果同上 |
+| AC7：`PATCH /schedule/tasks/done` 取消完成，Google 刪除一直回 503 | 回 502 `UPSTREAM_ERROR`（Google 暫時失敗）；階段仍是 Done；後面的階段保留事件編號 |
+| AC7：`PUT` 取消完成，Google 刪除一直回 503 | 回 502 `UPSTREAM_ERROR`（Google 暫時失敗）；階段仍是 Done；後面的階段保留事件編號 |
 | AC7：Google 失敗後恢復，用同一個 Idempotency-Key 再插入 | 回 201；只新增一個階段；後面的階段改回未排程 |
 
 ### AC8：`backend/tests/integration/test_manual_task_api.py`、`backend/tests/integration/test_schedule_api.py`

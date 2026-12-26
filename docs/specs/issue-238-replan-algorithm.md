@@ -1,6 +1,6 @@
 # 局部重排：找出受影響的任務，只重排它們
 
-- 狀態：已核准
+- 狀態：部分被 [issue-256-stage-order](issue-256-stage-order.md) 取代（AC6、AC12、AC13、AC17）
 - 等級：高風險（決定確認排程前哪些任務要重排、哪些照原時段寫入 Google 日曆，屬於和外部系統同步的一致性）
 - 規格審查：有
 - issue：#238（這份是兩個 PR 的第 1 個；第 2 個見 `issue-238-task-fields-changed.md`）

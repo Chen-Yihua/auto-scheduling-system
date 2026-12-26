@@ -184,4 +184,56 @@ describe('TaskEditModal.vue', () => {
     expect(state.title).toBe('今天要做的任務');
     showEditModal.value = false;
   });
+
+  // ---------- issue-256-stage-order AC20：插入階段的提示 ----------
+
+  const RELEASE_NOTICE = '後面已排程的階段會改回未排程';
+  const stageOf = (n: number, extra: Record<string, unknown> = {}) => ({
+    ...fullTask(),
+    id: `s${n}`,
+    title: `階段${n}`,
+    parent_id: 'p1',
+    stage: n,
+    ...extra,
+  });
+
+  async function openInsertForm(stages: Record<string, unknown>[], position: number) {
+    const wrapper = mount(TaskEditModal, { global: { stubs: uiStubs } });
+    await flushPromises();
+    const ctx = useTaskForm();
+    const parent = { ...fullTask(), id: 'p1', title: '主任務', is_parent: true, priority: null };
+    ctx.all_tasks.value = [parent, ...stages] as never;
+    ctx.startEditTask(parent as never);
+    ctx.startAddSubtask(position);
+    await flushPromises();
+    return { wrapper, ctx };
+  }
+
+  it('issue-256-stage-order AC20：選的位置後面有已排程、未完成的階段 → 表單上方顯示提示', async () => {
+    const stages = [stageOf(1), stageOf(2, { calendar_event_id: 'ev-2' })];
+    for (const position of [1, 2]) {
+      const { wrapper, ctx } = await openInsertForm(stages, position);
+      expect(wrapper.text()).toContain(RELEASE_NOTICE);
+      ctx.cancelAddSubtask();
+      ctx.showEditModal.value = false;
+    }
+  });
+
+  it('issue-256-stage-order AC20：選最後的位置，或後面的階段都是未排程、已完成 → 不顯示提示', async () => {
+    const lastPosition = await openInsertForm(
+      [stageOf(1), stageOf(2, { calendar_event_id: 'ev-2' })],
+      3,
+    );
+    expect(lastPosition.wrapper.text()).not.toContain(RELEASE_NOTICE);
+    lastPosition.ctx.cancelAddSubtask();
+    lastPosition.ctx.showEditModal.value = false;
+
+    const onlyDoneOrUnscheduled = await openInsertForm(
+      [stageOf(1, { status: 'Done', calendar_event_id: 'ev-1' }), stageOf(2)],
+      1,
+    );
+    expect(onlyDoneOrUnscheduled.wrapper.text()).not.toContain(RELEASE_NOTICE);
+    onlyDoneOrUnscheduled.ctx.cancelAddSubtask();
+    onlyDoneOrUnscheduled.ctx.showEditModal.value = false;
+  });
 });

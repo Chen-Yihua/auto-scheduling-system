@@ -10,7 +10,8 @@ import {
   isAuthError,
   logApiError,
 } from '@/utils/errorMessages';
-import type { RescheduleOutcome } from '@/utils/rescheduleToasts';
+import type { ReleasedStage } from '@/types/manualTask';
+import { releasedStagesToast, type RescheduleOutcome } from '@/utils/rescheduleToasts';
 import { parentStatusFromStages } from '@/utils/parentStatus';
 import { useGoogleCalendar } from '@/composables/useGoogleCalendar';
 
@@ -72,11 +73,20 @@ function useSchedulableTasksImpl() {
       const token = await getToken.value();
       if (!token) throw new Error('找不到 JWT');
 
-      await $fetch(`${BASE_URL}/schedule/tasks/done`, {
-        method: 'PATCH',
-        body: { task_id: task.id, done: nextDone },
-        headers: { Authorization: `Bearer ${token}` },
-      });
+      const res = await $fetch<{ released_stages?: ReleasedStage[] }>(
+        `${BASE_URL}/schedule/tasks/done`,
+        {
+          method: 'PATCH',
+          body: { task_id: task.id, done: nextDone },
+          headers: { Authorization: `Bearer ${token}` },
+        },
+      );
+      // 取消完成讓後面已排程的階段改回未排程：清單和日曆都要重新載入
+      if (res?.released_stages?.length) {
+        toast.add(releasedStagesToast(res.released_stages));
+        await fetchSchedulableTasks();
+        triggerCalendarReload();
+      }
     } catch (error) {
       task.status = previousStatus;
       if (task.parent_id) recalcParent(task.parent_id);

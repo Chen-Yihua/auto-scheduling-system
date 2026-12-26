@@ -28,11 +28,22 @@ vi.stubGlobal('useState', (_key: string, init: () => unknown) => ref(init()));
 
 // useTaskForm 在儲存後呼叫 rescheduleTasks；它的行為由 useSchedulableTasks.test.ts 負責
 const rescheduleTasksSpy = vi.fn();
+const fetchSchedulableTasksSpy = vi.fn();
 vi.mock('~/composables/useSchedulableTasks', () => ({
-  useSchedulableTasks: () => ({ rescheduleTasks: rescheduleTasksSpy }),
+  useSchedulableTasks: () => ({
+    rescheduleTasks: rescheduleTasksSpy,
+    fetchSchedulableTasks: fetchSchedulableTasksSpy,
+  }),
 }));
 vi.mock('@/composables/useSchedulableTasks', () => ({
-  useSchedulableTasks: () => ({ rescheduleTasks: rescheduleTasksSpy }),
+  useSchedulableTasks: () => ({
+    rescheduleTasks: rescheduleTasksSpy,
+    fetchSchedulableTasks: fetchSchedulableTasksSpy,
+  }),
+}));
+const triggerCalendarReloadSpy = vi.fn();
+vi.mock('@/composables/useGoogleCalendar', () => ({
+  useGoogleCalendar: () => ({ triggerCalendarReload: triggerCalendarReloadSpy }),
 }));
 
 // ======== 共用工具 ========
@@ -58,6 +69,8 @@ describe('useTaskForm', () => {
     fetchSpy.mockClear();
     toastSpy.add.mockClear();
     tokenSpy.mockClear();
+    fetchSchedulableTasksSpy.mockClear();
+    triggerCalendarReloadSpy.mockClear();
   });
 
   it('預設狀態正確', () => {
@@ -1539,4 +1552,75 @@ describe('useTaskForm', () => {
       vi.mocked(console.error).mockRestore();
     },
   );
+});
+
+// ---------- issue-256-stage-order：前面的階段變成未排程時，後面已排程的階段一起改回未排程 ----------
+describe('useTaskForm：階段改回未排程的通知', () => {
+  const RELEASED = [
+    { task_id: 'a', stage: 2, title: '階段二' },
+    { task_id: 'b', stage: 3, title: '階段三' },
+  ];
+  const RELEASED_TITLE = '後面的階段已改回未排程，請重新產生排程建議';
+
+  const releasedToast = () =>
+    toastSpy.add.mock.calls.map((c) => c[0]).find((t) => t.title === RELEASED_TITLE);
+
+  beforeEach(() => {
+    fetchSpy.mockReset();
+    fetchSpy.mockResolvedValue([]);
+    toastSpy.add.mockClear();
+    fetchSchedulableTasksSpy.mockClear();
+    triggerCalendarReloadSpy.mockClear();
+  });
+
+  async function insertWith(released: unknown) {
+    const ctx = useTaskForm();
+    const parent = { ...fakeTask('p1'), is_parent: true, priority: null };
+    ctx.all_tasks.value = [parent, { ...fakeTask('a'), parent_id: 'p1', stage: 1 }];
+    ctx.startEditTask(parent);
+    ctx.startAddSubtask(1);
+    ctx.subtaskDraft.title = '新階段';
+    fetchSpy.mockResolvedValueOnce({ ...parent, subtasks: [], released_stages: released });
+    await ctx.onAddSubtask();
+  }
+
+  it('AC21、AC22：插入成功、released_stages 有兩個階段 → 另外跳一則通知列出編號與標題，並重新載入清單與首頁日曆', async () => {
+    await insertWith(RELEASED);
+
+    expect(releasedToast()).toEqual(
+      expect.objectContaining({ description: '階段 2：階段二\n階段 3：階段三', color: 'warning' }),
+    );
+    expect(toastSpy.add).toHaveBeenCalledWith(expect.objectContaining({ title: '已新增階段' }));
+    expect(fetchSchedulableTasksSpy).toHaveBeenCalledTimes(1);
+    expect(triggerCalendarReloadSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('AC21、AC22：released_stages 是空陣列 → 不跳這則通知、不重新載入日曆', async () => {
+    await insertWith([]);
+
+    expect(releasedToast()).toBeUndefined();
+    expect(triggerCalendarReloadSpy).not.toHaveBeenCalled();
+  });
+
+  it('AC21、AC22：修改任務成功、released_stages 有一個階段 → 跳同樣的通知並重新載入首頁日曆', async () => {
+    const ctx = useTaskForm();
+    ctx.startEditTask(fakeTask('s1'));
+    ctx.state.status = 'To Do';
+    fetchSpy.mockResolvedValueOnce({ ...fakeTask('s1'), released_stages: [RELEASED[0]] });
+
+    await submitAndFlushTimers(() => ctx.onEdit(submitEvent(ctx.state)));
+
+    expect(releasedToast()).toEqual(expect.objectContaining({ description: '階段 2：階段二' }));
+    expect(triggerCalendarReloadSpy).toHaveBeenCalledTimes(1);
+  });
+
+  async function submitAndFlushTimers(promiseFactory: () => Promise<unknown>) {
+    vi.useFakeTimers();
+    const promise = promiseFactory();
+    await vi.runAllTimersAsync();
+    await promise;
+    vi.useRealTimers();
+  }
+  type SubmitEvent = Parameters<ReturnType<typeof useTaskForm>['onEdit']>[0];
+  const submitEvent = (state: unknown) => ({ data: state }) as unknown as SubmitEvent;
 });

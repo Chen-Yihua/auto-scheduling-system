@@ -6,14 +6,17 @@ from core import database
 from crud import manual_task as manual_task_crud
 from core.errors import ConflictError, InvalidRequestError
 from services.google.calendar_service import delete_calendar_events
+from services.stage_release import run_with_release
 from services.task_inference import infer_missing_subtask_fields, infer_missing_task_fields
 from schemas.manual_task import (
     MAX_SUBTASKS,
     ManualTaskInput,
     ManualTaskOut,
     ManualTaskUpdate,
+    ManualTaskUpdatedOut,
     ManualTaskWithSubtasksOut,
     StatusEnum,
+    SubtaskAddedOut,
     SubtaskCreate,
     SubtaskInput,
 )
@@ -191,7 +194,7 @@ async def create_manual_task(
     return _reject_stage_result(await manual_task_crud.create_manual_task(task, idempotency_key))
 
 
-@router.post("/{task_id}/subtasks", response_model=ManualTaskWithSubtasksOut, status_code=201)
+@router.post("/{task_id}/subtasks", response_model=SubtaskAddedOut, status_code=201)
 @limiter.limit("20/minute")
 async def add_subtask(
     request: Request,
@@ -219,6 +222,10 @@ async def add_subtask(
     manual_task_crud.validate_stage_due_dates(task.get("due_date"), chain)
     # Gemini 在交易之前呼叫：交易重跑時不會重複呼叫、多扣次數（ADR 0008）
     inferred_priority = await _fill_inferred_fields(task["title"], task.get("description") or "", chain, user_id, only={position - 1})
+    # 優先序的限制也要在刪 Google 事件前先檢查；用複本，不改到之後交易裡要寫入的值
+    precheck = [dict(stage) for stage in chain]
+    manual_task_crud.adjust_inferred_priorities(precheck, {position - 1} if inferred_priority else set())
+    manual_task_crud.validate_stage_priorities(precheck)
 
     async def add(session: AsyncClientSession) -> dict:
         if idempotency_key:
@@ -251,8 +258,18 @@ async def add_subtask(
         # 主任務文件上存的是一次建立時的清單，這次的回應只帶這次新增的
         return {**await _with_subtasks(parent, session), "priority_adjustments": adjustments}
 
+    def stages_after_insert_position(current_stages: list[dict]) -> list[dict]:
+        return current_stages[_insert_position(subtaskInput.position, current_stages) - 1:]
+
+    async def result_for_key() -> dict | None:
+        return await _subtask_result_for_key(task_id, user_id, idempotency_key) if idempotency_key else None
+
     try:
-        return await database.run_transaction(add)
+        result, released = await run_with_release(
+            user_id, task_id if task.get("is_parent") else None, stages_after_insert_position, add,
+            release=new_subtask.get("status") != StatusEnum.done, stage_shift=1, already_done=result_for_key,
+        )
+        return {**result, "released_stages": released}
     except DuplicateKeyError:
         # 同一個 key 的另一個請求已經提交；這個交易已經撤銷，回傳它存的結果
         existing = await _subtask_result_for_key(task_id, user_id, idempotency_key) if idempotency_key else None
@@ -325,7 +342,7 @@ async def get_manual_task(
     """取得指定的任務，只能查自己的。"""
     return await manual_task_crud.get_manual_task_by_id(task_id, clerk_user["sub"])
 
-@router.put("/{task_id}", response_model=ManualTaskOut)
+@router.put("/{task_id}", response_model=ManualTaskUpdatedOut)
 async def update_manual_task(
     task_id: str,
     taskInput: ManualTaskUpdate,
@@ -334,12 +351,21 @@ async def update_manual_task(
     """
     更新指定的任務，只能改自己的。主任務只能改標題、描述、截止日；
     主任務和子任務的修改都要符合階段之間的優先序與截止日限制。
+    階段從已完成改成未完成、而且沒有事件編號時，後面已排程、還沒完成的階段一起改回未排程
+    （順序見 services/stage_release.py），回應的 released_stages 列出它們。
     """
+    user_id = clerk_user["sub"]
     # exclude_none：沒帶的欄位保留原值，不被 None 覆蓋
     changes = taskInput.model_dump(exclude_none=True)
 
+    # 檢查要在刪 Google 事件前先做完；update 裡在交易內會再檢查一次
+    task = await manual_task_crud.get_manual_task_by_id(task_id, user_id)
+    if task.get("is_parent") and any(field in changes for field in manual_task_crud.PARENT_ONLY_FROM_SUBTASKS):
+        raise InvalidRequestError(manual_task_crud.PARENT_FIELDS_REJECTED)
+    await manual_task_crud.validate_task_change(task, changes)
+
     async def update(session: AsyncClientSession):
-        task = await manual_task_crud.get_manual_task_by_id(task_id, clerk_user["sub"], session)
+        task = await manual_task_crud.get_manual_task_by_id(task_id, user_id, session)
         if task.get("is_parent") and any(field in changes for field in manual_task_crud.PARENT_ONLY_FROM_SUBTASKS):
             raise InvalidRequestError(manual_task_crud.PARENT_FIELDS_REJECTED)
         await manual_task_crud.validate_task_change(task, changes, session)
@@ -352,7 +378,11 @@ async def update_manual_task(
             )
         return await manual_task_crud.update_stage_task(task, fields, session)
 
-    return await database.run_transaction(update)
+    result, released = await run_with_release(
+        user_id, task.get("parent_id"), lambda stages: manual_task_crud.stages_after(stages, task_id), update,
+        release=manual_task_crud.is_uncompleted_without_event(task, taskInput.status),
+    )
+    return {**result, "released_stages": released}
 
 async def _calendar_events_to_delete(task: dict, user_id: str) -> list[str]:
     """

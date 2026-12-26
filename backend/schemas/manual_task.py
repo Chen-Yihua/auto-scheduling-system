@@ -119,3 +119,20 @@ class ManualTaskWithSubtasksOut(ManualTaskOut):
     # 一次建立存在主任務、新增單一階段存在那個階段的資料上，同一個 Idempotency-Key 重送時回傳存的這份；
     # ManualTaskOut 沒有這欄，查詢 API 不會帶出
     priority_adjustments: list[PriorityAdjustment] = []
+
+
+class ReleasedStage(BaseModel):
+    """因為前面的階段變成未排程，一起改回未排程的後面階段。stage 是操作完成後的階段編號。"""
+    task_id: str
+    stage: int
+    title: str
+
+
+class SubtaskAddedOut(ManualTaskWithSubtasksOut):
+    """新增子任務的回應；帶相同 Idempotency-Key 重送時 released_stages 是空的，第一次的清單沒有存下來。"""
+    released_stages: list[ReleasedStage] = []
+
+
+class ManualTaskUpdatedOut(ManualTaskOut):
+    """修改任務的回應；GET 不會帶 released_stages。"""
+    released_stages: list[ReleasedStage] = []

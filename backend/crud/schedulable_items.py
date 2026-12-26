@@ -210,20 +210,27 @@ async def update_scheduling_fields(user_id: str, composite_id: str, data: dict):
         await _update_external(source, raw_id, user_id, data)
 
 
-async def set_done(user_id: str, composite_id: str, done: bool):
+async def set_done(user_id: str, composite_id: str, done: bool, session: AsyncClientSession | None = None):
     """
     手動標記完成或取消完成。外部平台項目存在獨立的 done 欄位，
     不影響平台本身的狀態，也不會被下次同步覆蓋。
+    手動任務在交易裡讀取與寫入；呼叫端已經在交易裡時帶 session。
     """
     source, raw_id = parse_composite_id(composite_id)
     if source == SOURCE_MANUAL:
-        task = await get_manual_task_by_id(raw_id, user_id)
-        if task.get("is_parent"):
-            raise InvalidRequestError("主任務的狀態依子任務自動計算，不能手動標記完成")
-        now = datetime.now(timezone.utc)
-        status = "Done" if done else "To Do"
-        completed_at = completed_at_after_status_change(task.get("status"), task.get("completed_at"), status, now)
-        await update_manual_task_by_id(raw_id, {"status": status, "completed_at": completed_at, "updated": now})
+        async def mark(tx_session: AsyncClientSession) -> None:
+            task = await get_manual_task_by_id(raw_id, user_id, tx_session)
+            if task.get("is_parent"):
+                raise InvalidRequestError("主任務的狀態依子任務自動計算，不能手動標記完成")
+            now = datetime.now(timezone.utc)
+            status = "Done" if done else "To Do"
+            completed_at = completed_at_after_status_change(task.get("status"), task.get("completed_at"), status, now)
+            await update_stage_task(task, {"status": status, "completed_at": completed_at, "updated": now}, tx_session)
+
+        if session is not None:
+            await mark(session)
+        else:
+            await database.run_transaction(mark)
         return
 
     doc = await _find_own_external(source, raw_id, user_id)

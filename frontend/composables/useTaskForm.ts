@@ -9,7 +9,13 @@ import {
 import { ref, computed, reactive, shallowRef } from 'vue';
 import { createSharedComposable } from '@vueuse/core';
 import { useAuth, useUser } from '@clerk/vue';
-import type { PriorityAdjustment, Task, TaskWithSubtasks } from '~/types/manualTask';
+import type {
+  PriorityAdjustment,
+  ReleasedStage,
+  Task,
+  TaskUpdated,
+  TaskWithSubtasks,
+} from '~/types/manualTask';
 import {
   getErrorDetail,
   getFriendlyErrorTitle,
@@ -19,7 +25,8 @@ import {
 } from '@/utils/errorMessages';
 import { useGoogleCalendarAuth } from '@/composables/useGoogleCalendarAuth';
 import { priorityLabel } from '@/utils/labels';
-import { afterSaveRescheduleToast } from '@/utils/rescheduleToasts';
+import { afterSaveRescheduleToast, releasedStagesToast } from '@/utils/rescheduleToasts';
+import { useGoogleCalendar } from '@/composables/useGoogleCalendar';
 import { useSchedulableTasks } from '@/composables/useSchedulableTasks';
 
 // 和後端 MAX_SUBTASKS 一致
@@ -52,7 +59,8 @@ function useTaskFormImpl() {
   const currentUserId = computed(() => user.value?.id ?? '');
   const toast = useToast();
   const { reauthToast } = useGoogleCalendarAuth();
-  const { rescheduleTasks } = useSchedulableTasks();
+  const { rescheduleTasks, fetchSchedulableTasks } = useSchedulableTasks();
+  const { triggerCalendarReload } = useGoogleCalendar();
 
   const config = useRuntimeConfig();
   const BASE_URL = config.public.apiBaseUrl;
@@ -145,6 +153,21 @@ function useTaskFormImpl() {
           .filter((t) => t.parent_id === editing_task.value?.id)
           .sort((a, b) => (a.stage ?? 0) - (b.stage ?? 0))
       : [],
+  );
+
+  // 後面已改回未排程的階段：通知，並重新載入任務清單與首頁日曆（後端已刪掉它們的 Google 事件）
+  async function afterStagesReleased(released: ReleasedStage[] | undefined) {
+    if (!released?.length) return;
+    toast.add(releasedStagesToast(released));
+    await fetchSchedulableTasks();
+    triggerCalendarReload();
+  }
+
+  // 插入的位置後面有已排程、還沒完成的階段：新增後它們會改回未排程
+  const insertReleasesLaterStages = computed(() =>
+    editingSubtasks.value
+      .slice(subtaskDraft.position - 1)
+      .some((s) => !!s.calendar_event_id && s.status !== 'Done'),
   );
 
   // 一般任務不能拆成階段的原因；null 代表可以
@@ -449,11 +472,14 @@ function useTaskFormImpl() {
             duration: parseDuration(state.duration),
             inference_hint: state.inference_hint || null,
           };
-      await $fetch(`${BASE_URL}/manual-tasks/${editing_task.value?.id}`, {
-        method: 'PUT',
-        body: payload,
-        headers: { Authorization: `Bearer ${token}` },
-      });
+      const updated = await $fetch<TaskUpdated>(
+        `${BASE_URL}/manual-tasks/${editing_task.value?.id}`,
+        {
+          method: 'PUT',
+          body: payload,
+          headers: { Authorization: `Bearer ${token}` },
+        },
+      );
       if (willReschedule.value) {
         // 儲存成功才重新排程：表單驗證失敗時 Google 日曆上的事件不會先被刪掉。只跳這一個通知
         const taskId = `manual:${editing_task.value?.id}`;
@@ -461,6 +487,7 @@ function useTaskFormImpl() {
       } else {
         toast.add({ title: '儲存成功', color: 'success', icon: 'i-lucide-check' });
       }
+      await afterStagesReleased(updated?.released_stages);
       await delay(300);
       await fetchTasks();
       resetAndClose();
@@ -498,6 +525,7 @@ function useTaskFormImpl() {
           : { color: 'success', icon: 'i-lucide-check' }),
         ui: MULTILINE_TOAST_UI,
       });
+      await afterStagesReleased(result.released_stages);
       cancelAddSubtask();
       await fetchTasks();
       // 一般任務新增第 1 個子任務後變成主任務，表單要換成主任務的樣子
@@ -648,6 +676,7 @@ function useTaskFormImpl() {
     isEditingParent,
     isEditingSubtask,
     editingSubtasks,
+    insertReleasesLaterStages,
     splitBlockedReason,
     subtaskDraft,
     showSubtaskDraft,

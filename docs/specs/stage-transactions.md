@@ -1,6 +1,6 @@
 # 階段與拖拉排序的資料庫寫入改用交易
 
-- 狀態：已核准
+- 狀態：部分被 [issue-256-stage-order](issue-256-stage-order.md) 取代（AC20 中插入位置之後有未完成階段、要拿排程鎖的情況）
 - 等級：高風險（改變同時操作與中途失敗後的資料狀態；新增 ADR 0008，部分取代 ADR 0001）
 - 規格審查：有
 - PR：[#252](https://github.com/Chen-Yihua/auto-scheduling-system/pull/252)

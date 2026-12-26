@@ -27,10 +27,26 @@ def _stage_key(task: dict, offset: int) -> tuple | None:
     return (task["parent_id"], task["stage"] + offset)
 
 
+def neighbor_open_stage(task: dict, by_stage: dict[tuple, dict], step: int) -> dict | None:
+    """
+    前面（step=-1）或後面（step=1）最近一個還沒完成的階段；已完成的跳過，不管它有沒有排進日曆。
+    後面的階段都已完成、或沒有階段時回 None。
+    """
+    key = _stage_key(task, step)
+    while key is not None:
+        other = by_stage.get(key)
+        if other is None:
+            return None
+        if other.get("status") != "Done":
+            return other
+        key = (key[0], key[1] + step)
+    return None
+
+
 def _derived_deadlines(tasks: list[dict], by_stage: dict[tuple, dict], default_minutes: int) -> dict[str, datetime]:
     """
-    沒有截止日的階段，期限是「下一個階段的期限 − 下一個階段的時長」，從最後一個有截止日的階段往前遞推。
-    下一個階段已完成時不受它限制。只用在排程，不寫回資料庫。
+    沒有截止日的階段，期限是「後面最近一個還沒完成的階段的期限 − 它的時長」，從最後一個有截止日的階段往前遞推。
+    後面的階段都已完成時不受限制。只用在排程，不寫回資料庫。
     """
     memo: dict[str, datetime | None] = {}
 
@@ -39,9 +55,8 @@ def _derived_deadlines(tasks: list[dict], by_stage: dict[tuple, dict], default_m
             return memo[task["id"]]
         result = to_utc_datetime(task.get("due_date"))
         if result is None:
-            key = _stage_key(task, 1)
-            following = by_stage.get(key) if key else None
-            if following is not None and following.get("status") != "Done":
+            following = neighbor_open_stage(task, by_stage, 1)
+            if following is not None:
                 following_deadline = deadline_of(following)
                 if following_deadline is not None:
                     result = following_deadline - timedelta(minutes=following.get("duration") or default_minutes)
@@ -211,7 +226,7 @@ def build_schedule_suggestion(
     now：判斷緊急和過期的基準時間，測試可傳固定值。
 
     階段任務：主任務不排。子任務一定在前一個階段之後處理，開始時間不早於前一個階段的結束時間加緩衝；
-    前一個階段已完成則不受限制，已寫入行事曆則用 previous_event_ends（calendar_event_id → Google 上
+    前一個階段是前面最近一個還沒完成的階段，已完成的跳過；前面的階段都已完成則不受限制，已寫入行事曆則用 previous_event_ends（calendar_event_id → Google 上
     最新的結束時間，事件已不存在是 None，不受限制）。前一個階段沒排進去，後面的階段也不排。
 
     fixed：固定在原時段的建議項目（局部重排用）。不重新排，但它們的時段加前後緩衝從空檔扣掉、
@@ -286,9 +301,8 @@ def build_schedule_suggestion(
 
     def earliest_start(task) -> tuple[bool, datetime | None]:
         """(能不能排, 最早的開始時間)。"""
-        key = _stage_key(task, -1)
-        previous = by_stage.get(key) if key else None
-        if previous is None or previous.get("status") == "Done":
+        previous = neighbor_open_stage(task, by_stage, -1)
+        if previous is None:
             return True, None
         if previous.get("calendar_event_id"):
             event_end = previous_event_ends.get(previous["calendar_event_id"])
@@ -353,8 +367,7 @@ def build_schedule_suggestion(
             process(following)
 
     for task in valid_tasks:
-        key = _stage_key(task, -1)
-        previous = by_stage.get(key) if key else None
+        previous = neighbor_open_stage(task, by_stage, -1)
         if previous is not None and previous["id"] in valid_ids and previous["id"] not in processed:
             # 前一個階段排序較後面，等它處理完再排
             waiting_for.setdefault(previous["id"], []).append(task)
@@ -376,8 +389,7 @@ def mark_previous_stage_writes(scheduled: list[dict], current_tasks: list[dict])
     marked = []
     for item in sorted(scheduled, key=lambda i: i["start"]):
         task = by_id.get(item["task_id"])
-        key = _stage_key(task, -1) if task else None
-        previous = by_stage.get(key) if key else None
+        previous = neighbor_open_stage(task, by_stage, -1) if task else None
         if previous is not None and previous["id"] in scheduled_ids:
             item = {**item, "previous_task_id": previous["id"]}
         marked.append(item)
@@ -521,9 +533,8 @@ def find_affected_tasks(
         if start < now or not any(s <= start and end <= e for s, e in slots):
             replan_ids.add(task_id)
             continue
-        key = _stage_key(current_by_id[task_id], -1)
-        previous = by_stage.get(key) if key else None
-        if previous is not None and previous.get("status") != "Done" and previous.get("calendar_event_id"):
+        previous = neighbor_open_stage(current_by_id[task_id], by_stage, -1)
+        if previous is not None and previous.get("calendar_event_id"):
             event_end = previous_event_ends.get(previous["calendar_event_id"])
             if event_end is not None and to_utc_datetime(event_end) + buffer > start:
                 replan_ids.add(task_id)
@@ -558,9 +569,8 @@ def _fits_original_slot(
         )
         if used + int((end - start).total_seconds() // 60) > daily_max_minutes:
             return False
-    key = _stage_key(current_by_id[item["task_id"]], -1)
-    previous = by_stage.get(key) if key else None
-    if previous is None or previous.get("status") == "Done":
+    previous = neighbor_open_stage(current_by_id[item["task_id"]], by_stage, -1)
+    if previous is None:
         return True
     if previous.get("calendar_event_id"):
         event_end = previous_event_ends.get(previous["calendar_event_id"])
@@ -625,9 +635,8 @@ def replan_suggestion(
         violation = None
         for item in sorted(fixed, key=lambda i: (str(i.get("parent_id")), current_by_id[i["task_id"]].get("stage") or 0)):
             task = current_by_id[item["task_id"]]
-            key = _stage_key(task, -1)
-            previous = by_stage.get(key) if key else None
-            if previous is None or previous.get("status") == "Done":
+            previous = neighbor_open_stage(task, by_stage, -1)
+            if previous is None:
                 continue
             if previous["id"] in unscheduled_ids:
                 new_forced[item["task_id"]] = item
@@ -648,8 +657,7 @@ def replan_suggestion(
         # 前一個階段排進去了（且這一輪沒有被列入 forced）：forced 的階段不再是「前一個階段還沒排入」，改成重排
         released = [
             task_id for task_id in forced
-            if (key := _stage_key(current_by_id[task_id], -1))
-            and (previous := by_stage.get(key)) is not None
+            if (previous := neighbor_open_stage(current_by_id[task_id], by_stage, -1)) is not None
             and previous["id"] in placed_end
             and previous["id"] not in forced
         ]

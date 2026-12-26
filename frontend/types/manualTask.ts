@@ -42,4 +42,19 @@ export interface TaskWithSubtasks extends Task {
   // AI 推斷的優先序比前一個階段高會被調低、比後面的階段低會被調高，每個被調整的階段一筆；
   // 一次建立是這次建立的、新增單一階段是這次新增的，同一個 Idempotency-Key 重送時也相同
   priority_adjustments?: PriorityAdjustment[];
+  // 新增子任務的回應才有：後面已排程、還沒完成而一起改回未排程的階段
+  released_stages?: ReleasedStage[];
+}
+
+// 對應後端 ReleasedStage：因為前面的階段變成未排程，一起改回未排程的後面階段
+export interface ReleasedStage {
+  task_id: string;
+  // 操作完成後的階段編號
+  stage: number;
+  title: string;
+}
+
+// 對應後端 ManualTaskUpdatedOut：修改任務的回應
+export interface TaskUpdated extends Task {
+  released_stages?: ReleasedStage[];
 }

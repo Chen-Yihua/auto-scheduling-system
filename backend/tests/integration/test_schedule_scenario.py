@@ -321,3 +321,80 @@ async def test_schedule_wizard_empty_ac28_scheduled_task_rescheduled_returns_to_
         assert item["calendar_event_id"] is None
         assert item["scheduled_start"] is None and item["scheduled_end"] is None
         assert not item["is_parent"] and item["status"] != "Done"
+
+
+# ---------- issue-256-stage-order：前面的階段變成未排程時，後面的階段一起改回未排程 ----------
+
+SCHEDULED_AT = datetime(2030, 1, 1, 9, 0, tzinfo=timezone.utc)
+
+
+@pytest.fixture
+def release_google(fake_google, monkeypatch):
+    """階段改回未排程時刪的 Google 事件，和確認排程時寫入的項目，都記在 fake_google。"""
+    import services.stage_release as stage_release
+
+    async def delete_events(user_id, event_ids):
+        fake_google["deleted"].extend(event_ids)
+
+    async def confirm(user_id, scheduled):
+        fake_google["written"] = scheduled
+        return {
+            "confirmed": [{"task_id": i["task_id"], "title": i["title"], "calendar_event_id": "new"} for i in scheduled],
+            "failed": [],
+        }
+
+    monkeypatch.setattr(stage_release, "delete_calendar_events", delete_events)
+    monkeypatch.setattr(schedule_router, "create_calendar_events_for_scheduled_tasks", confirm)
+    return fake_google
+
+
+async def _mark_scheduled(task_id, event_id):
+    await db.manual_tasks.update_one({"_id": task_id}, {"$set": {
+        "calendar_event_id": event_id, "scheduled_start": SCHEDULED_AT, "scheduled_end": SCHEDULED_AT,
+    }})
+
+
+@pytest.mark.asyncio
+async def test_issue_256_stage_order_ac1_stage_inserted_before_scheduled_stages_is_scheduled_before_them(release_google):
+    """issue-256-stage-order AC1：階段 1、2 確認排程後，在位置 1 插入新階段，再產生建議並確認 → 新階段的開始時間早於原階段 1、2，三個階段依階段順序排入。"""
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        first, second = await _create_staged(ac, ["ev-1", "ev-2"])
+        for task_id, event_id in ((first, "ev-1"), (second, "ev-2")):
+            await _mark_scheduled(task_id, event_id)
+
+        inserted = await ac.post(f"/manual-tasks/{(await db.manual_tasks.find_one({'_id': first}))['parent_id']}/subtasks", json={
+            "title": "新階段", "priority": "High", "duration": 60, "position": 1,
+        })
+        assert inserted.status_code == status.HTTP_201_CREATED, inserted.text
+        new_id = inserted.json()["subtasks"][0]["id"]
+        assert release_google["deleted"] == ["ev-1", "ev-2"]
+
+        suggestion = (await ac.post("/schedule/suggest", json={})).json()
+        confirm = await ac.post("/schedule/confirm", json={"suggestion_id": suggestion["suggestion_id"]})
+        assert confirm.status_code == status.HTTP_200_OK, confirm.text
+
+    starts = {item["task_id"]: to_utc_datetime(item["start"]) for item in release_google["written"]}
+    assert starts[f"manual:{new_id}"] < starts[f"manual:{first}"] < starts[f"manual:{second}"]
+
+
+@pytest.mark.asyncio
+async def test_issue_256_stage_order_ac19_stage_after_a_done_stage_is_scheduled_after_the_stage_that_was_unmarked(release_google):
+    """issue-256-stage-order AC19：階段 1、2 已完成，階段 3 已確認排程；把階段 1 取消完成 → 階段 3 改回未排程；之後產生建議並確認，階段 3 排在階段 1 之後。"""
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        first, second, third = await _create_staged(ac, [None, None, "ev-3"])
+        await _mark_scheduled(third, "ev-3")
+        for task_id in (first, second):
+            res = await ac.patch("/schedule/tasks/done", json={"task_id": f"manual:{task_id}", "done": True})
+            assert res.status_code == status.HTTP_200_OK, res.text
+
+        undone = await ac.patch("/schedule/tasks/done", json={"task_id": f"manual:{first}", "done": False})
+        assert undone.status_code == status.HTTP_200_OK, undone.text
+        assert [r["task_id"] for r in undone.json()["released_stages"]] == [f"manual:{third}"]
+        assert (await db.manual_tasks.find_one({"_id": third}))["calendar_event_id"] is None
+
+        suggestion = (await ac.post("/schedule/suggest", json={})).json()
+        confirm = await ac.post("/schedule/confirm", json={"suggestion_id": suggestion["suggestion_id"]})
+        assert confirm.status_code == status.HTTP_200_OK, confirm.text
+
+    ends_and_starts = {item["task_id"]: item for item in release_google["written"]}
+    assert to_utc_datetime(ends_and_starts[f"manual:{third}"]["start"]) >= to_utc_datetime(ends_and_starts[f"manual:{first}"]["end"])

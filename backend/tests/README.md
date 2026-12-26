@@ -81,6 +81,7 @@ pytest                     # 全部（CI 用這個）
 - `conftest.py` 的 `no_sync_after_link` fixture：連結或更新帳號後的同步換成假的，回傳被同步的 `(平台, 使用者)` 清單。
 - `http_mock.py`：`mock_http(monkeypatch, 結果)` 換掉對外 HTTP。結果可以是固定的 `httpx.Response`、要丟的 httpx 例外，或依請求決定結果的函式；回傳收到的請求清單。
 - `integration/platform_http_fakes.py`：外部平台 API 測試共用的帳號資料、假回應內容（`response`）與不等重試的設定。
+- `integration/stage_release_fakes.py`：階段改回未排程的 API 測試共用的階段資料、假的 Google 刪除事件（`google`、`google_http_503`）與排程鎖。
 
 ## 每個測試的說明寫法
 

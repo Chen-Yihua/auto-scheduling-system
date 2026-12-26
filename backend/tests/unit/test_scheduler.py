@@ -1365,10 +1365,10 @@ def test_issue_238_replan_algorithm_ac13_added_stage_after_unplaced_replanned_st
     }
 
 
-def test_issue_238_replan_algorithm_ac13_stage_forced_unscheduled_is_replanned_when_previous_stage_fits_in_a_later_round():
-    """issue-238-replan-algorithm AC13：階段 1 改 3 小時，原空檔被固定的階段 2 占住而放不下；階段 2 的時段釋出後階段 1 排得進去，階段 2 要跟著重排，不能留在「前一個階段還沒排入」。"""
-    old = _stages(2)
-    scheduled = [_sug("s1", 8, 9, parent_id="p"), _sug("s2", 9, 17, parent_id="p")]
+def test_issue_238_replan_algorithm_ac13_ac17_stage_forced_unscheduled_is_replanned_when_previous_stage_fits_in_a_later_round():
+    """issue-238-replan-algorithm AC13、AC17：階段 1 改 3 小時，原空檔被固定的階段 2 占住而放不下；階段 2 的時段釋出後階段 1 排得進去，用到了階段 2 的時段，階段 2 要跟著重排，不能留在「前一個階段還沒排入」。"""
+    old = _with(_stages(2), "s2", duration=420)
+    scheduled = [_sug("s1", 8, 9, parent_id="p"), _sug("s2", 9, 16, parent_id="p")]
     new = _with(old, "s1", duration=180)
 
     result = _replan(old, scheduled, new, WORK_SLOTS[:1])
@@ -1377,6 +1377,56 @@ def test_issue_238_replan_algorithm_ac13_stage_forced_unscheduled_is_replanned_w
     assert by_id["s1"]["change"] == "adjusted" and by_id["s1"]["end"] <= _at(11)
     assert result["unscheduled"] == []
     assert by_id["s2"]["change"] == "adjusted" and by_id["s1"]["end"] <= by_id["s2"]["start"]
+
+
+def test_issue_238_replan_algorithm_ac13_three_stage_chain_all_replanned_in_order():
+    """issue-238-replan-algorithm AC13：三個階段（s1 8–9、s2 9–13、s3 13–17），s1 改 3 小時：要連續釋出兩層，三個都排進建議、照順序、都標 adjusted，無法排入是空的。"""
+    old = _with(_with(_stages(3), "s2", duration=240), "s3", duration=180)
+    scheduled = [_sug("s1", 8, 9, parent_id="p"), _sug("s2", 9, 13, parent_id="p"), _sug("s3", 13, 17, parent_id="p")]
+    new = _with(old, "s1", duration=180)
+
+    result = _replan(old, scheduled, new, WORK_SLOTS[:1])
+
+    by_id = {i["task_id"]: i for i in result["scheduled"]}
+    assert result["unscheduled"] == []
+    assert [by_id[i]["change"] for i in ("s1", "s2", "s3")] == ["adjusted"] * 3
+    assert by_id["s1"]["end"] <= by_id["s2"]["start"] and by_id["s2"]["end"] <= by_id["s3"]["start"]
+
+
+def test_issue_238_replan_algorithm_ac17_released_stage_returns_to_original_slot_when_unused():
+    """issue-238-replan-algorithm AC17：P1、Q1 都改成 2 小時、第一次都放不下；P1 最後排進 Q2 空出的時段，P2 的原時段沒被用到：P2 回到原時段、沒有標記。"""
+    old = [
+        _pt("p1", parent_id="p", stage=1, sort_order=0), _pt("p2", parent_id="p", stage=2, sort_order=1),
+        _pt("q1", parent_id="q", stage=1, sort_order=2), _pt("q2", parent_id="q", stage=2, sort_order=3),
+        _pt("f1", duration=240, sort_order=4), _pt("f2", sort_order=5),
+    ]
+    scheduled = [
+        _sug("p1", 8, 9, parent_id="p"), _sug("p2", 15, 16, parent_id="p"),
+        _sug("q1", 17, 18, parent_id="q"), _sug("q2", 9, 11, parent_id="q"),
+        _sug("f1", 11, 15), _sug("f2", 16, 17),
+    ]
+    new = _with(_with(old, "p1", duration=120), "q1", duration=120)
+
+    result = _replan(old, scheduled, new, WORK_SLOTS[:1])
+
+    by_id = {i["task_id"]: i for i in result["scheduled"]}
+    assert by_id["p1"]["change"] == "adjusted"
+    assert by_id["p2"] == scheduled[1]
+    assert {u["task_id"]: u["reason"] for u in result["unscheduled"]} == {
+        "q1": "沒有足夠的空檔可以安排", "q2": "前一個階段還沒排入",
+    }
+
+
+def test_issue_238_replan_algorithm_ac17_released_stage_is_replanned_when_daily_max_is_used_up():
+    """issue-238-replan-algorithm AC17：每日上限 180 分，階段 1 改成 90 分用掉階段 2（120 分）當天的分鐘數：階段 2 不能放回原時段，重新排，放不下列在無法排入，原因照現有排程規則。"""
+    old = _with(_stages(2), "s2", duration=120)
+    scheduled = [_sug("s1", 8, 9, parent_id="p"), _sug("s2", 14, 16, parent_id="p")]
+    new = _with(old, "s1", duration=90)
+
+    result = _replan(old, scheduled, new, WORK_SLOTS[:1], daily_max=180)
+
+    assert [(i["task_id"], i["change"]) for i in result["scheduled"]] == [("s1", "adjusted")]
+    assert [(u["task_id"], u["reason"]) for u in result["unscheduled"]] == [("s2", "沒有足夠的空檔可以安排")]
 
 
 def test_issue_238_replan_algorithm_ac14_replanned_task_without_room_is_unscheduled_and_fixed_stay():

@@ -570,6 +570,40 @@ def find_affected_tasks(
     return result
 
 
+def _fits_original_slot(
+    item: dict,
+    others: list[dict],
+    current_by_id: dict[str, dict],
+    by_stage: dict[tuple, dict],
+    placed_end: dict[str, datetime],
+    previous_event_ends: dict[str, datetime | None],
+    buffer: timedelta,
+    daily_max_minutes: int | None,
+    zone: ZoneInfo,
+) -> bool:
+    """被空出時段的階段能否放回原時段：不和其他任務（含緩衝）重疊、不超過每日上限、不早於前一個階段結束加緩衝。"""
+    start, end = item["start"], item["end"]
+    if any(start < o["end"] + buffer and o["start"] < end + buffer for o in others):
+        return False
+    if daily_max_minutes is not None:
+        day = start.astimezone(zone).date()
+        used = sum(
+            int((o["end"] - o["start"]).total_seconds() // 60) for o in others if o["start"].astimezone(zone).date() == day
+        )
+        if used + int((end - start).total_seconds() // 60) > daily_max_minutes:
+            return False
+    key = _stage_key(current_by_id[item["task_id"]], -1)
+    previous = by_stage.get(key) if key else None
+    if previous is None or previous.get("status") == "Done":
+        return True
+    if previous.get("calendar_event_id"):
+        event_end = previous_event_ends.get(previous["calendar_event_id"])
+        previous_end = to_utc_datetime(event_end) if event_end is not None else None
+    else:
+        previous_end = placed_end.get(previous["id"])
+    return previous_end is None or start >= previous_end + buffer
+
+
 def replan_suggestion(
     scheduled: list[dict],
     unscheduled: list[dict],
@@ -605,6 +639,8 @@ def replan_suggestion(
     fixed_candidates = [i for i in scheduled if i["task_id"] not in gone]
 
     forced: dict[str, dict] = {}
+    restore_tried: set[str] = set()
+    zone = ZoneInfo(tz_name)
     # forced 的固定階段改成無法排入後要重排：讓後面的階段看到前一個階段沒排入，並釋出被它占的時段
     while True:
         fixed = [i for i in fixed_candidates if i["task_id"] not in retry_ids and i["task_id"] not in forced]
@@ -647,9 +683,18 @@ def replan_suggestion(
             and previous["id"] in placed_end
         ]
         if released:
-            for task_id in released:
-                del forced[task_id]
-                retry_ids.add(task_id)
+            others = fixed + built["scheduled"]
+            for task_id in sorted(released, key=lambda i: (str(current_by_id[i].get("parent_id")), current_by_id[i].get("stage") or 0)):
+                item = forced.pop(task_id)
+                if task_id not in restore_tried and _fits_original_slot(
+                    item, others, current_by_id, by_stage, placed_end, previous_event_ends,
+                    buffer, daily_max_minutes, zone,
+                ):
+                    others = others + [item]
+                else:
+                    retry_ids.add(task_id)
+                # 每個階段最多放回一次：放回後若又被列入 forced，下次釋出直接重排，避免來回
+                restore_tried.add(task_id)
         elif not new_forced:
             break
 

@@ -380,53 +380,24 @@ describe('useSchedule composable', () => {
         });
       });
 
-      const emptyResponse = (id: string) =>
-        adjustedResponse({ suggestion_id: id, dropped: [], removed: [], scheduled: [task('4')] });
-      const confirmCalls = () =>
-        fetchSpy.mock.calls.filter(([url]) => url === 'http://api/schedule/confirm');
-
-      it('AC16：四類都沒有時不顯示提示框，用新的建議編號自動確認一次', async () => {
+      it('AC8：四類都沒有調整時，提示框內容全空，不自動再確認', async () => {
         const ctx = await arrange();
         fetchSpy.mockRejectedValueOnce(apiError('SUGGESTION_OUTDATED'));
-        fetchSpy.mockResolvedValueOnce(emptyResponse('s2'));
-        fetchSpy.mockResolvedValueOnce({ confirmed: [], failed: [] });
-        fetchSpy.mockResolvedValueOnce(emptyResponse('s3'));
+        fetchSpy.mockResolvedValueOnce(
+          adjustedResponse({ dropped: [], removed: [], scheduled: [task('4')] }),
+        );
 
         await ctx.confirmSchedule();
 
-        expect(ctx.adjustmentNotice.value).toBeNull();
-        expect(confirmCalls().map(([, opts]) => opts.body)).toEqual([
-          { suggestion_id: 's1' },
-          { suggestion_id: 's2' },
-        ]);
-      });
-
-      it('AC16：自動確認又回 SUGGESTION_OUTDATED 且四類仍都沒有 → 不再自動確認，停在第 3 步，不顯示提示框', async () => {
-        const ctx = await arrange();
-        fetchSpy.mockRejectedValueOnce(apiError('SUGGESTION_OUTDATED'));
-        fetchSpy.mockResolvedValueOnce(emptyResponse('s2'));
-        fetchSpy.mockRejectedValueOnce(apiError('SUGGESTION_OUTDATED'));
-        fetchSpy.mockResolvedValueOnce(emptyResponse('s3'));
-
-        await ctx.confirmSchedule();
-
-        expect(confirmCalls()).toHaveLength(2);
-        expect(ctx.adjustmentNotice.value).toBeNull();
-        expect(ctx.scheduled.value).toHaveLength(1);
-        expect(ctx.confirming.value).toBe(false);
-      });
-
-      it('AC16、AC8：自動確認後再次回 SUGGESTION_OUTDATED 且這次有內容 → 顯示提示框，不再自動確認', async () => {
-        const ctx = await arrange();
-        fetchSpy.mockRejectedValueOnce(apiError('SUGGESTION_OUTDATED'));
-        fetchSpy.mockResolvedValueOnce(emptyResponse('s2'));
-        fetchSpy.mockRejectedValueOnce(apiError('SUGGESTION_OUTDATED'));
-        fetchSpy.mockResolvedValueOnce(adjustedResponse({ suggestion_id: 's3' }));
-
-        await ctx.confirmSchedule();
-
-        expect(confirmCalls()).toHaveLength(2);
-        expect(ctx.adjustmentNotice.value?.moved).toHaveLength(2);
+        expect(ctx.adjustmentNotice.value).toEqual({
+          moved: [],
+          added: [],
+          removed: [],
+          dropped: [],
+        });
+        expect(
+          fetchSpy.mock.calls.filter(([url]) => url === 'http://api/schedule/confirm'),
+        ).toHaveLength(1);
       });
 
       it('AC6：回應 rebuilt 是 true → 顯示 SUGGESTION_EXPIRED 的現有提示', async () => {

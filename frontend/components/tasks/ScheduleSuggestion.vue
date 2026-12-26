@@ -26,6 +26,11 @@ const noticeOpen = computed({
   },
 });
 
+const noticeIsEmpty = computed(() => {
+  const n = adjustmentNotice.value;
+  return !n || (!n.moved.length && !n.added.length && !n.removed.length && !n.dropped.length);
+});
+
 // 跨日時才重複顯示日期
 const formatRange = (start: string, end: string) => {
   const startDate = new Date(start);
@@ -140,7 +145,10 @@ const formatRange = (start: string, end: string) => {
       <!-- Nuxt UI 3.1.0 的 slot 型別和新版 Vue 不相容（誤報）；升級後不再報錯時 vue-tsc 會提示移除 -->
       <!-- @vue-expect-error -->
       <template #body>
-        <div v-if="adjustmentNotice" class="space-y-4 text-sm">
+        <p v-if="noticeIsEmpty" class="text-sm">
+          部分任務欄位被修改，建議的時段沒有改變，請再按確認排程
+        </p>
+        <div v-else-if="adjustmentNotice" class="space-y-4 text-sm">
           <div v-if="adjustmentNotice.moved.length > 0">
             <div class="font-semibold mb-1">移動時段</div>
             <ul class="space-y-1">

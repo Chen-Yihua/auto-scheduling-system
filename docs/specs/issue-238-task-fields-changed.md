@@ -52,15 +52,14 @@ issue：[#238](https://github.com/Chen-Yihua/auto-scheduling-system/issues/238)
    2. 新加入：任務名稱與時段。
    3. 被拿掉（已刪除、已完成或已排程）：任務名稱。
    4. 排不進去（原本在建議裡、這次放不下）：任務名稱與原因。
-   使用者按打叉關掉提示框後，看過建議再按確認排程。
+   四個分類都沒有時（系統沒有改任何時段），提示框寫「部分任務欄位被修改，建議的時段沒有改變，請再按確認排程」。使用者按打叉關掉提示框後，看過建議再按確認排程。
 9. 調整後的建議裡，任務旁標上「已調整」或「新加入」。
-10. 有任何分類有內容時，畫面停在第 3 步，不自動再確認。
-11. 四個分類都沒有時（系統沒有改任何時段），不跳提示框，直接用調整後的建議確認排程，結果和使用者按確認相同。這樣自動確認只做一次；自動確認又回 409 `SUGGESTION_OUTDATED` 時，照第 8～10 條處理，四個分類仍都沒有時，停在第 3 步，等使用者再按確認。
-12. 拿到的是整份重新產生的建議時（第 6 條），提示照現有 `SUGGESTION_EXPIRED` 的文字，任務不標記。
+10. 畫面停在第 3 步，不自動再確認。
+11. 拿到的是整份重新產生的建議時（第 6 條），提示照現有 `SUGGESTION_EXPIRED` 的文字，任務不標記。
 
 ### 舊快照
 
-13. 有設 Redis 時，部署前留下、沒有比對用資料的快照，確認時回 409 `SUGGESTION_EXPIRED`，照現有流程整份重新產生。沒設 Redis 時（目前的正式環境），快照存在記憶體，部署後就消失，不會遇到。
+12. 有設 Redis 時，部署前留下、沒有比對用資料的快照，確認時回 409 `SUGGESTION_EXPIRED`，照現有流程整份重新產生。沒設 Redis 時（目前的正式環境），快照存在記憶體，部署後就消失，不會遇到。
 
 ## 不做
 
@@ -81,7 +80,7 @@ issue：[#238](https://github.com/Chen-Yihua/auto-scheduling-system/issues/238)
 | AC3 | 2、4、5、8 | 分頁 B 刪除建議裡的任務：分頁 A 確認回 409，不寫入；調整後的建議沒有這個任務，提示框的「被拿掉」列出它的名稱 |
 | AC4 | 2 | 建議裡某一筆的時段被 Google 日曆上的新行程占用：確認回 409，不寫入 |
 | AC5 | 7 | 調整後的建議再按確認：沒有新的變化時，全部照調整後的時段寫入；又有新的變化時，再回 409，再拿到一次調整後的建議 |
-| AC6 | 6、12 | 分頁 A 確認回 409 後，分頁 B 產生了新建議，分頁 A 再要求調整：拿到整份重新產生的建議，提示照 `SUGGESTION_EXPIRED` 的現有文字，任務不標記 |
+| AC6 | 6、11 | 分頁 A 確認回 409 後，分頁 B 產生了新建議，分頁 A 再要求調整：拿到整份重新產生的建議，提示照 `SUGGESTION_EXPIRED` 的現有文字，任務不標記 |
 
 ### 沒有變化時照原建議寫入
 
@@ -101,7 +100,7 @@ issue：[#238](https://github.com/Chen-Yihua/auto-scheduling-system/issues/238)
 
 | # | 需求 | 條件 |
 |---|---|---|
-| AC11 | 13 | 沒有比對用資料的快照，帶它的編號確認：回 409 `SUGGESTION_EXPIRED`，不寫入 |
+| AC11 | 12 | 沒有比對用資料的快照，帶它的編號確認：回 409 `SUGGESTION_EXPIRED`，不寫入 |
 
 ### 技術保證
 
@@ -111,7 +110,6 @@ issue：[#238](https://github.com/Chen-Yihua/auto-scheduling-system/issues/238)
 | AC13 | 2、5 | 確認與產生調整後的建議，各自在這個使用者的排程鎖之內完成，期間不建立任何 Google 事件；確認回 409 時，原建議的快照放回去給調整用，但已有更新的快照時不蓋掉它；產生調整後的建議時重新讀取任務與日曆，確認回 409 之後才發生的變化也會反映 |
 | AC14 | 4 | 原建議編號沒帶或格式和建議編號相同（1–64 個字元的字串）時接受；格式不對回 422 |
 | AC15 | 1、2 | 確認時查詢前一個階段事件的結束時間失敗：和讀取任務或空檔失敗一樣，放回快照、不寫入 |
-| AC16 | 11 | 分頁 B 只改了建議裡任務的優先序，分頁 A 按確認：重新產生的建議時段都沒變，不跳提示框，直接寫入日曆，結果和按確認相同；自動確認又遇到同樣情況時，停在第 3 步等使用者再按確認 |
 
 ### 回歸保證
 
@@ -141,7 +139,7 @@ issue：[#238](https://github.com/Chen-Yihua/auto-scheduling-system/issues/238)
 - `backend/core/errors.py`：新增 `SUGGESTION_OUTDATED`，409；同步 `backend/tests/unit/test_exception_handlers.py`、`frontend/tests/support/fetchError.ts`。前端的處理和 `SUGGESTION_EXPIRED` 不同（局部調整 vs 整份重新產生），符合 ADR 0005；新增 ADR 0009 把它加進對照表（草稿 `.drafts/issue-238-task-fields-changed-adr-suggestion-outdated.md`），ADR 0005 狀態改成「部分被 0007、0009 取代」，`docs/decisions/README.md` 清單同步。
 - 前端：
   - `frontend/utils/errorMessages.ts`：新增判斷 `SUGGESTION_OUTDATED` 的函式。
-  - `frontend/composables/useSchedule.ts`：收到 `SUGGESTION_OUTDATED` 時，用上次的偏好加上原建議編號要求調整後的建議，顯示需求 8 的提示框或需求 12 的提示；四個分類都沒有時照需求 11 自動確認一次。原建議編號只用在這一次，不存進上次的偏好（AC10）。
+  - `frontend/composables/useSchedule.ts`：收到 `SUGGESTION_OUTDATED` 時，用上次的偏好加上原建議編號要求調整後的建議，顯示需求 8 的提示框或需求 11 的提示。原建議編號只用在這一次，不存進上次的偏好（AC10）。
   - `frontend/components/tasks/ScheduleSuggestion.vue`：依 `change` 標上「已調整」「新加入」；需求 8 的提示框（用專案既有的 modal 元件），按打叉關閉。
 - 文件：
   - `docs/api.md`：開頭「狀態碼照 ADR 0005 的對照表」加註 ADR 0009；`POST /schedule/suggest` 加 `base_suggestion_id`、`change`、`previous_start`、`previous_end`、`removed`、`dropped`、`rebuilt`；`POST /schedule/confirm` 加 409 `SUGGESTION_OUTDATED`，`failed` 的說明改成只有寫入 Google 時的失敗。
@@ -188,8 +186,7 @@ issue：[#238](https://github.com/Chen-Yihua/auto-scheduling-system/issues/238)
 |---|---|---|---|
 | AC8 | `frontend/tests/composables/useSchedule.test.ts` | 確認回 409 `SUGGESTION_OUTDATED`，產生建議回 2 筆 `adjusted`、1 筆 `added`、1 筆 `removed`、1 筆 `dropped` | 呼叫一次產生建議，帶上次的偏好與原編號；提示框的資料有四個分類，各列出對應的任務（移動時段含原本與新的時段、排不進去含原因）；沒有再呼叫確認 |
 | AC8 | 同上 | `dropped` 是空的 | 提示框沒有「排不進去」分類 |
-| AC16 | 同上 | 確認回 409 `SUGGESTION_OUTDATED`，產生建議的四個分類都是空的，再確認成功 | 不顯示提示框；用新的建議編號呼叫一次確認，結果和使用者按確認相同 |
-| AC16 | 同上 | 自動確認又回 409 `SUGGESTION_OUTDATED`，再產生的建議四個分類仍都是空的 | 不再自動確認，停在第 3 步，不顯示提示框 |
+| AC8 | 同上 | 四個分類都是空的 | 提示框寫「部分任務欄位被修改，建議的時段沒有改變，請再按確認排程」；沒有再呼叫確認 |
 | AC6 | 同上 | 回應 `rebuilt` 是 true | 顯示 `SUGGESTION_EXPIRED` 的現有提示 |
 | AC9 | 同上 | 確認回 409 `SUGGESTION_OUTDATED`，產生建議失敗 | 建議清空、建議編號清掉，和 `SUGGESTION_EXPIRED` 的對應測試結果相同 |
 | AC10 | 同上 | 調整後的建議確認成功，接著重新產生建議 | 這次的 request 沒有 `base_suggestion_id` |

@@ -246,6 +246,14 @@ describe('ScheduleSuggestion.vue', () => {
     expect(text).not.toContain('被拿掉');
   });
 
+  it('issue-238-task-fields-changed AC8：四類都沒有時寫「部分任務欄位被修改，建議的時段沒有改變，請再按確認排程」', () => {
+    noticeRef.value = { moved: [], added: [], removed: [], dropped: [] };
+
+    expect(render().find('[data-testid="modal"]').text()).toContain(
+      '部分任務欄位被修改，建議的時段沒有改變，請再按確認排程',
+    );
+  });
+
   const CONFIRM = '確認排程並寫入 Calendar';
   const confirmIn = (wrapper: ReturnType<typeof render>, area: 'card-header' | 'card-body') =>
     wrapper

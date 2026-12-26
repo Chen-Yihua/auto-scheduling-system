@@ -6,6 +6,7 @@ import {
   isAuthError,
   isNotLinkedError,
   isSuggestionExpiredError,
+  isSuggestionOutdatedError,
   logApiError,
 } from '~/utils/errorMessages';
 import { apiError, httpError } from '~/tests/support/fetchError';
@@ -93,6 +94,16 @@ describe('依 error_code 判斷原因，不看狀態碼', () => {
     expect(isSuggestionExpiredError(backendError(409, 'SUGGESTION_EXPIRED'))).toBe(true);
     expect(isSuggestionExpiredError(backendError(409, 'ALREADY_EXISTS'))).toBe(false);
     expect(isAlreadyLinkedError(httpError(409))).toBe(false);
+  });
+});
+
+describe('isSuggestionOutdatedError', () => {
+  it('issue-238-task-fields-changed AC8：SUGGESTION_OUTDATED 與 SUGGESTION_EXPIRED 都是 409，各自的判斷函式分得開', () => {
+    const outdated = backendError(409, 'SUGGESTION_OUTDATED');
+    const expired = backendError(409, 'SUGGESTION_EXPIRED');
+    expect(isSuggestionOutdatedError(outdated)).toBe(true);
+    expect(isSuggestionOutdatedError(expired)).toBe(false);
+    expect(isSuggestionExpiredError(outdated)).toBe(false);
   });
 });
 

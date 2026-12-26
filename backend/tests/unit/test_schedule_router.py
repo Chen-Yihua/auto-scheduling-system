@@ -20,6 +20,7 @@ from schemas.schedule import (
     ScheduleTaskFieldsUpdate,
     ScheduleTaskDoneUpdate,
     SchedulePreferences,
+    ScheduleSuggestInput,
     BlockedRecurringRule,
 )
 
@@ -145,7 +146,7 @@ async def test_suggest_schedule_passes_preferences_through_to_blocking_and_build
     monkeypatch.setattr(schedule_router, "apply_blocked_periods", mock_apply_blocked_periods)
     monkeypatch.setattr(schedule_router, "build_schedule_suggestion", mock_build_schedule_suggestion)
 
-    preferences = SchedulePreferences(
+    preferences = ScheduleSuggestInput(
         blocked_recurring=[BlockedRecurringRule(days_of_week=[5, 6], all_day=True)],
         buffer_minutes=15,
         daily_max_minutes=240,
@@ -174,8 +175,16 @@ def _snapshot_item(task_id, title, start, end):
     return {"task_id": task_id, "title": title, "priority": "High", "start": start, "end": end}
 
 
-def _snapshot(scheduled, suggestion_id="s1"):
-    return {"suggestion_id": suggestion_id, "scheduled": scheduled}
+def _task_values(parent_id=None, stage=None):
+    """對應只有 id、title、status、calendar_event_id（和階段欄位）的假任務，extract_task_snapshot_values 取出的值。"""
+    return {"duration": None, "due_date": None, "priority": None, "sort_order": None, "parent_id": parent_id, "stage": stage}
+
+
+def _snapshot(scheduled, suggestion_id="s1", task_values=None):
+    """帶比對用資料的快照：每一筆的任務值預設是沒有任何排程欄位的任務。"""
+    if task_values is None:
+        task_values = {item["task_id"]: _task_values() for item in scheduled}
+    return {"suggestion_id": suggestion_id, "scheduled": scheduled, "unscheduled": [], "task_values": task_values, "buffer_minutes": 0}
 
 
 _CONFIRM_BODY = ScheduleConfirmInput(suggestion_id="s1")
@@ -201,7 +210,7 @@ async def test_suggest_schedule_saves_what_the_user_sees_as_a_snapshot(monkeypat
     monkeypatch.setattr(schedule_router, "get_all_schedulable_items", mock_get_tasks)
     monkeypatch.setattr(schedule_router, "get_free_slots_for_user", mock_get_free_slots)
 
-    result = await schedule_router.suggest_schedule(request=MagicMock(), preferences=SchedulePreferences(), clerk_user=mock_user)
+    result = await schedule_router.suggest_schedule(request=MagicMock(), preferences=ScheduleSuggestInput(), clerk_user=mock_user)
 
     snapshot = await cache_get(schedule_router._suggestion_snapshot_key(mock_user["sub"]))
     assert snapshot["suggestion_id"] == result["suggestion_id"]
@@ -223,7 +232,6 @@ async def test_confirm_schedule_writes_the_snapshot_without_recomputing(monkeypa
     async def mock_get_tasks(user_id):
         return [
             {"id": "manual:t1", "title": "任務一", "status": "To Do", "calendar_event_id": None},
-            {"id": "manual:new", "title": "看到建議之後才新增的", "status": "To Do", "calendar_event_id": None},
         ]
 
     free_slots_calls = []
@@ -256,16 +264,17 @@ async def test_confirm_schedule_writes_the_snapshot_without_recomputing(monkeypa
 
 
 @pytest.mark.asyncio
-async def test_confirm_schedule_reports_items_that_can_no_longer_be_written(monkeypatch, clean_snapshot):
-    """時段已被占用的項目列入 failed，其餘照寫；寫入失敗的也一併回報。"""
-    await cache_set(
-        schedule_router._suggestion_snapshot_key(mock_user["sub"]),
-        _snapshot([
-            _snapshot_item("manual:ok", "還空著", "2030-01-01T09:00:00+00:00", "2030-01-01T10:00:00+00:00"),
-            _snapshot_item("manual:busy", "被占用了", "2030-01-01T14:00:00+00:00", "2030-01-01T15:00:00+00:00"),
-        ]),
-        60,
-    )
+async def test_issue_238_confirm_with_affected_task_writes_nothing_and_puts_snapshot_back(monkeypatch, clean_snapshot):
+    """
+    issue-238-task-fields-changed AC13、AC4：建議裡一筆的時段被占用 → 一筆都不建立 Google 事件，丟 SUGGESTION_OUTDATED；
+    原快照放回；放回前已有新快照時不蓋掉；鎖已釋放，接著可以產生建議。
+    """
+    snapshot = _snapshot([
+        _snapshot_item("manual:ok", "還空著", "2030-01-01T09:00:00+00:00", "2030-01-01T10:00:00+00:00"),
+        _snapshot_item("manual:busy", "被占用了", "2030-01-01T14:00:00+00:00", "2030-01-01T15:00:00+00:00"),
+    ])
+    key = schedule_router._suggestion_snapshot_key(mock_user["sub"])
+    await cache_set(key, snapshot, 60)
 
     async def mock_get_tasks(user_id):
         return [
@@ -276,23 +285,145 @@ async def test_confirm_schedule_reports_items_that_can_no_longer_be_written(monk
     async def mock_get_free_slots(user_id):
         return [{"start": "2030-01-01T08:00:00Z", "end": "2030-01-01T12:00:00Z"}]  # 下午被新行程占掉了
 
-    captured = {}
-
-    async def mock_create_events(user_id, scheduled):
-        captured["scheduled"] = scheduled
-        return {"confirmed": [], "failed": [{"task_id": "manual:ok", "title": "還空著", "reason": "Google 寫入失敗"}]}
+    async def fail_create_events(user_id, scheduled):
+        raise AssertionError("有受影響的任務時不能建立任何事件")
 
     monkeypatch.setattr(schedule_router, "get_all_schedulable_items", mock_get_tasks)
     monkeypatch.setattr(schedule_router, "get_free_slots_for_user", mock_get_free_slots)
-    monkeypatch.setattr(schedule_router, "create_calendar_events_for_scheduled_tasks", mock_create_events)
+    monkeypatch.setattr(schedule_router, "create_calendar_events_for_scheduled_tasks", fail_create_events)
 
-    result = await schedule_router.confirm_schedule(request=MagicMock(), body=_CONFIRM_BODY, clerk_user=mock_user)
+    with pytest.raises(ConflictError) as exc_info:
+        await schedule_router.confirm_schedule(request=MagicMock(), body=_CONFIRM_BODY, clerk_user=mock_user)
 
-    assert [item["task_id"] for item in captured["scheduled"]] == ["manual:ok"]
-    assert {f["task_id"]: f["reason"] for f in result["failed"]} == {
-        "manual:busy": "這個時段已被其他行程占用，請重新產生排程",
-        "manual:ok": "Google 寫入失敗",
-    }
+    assert exc_info.value.error_code == "SUGGESTION_OUTDATED"
+    assert await cache_get(key) == snapshot
+    assert await cache_set_if_absent(_lock_key(), "probe", 300)  # 鎖已釋放
+    await cache_delete(_lock_key())
+
+    newer = _snapshot([], suggestion_id="s2")
+
+    async def free_slots_then_newer_snapshot(user_id):
+        await cache_set(key, newer, 60)
+        return [{"start": "2030-01-01T08:00:00Z", "end": "2030-01-01T12:00:00Z"}]
+
+    monkeypatch.setattr(schedule_router, "get_free_slots_for_user", free_slots_then_newer_snapshot)
+    with pytest.raises(ConflictError):
+        await schedule_router.confirm_schedule(request=MagicMock(), body=_CONFIRM_BODY, clerk_user=mock_user)
+    assert await cache_get(key) == newer
+
+
+@pytest.mark.asyncio
+async def test_issue_238_confirm_put_back_failure_keeps_the_outdated_error(monkeypatch, clean_snapshot):
+    """issue-238-task-fields-changed AC13：判斷有變化、放回快照也失敗 → 丟出的仍是 SUGGESTION_OUTDATED。"""
+    from redis.exceptions import ConnectionError as RedisConnectionError
+
+    await cache_set(
+        schedule_router._suggestion_snapshot_key(mock_user["sub"]),
+        _snapshot([_snapshot_item("manual:t1", "任務一", "2030-01-01T09:00:00+00:00", "2030-01-01T10:00:00+00:00")]),
+        60,
+    )
+
+    async def busy_free_slots(user_id):
+        return []
+
+    async def failing_put_back(key, value, ttl_seconds):
+        if key.startswith("schedule_lock:"):
+            return await cache_set_if_absent(key, value, ttl_seconds)
+        raise RedisConnectionError("redis 連不上")
+
+    _stub_tasks_and_slots(monkeypatch, busy_free_slots)
+    monkeypatch.setattr(schedule_router, "cache_set_if_absent", failing_put_back)
+
+    with pytest.raises(ConflictError) as exc_info:
+        await schedule_router.confirm_schedule(request=MagicMock(), body=_CONFIRM_BODY, clerk_user=mock_user)
+
+    assert exc_info.value.error_code == "SUGGESTION_OUTDATED"
+
+
+@pytest.mark.asyncio
+async def test_issue_238_confirm_old_snapshot_without_compare_data_is_expired(monkeypatch, clean_snapshot):
+    """issue-238-task-fields-changed AC11：沒有比對用資料的快照 → SUGGESTION_EXPIRED，沒有呼叫建立事件。"""
+    await cache_set(
+        schedule_router._suggestion_snapshot_key(mock_user["sub"]),
+        {"suggestion_id": "s1", "scheduled": list(_RACE_SNAPSHOT)},
+        60,
+    )
+
+    async def fail(*args, **kwargs):
+        raise AssertionError("舊快照不該往下做")
+
+    monkeypatch.setattr(schedule_router, "create_calendar_events_for_scheduled_tasks", fail)
+
+    with pytest.raises(AppError) as exc_info:
+        await schedule_router.confirm_schedule(request=MagicMock(), body=_CONFIRM_BODY, clerk_user=mock_user)
+
+    assert exc_info.value.error_code == "SUGGESTION_EXPIRED"
+
+
+@pytest.mark.asyncio
+async def test_issue_238_snapshot_records_the_tasks_read_for_the_suggestion(monkeypatch, clean_snapshot):
+    """
+    issue-238-task-fields-changed AC12：產生建議時只讀一次任務；快照記的是那次讀到的值（60 分），
+    讀取之後資料改成 180 分，確認時就被當成變化。
+    """
+    reads = []
+
+    async def mock_get_tasks(user_id):
+        reads.append(1)
+        duration = 60 if len(reads) == 1 else 180
+        return [{"id": "manual:t1", "title": "任務一", "priority": "High", "status": "To Do", "duration": duration, "due_date": None}]
+
+    async def mock_get_free_slots(user_id):
+        return [{"start": "2030-01-01T09:00:00Z", "end": "2030-01-01T12:00:00Z"}]
+
+    monkeypatch.setattr(schedule_router, "get_all_schedulable_items", mock_get_tasks)
+    monkeypatch.setattr(schedule_router, "get_free_slots_for_user", mock_get_free_slots)
+
+    suggestion = await schedule_router.suggest_schedule(request=MagicMock(), preferences=ScheduleSuggestInput(), clerk_user=mock_user)
+
+    assert len(reads) == 1
+    snapshot = await cache_get(schedule_router._suggestion_snapshot_key(mock_user["sub"]))
+    assert snapshot["task_values"]["manual:t1"]["duration"] == 60
+    with pytest.raises(ConflictError) as exc_info:
+        await schedule_router.confirm_schedule(
+            request=MagicMock(), body=ScheduleConfirmInput(suggestion_id=suggestion["suggestion_id"]), clerk_user=mock_user,
+        )
+    assert exc_info.value.error_code == "SUGGESTION_OUTDATED"
+
+
+@pytest.mark.asyncio
+async def test_issue_238_confirm_previous_stage_event_ends_failure_puts_snapshot_back(monkeypatch, clean_snapshot):
+    """issue-238-task-fields-changed AC15：查前一個階段事件的結束時間失敗 → 快照放回、沒有建立事件、例外照原樣丟出。"""
+    snapshot = _snapshot(
+        [_snapshot_item("manual:s2", "階段2", "2030-01-01T09:00:00+00:00", "2030-01-01T10:00:00+00:00")],
+        task_values={"manual:s2": _task_values("manual:p", 2)},
+    )
+    key = schedule_router._suggestion_snapshot_key(mock_user["sub"])
+    await cache_set(key, snapshot, 60)
+    error = ExternalServiceError("Google 暫時連不上")
+
+    async def mock_get_tasks(user_id):
+        return [
+            {"id": "manual:s1", "title": "階段1", "status": "To Do", "calendar_event_id": "ev-1", "parent_id": "manual:p", "stage": 1},
+            {"id": "manual:s2", "title": "階段2", "status": "To Do", "calendar_event_id": None, "parent_id": "manual:p", "stage": 2},
+        ]
+
+    async def failing_event_ends(user_id, event_ids):
+        raise error
+
+    async def fail_create_events(user_id, scheduled):
+        raise AssertionError("不該建立事件")
+
+    monkeypatch.setattr(schedule_router, "get_all_schedulable_items", mock_get_tasks)
+    monkeypatch.setattr(schedule_router, "get_free_slots_for_user", _ok_free_slots)
+    monkeypatch.setattr(schedule_router, "get_calendar_event_ends", failing_event_ends)
+    monkeypatch.setattr(schedule_router, "create_calendar_events_for_scheduled_tasks", fail_create_events)
+
+    with pytest.raises(ExternalServiceError) as exc_info:
+        await schedule_router.confirm_schedule(request=MagicMock(), body=_CONFIRM_BODY, clerk_user=mock_user)
+
+    assert exc_info.value is error
+    assert await cache_get(key) == snapshot
 
 
 _RACE_SNAPSHOT = [_snapshot_item("manual:t1", "任務一", "2030-01-01T09:00:00+00:00", "2030-01-01T10:00:00+00:00")]
@@ -673,7 +804,7 @@ async def test_ac24_suggest_asks_google_for_latest_time_of_previous_stage_event(
     monkeypatch.setattr(schedule_router, "get_free_slots_for_user", mock_get_free_slots)
     monkeypatch.setattr(schedule_router, "get_calendar_event_ends", mock_event_ends)
 
-    result = await schedule_router.suggest_schedule(request=MagicMock(), preferences=SchedulePreferences(), clerk_user=mock_user)
+    result = await schedule_router.suggest_schedule(request=MagicMock(), preferences=ScheduleSuggestInput(), clerk_user=mock_user)
 
     assert asked == [["ev-1"]]
     assert result["scheduled"][0]["task_id"] == "manual:s2"
@@ -696,7 +827,7 @@ async def test_suggest_does_not_call_google_events_when_no_stage_waits_on_a_cale
     monkeypatch.setattr(schedule_router, "get_free_slots_for_user", mock_get_free_slots)
     monkeypatch.setattr(schedule_router, "get_calendar_event_ends", fail_if_called)
 
-    result = await schedule_router.suggest_schedule(request=MagicMock(), preferences=SchedulePreferences(), clerk_user=mock_user)
+    result = await schedule_router.suggest_schedule(request=MagicMock(), preferences=ScheduleSuggestInput(), clerk_user=mock_user)
 
     assert [i["task_id"] for i in result["scheduled"]] == ["t1"]
 
@@ -712,7 +843,11 @@ async def test_ac26_confirm_skips_later_stage_when_previous_stage_write_fails(mo
             _snapshot_item("manual:s1", "階段1", "2030-01-01T09:00:00+00:00", "2030-01-01T10:00:00+00:00"),
             _snapshot_item("manual:s2", "階段2", "2030-01-01T10:00:00+00:00", "2030-01-01T11:00:00+00:00"),
             _snapshot_item("manual:other", "其他", "2030-01-01T11:00:00+00:00", "2030-01-01T12:00:00+00:00"),
-        ]),
+        ], task_values={
+            "manual:s1": _task_values("manual:p", 1),
+            "manual:s2": _task_values("manual:p", 2),
+            "manual:other": _task_values(),
+        }),
         60,
     )
 
@@ -780,7 +915,7 @@ def _stub_suggest_inputs(monkeypatch, free_slots_calls=None):
 
 
 def _suggest(user=mock_user):
-    return schedule_router.suggest_schedule(request=MagicMock(), preferences=SchedulePreferences(), clerk_user=user)
+    return schedule_router.suggest_schedule(request=MagicMock(), preferences=ScheduleSuggestInput(), clerk_user=user)
 
 
 def _stub_confirm_inputs(monkeypatch, created=None):

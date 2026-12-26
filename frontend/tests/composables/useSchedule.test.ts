@@ -295,6 +295,158 @@ describe('useSchedule composable', () => {
       ).toHaveLength(1);
     });
 
+    describe('issue-238-task-fields-changed：確認回 SUGGESTION_OUTDATED', () => {
+      const task = (task_id: string, change: 'adjusted' | 'added' | null = null) => ({
+        task_id,
+        title: `任務${task_id}`,
+        priority: 'High',
+        start: 'a',
+        end: 'b',
+        change,
+        previous_start: change === 'adjusted' ? 'p1' : null,
+        previous_end: change === 'adjusted' ? 'p2' : null,
+      });
+      const adjustedResponse = (overrides: Record<string, unknown> = {}) => ({
+        suggestion_id: 's2',
+        scheduled: [task('1', 'adjusted'), task('2', 'adjusted'), task('3', 'added'), task('4')],
+        unscheduled: [],
+        removed: [{ task_id: '5', title: '被刪的任務' }],
+        dropped: [{ task_id: '6', title: '放不下的任務', reason: '沒有足夠的空檔可以安排' }],
+        rebuilt: false,
+        ...overrides,
+      });
+      const arrange = async () => {
+        fetchSpy.mockResolvedValueOnce({
+          suggestion_id: 's1',
+          scheduled: [],
+          unscheduled: [],
+          removed: [],
+          dropped: [],
+          rebuilt: false,
+        });
+        const ctx = useSchedule();
+        await ctx.fetchScheduleSuggestion({
+          blocked_recurring: [],
+          blocked_exceptions: [],
+          buffer_minutes: 15,
+          daily_max_minutes: null,
+          timezone: 'Asia/Taipei',
+        });
+        fetchSpy.mockClear();
+        toastSpy.add.mockClear();
+        return ctx;
+      };
+
+      it('AC4、AC8：帶上次的偏好與原編號要求調整後的建議，結果放進畫面，不自動再確認', async () => {
+        const ctx = await arrange();
+        fetchSpy.mockRejectedValueOnce(apiError('SUGGESTION_OUTDATED'));
+        fetchSpy.mockResolvedValueOnce(adjustedResponse());
+
+        await ctx.confirmSchedule();
+
+        expect(fetchSpy).toHaveBeenCalledTimes(2);
+        expect(fetchSpy.mock.calls[1][0]).toBe('http://api/schedule/suggest');
+        expect(fetchSpy.mock.calls[1][1].body).toEqual({
+          blocked_recurring: [],
+          blocked_exceptions: [],
+          buffer_minutes: 15,
+          daily_max_minutes: null,
+          timezone: 'Asia/Taipei',
+          base_suggestion_id: 's1',
+        });
+        expect(ctx.scheduled.value).toHaveLength(4);
+        expect(ctx.adjustmentNotice.value).toEqual({
+          moved: [
+            {
+              task_id: '1',
+              title: '任務1',
+              previousStart: 'p1',
+              previousEnd: 'p2',
+              start: 'a',
+              end: 'b',
+            },
+            {
+              task_id: '2',
+              title: '任務2',
+              previousStart: 'p1',
+              previousEnd: 'p2',
+              start: 'a',
+              end: 'b',
+            },
+          ],
+          added: [{ task_id: '3', title: '任務3', start: 'a', end: 'b' }],
+          removed: [{ task_id: '5', title: '被刪的任務' }],
+          dropped: [{ task_id: '6', title: '放不下的任務', reason: '沒有足夠的空檔可以安排' }],
+        });
+      });
+
+      it('AC8：四類都沒有調整時，提示框內容全空，不自動再確認', async () => {
+        const ctx = await arrange();
+        fetchSpy.mockRejectedValueOnce(apiError('SUGGESTION_OUTDATED'));
+        fetchSpy.mockResolvedValueOnce(
+          adjustedResponse({ dropped: [], removed: [], scheduled: [task('4')] }),
+        );
+
+        await ctx.confirmSchedule();
+
+        expect(ctx.adjustmentNotice.value).toEqual({
+          moved: [],
+          added: [],
+          removed: [],
+          dropped: [],
+        });
+        expect(
+          fetchSpy.mock.calls.filter(([url]) => url === 'http://api/schedule/confirm'),
+        ).toHaveLength(1);
+      });
+
+      it('AC6：回應 rebuilt 是 true → 顯示 SUGGESTION_EXPIRED 的現有提示', async () => {
+        const ctx = await arrange();
+        fetchSpy.mockRejectedValueOnce(apiError('SUGGESTION_OUTDATED'));
+        fetchSpy.mockResolvedValueOnce(adjustedResponse({ rebuilt: true, removed: [] }));
+
+        await ctx.confirmSchedule();
+
+        expect(toastSpy.add).toHaveBeenCalledWith(
+          expect.objectContaining({
+            title: '排程建議已失效',
+            description:
+              '這份建議已過期，或已在其他分頁重新產生。正在重新產生排程建議，完成後請確認內容再按確認排程',
+          }),
+        );
+      });
+
+      it('AC9：要求調整後的建議失敗 → 建議與編號清空，不再呼叫確認，顯示錯誤提示', async () => {
+        const ctx = await arrange();
+        fetchSpy.mockRejectedValueOnce(apiError('SUGGESTION_OUTDATED'));
+        fetchSpy.mockRejectedValueOnce(httpError(500));
+
+        await ctx.confirmSchedule();
+
+        expect(ctx.scheduled.value).toEqual([]);
+        expect(
+          fetchSpy.mock.calls.filter(([url]) => url === 'http://api/schedule/confirm'),
+        ).toHaveLength(1);
+        expect(toastSpy.add).toHaveBeenCalledWith(expect.objectContaining({ color: 'error' }));
+      });
+
+      it('AC10：調整後的建議確認成功後重新產生建議，這次的 request 沒有 base_suggestion_id', async () => {
+        const ctx = await arrange();
+        fetchSpy.mockRejectedValueOnce(apiError('SUGGESTION_OUTDATED'));
+        fetchSpy.mockResolvedValueOnce(adjustedResponse());
+        await ctx.confirmSchedule();
+        fetchSpy.mockClear();
+
+        fetchSpy.mockResolvedValueOnce({ confirmed: [], failed: [] });
+        fetchSpy.mockResolvedValueOnce(adjustedResponse({ suggestion_id: 's3', removed: [] }));
+        await ctx.confirmSchedule();
+
+        expect(fetchSpy.mock.calls[0][1].body).toEqual({ suggestion_id: 's2' });
+        expect(fetchSpy.mock.calls[1][0]).toBe('http://api/schedule/suggest');
+        expect(fetchSpy.mock.calls[1][1].body).not.toHaveProperty('base_suggestion_id');
+      });
+    });
+
     it('呼叫 POST /schedule/confirm，全部成功時跳出成功 toast，並重新抓一次排程建議', async () => {
       fetchSpy.mockResolvedValueOnce({
         confirmed: [{ task_id: 't1', title: '任務一', calendar_event_id: 'event-1' }],

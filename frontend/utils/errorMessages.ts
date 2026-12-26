@@ -64,6 +64,11 @@ export function isSuggestionExpiredError(error: unknown): boolean {
   return getErrorCode(error) === 'SUGGESTION_EXPIRED';
 }
 
+// 確認排程時任務或行事曆在產生建議後有變更，要帶原建議編號取得調整後的建議
+export function isSuggestionOutdatedError(error: unknown): boolean {
+  return getErrorCode(error) === 'SUGGESTION_OUTDATED';
+}
+
 // 同一個使用者的產生排程建議或確認排程正在進行，稍後再試即可
 export function isRequestInProgressError(error: unknown): boolean {
   return getErrorCode(error) === 'REQUEST_IN_PROGRESS';

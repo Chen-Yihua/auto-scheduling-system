@@ -1449,6 +1449,36 @@ def test_issue_238_replan_algorithm_ac17_released_stage_is_replanned_when_gap_to
     assert result["unscheduled"] == []
 
 
+def _sug_at(id, day, start, end, **extra):
+    return {**_sug(id, 0, 1, **extra), "start": _at(*start, days=day), "end": _at(*end, days=day)}
+
+
+def _ac17_two_parents_setup():
+    old = [
+        _pt("p1", parent_id="p", stage=1, sort_order=0), _pt("p2", parent_id="p", stage=2, sort_order=1),
+        _pt("q1", parent_id="q", stage=1, sort_order=2), _pt("q2", parent_id="q", stage=2, sort_order=3, duration=240),
+        _pt("r1", parent_id="r", stage=1, sort_order=4, duration=120), _pt("r2", parent_id="r", stage=2, sort_order=5),
+    ]
+    scheduled = [
+        _sug_at("p1", 0, (8,), (9,), parent_id="p"), _sug_at("p2", 0, (9, 15), (10, 15), parent_id="p"),
+        _sug_at("q1", 0, (10, 30), (11, 30), parent_id="q"), _sug_at("q2", 1, (8,), (12,), parent_id="q"),
+        _sug_at("r1", 0, (11, 45), (13, 45), parent_id="r"), _sug_at("r2", 0, (14,), (15,), parent_id="r"),
+    ]
+    new = _with(_with(old, "q1", duration=240), "r1", duration=360)
+    return old, scheduled, new
+
+
+def test_issue_238_replan_algorithm_ac17_ac9_stage_replanned_back_to_same_time_is_not_marked():
+    """issue-238-replan-algorithm AC17、AC9：q1、r1 改長；q2 原時段被別的重排任務暫時占住而改成重排，最後排回和原建議相同的時間：q2 沒有標記，q1 照舊標 adjusted。"""
+    old, scheduled, new = _ac17_two_parents_setup()
+
+    result = _replan(old, scheduled, new, WORK_SLOTS, buffer=15, daily_max=360)
+
+    by_id = {i["task_id"]: i for i in result["scheduled"]}
+    assert by_id["q1"]["change"] == "adjusted"
+    assert by_id["q2"] == scheduled[3]
+
+
 def test_issue_238_replan_algorithm_ac17_released_stage_is_replanned_when_daily_max_is_used_up():
     """issue-238-replan-algorithm AC17：每日上限 180 分，階段 1 改成 90 分用掉階段 2（120 分）當天的分鐘數：階段 2 不能放回原時段，重新排，放不下列在無法排入，原因照現有排程規則。"""
     old = _with(_stages(2), "s2", duration=120)

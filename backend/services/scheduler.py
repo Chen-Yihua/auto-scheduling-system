@@ -699,10 +699,15 @@ def replan_suggestion(
         elif not new_forced:
             break
 
+    original = {i["task_id"]: i for i in scheduled}
     final_scheduled = list(fixed)
-    final_scheduled += [
-        {**i, "change": CHANGE_ADJUSTED if i["task_id"] in retry_ids else CHANGE_ADDED} for i in built["scheduled"]
-    ]
+    for i in built["scheduled"]:
+        before = original.get(i["task_id"])
+        # 原本固定、後來才改成重排的任務，排回原時段時不標記；使用者改過的（affected.replan）照舊標
+        if before is not None and i["task_id"] not in affected.replan and (i["start"], i["end"]) == (before["start"], before["end"]):
+            final_scheduled.append(before)
+        else:
+            final_scheduled.append({**i, "change": CHANGE_ADJUSTED if i["task_id"] in retry_ids else CHANGE_ADDED})
     final_unscheduled = kept_unscheduled + [
         {
             "task_id": i["task_id"], "title": i["title"], "priority": i["priority"],

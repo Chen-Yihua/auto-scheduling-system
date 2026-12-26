@@ -3,6 +3,7 @@ import { useAuth } from '@clerk/vue';
 import { createSharedComposable } from '@vueuse/core';
 import type {
   ScheduleSuggestion,
+  AdjustmentNotice,
   ScheduledTask,
   UnscheduledTask,
   ScheduleConfirmResult,
@@ -17,6 +18,7 @@ import {
   isNotLinkedError,
   isRequestInProgressError,
   isSuggestionExpiredError,
+  isSuggestionOutdatedError,
   logApiError,
 } from '@/utils/errorMessages';
 import { useGoogleCalendar } from '@/composables/useGoogleCalendar';
@@ -29,6 +31,33 @@ function requestInProgressToast(error: unknown) {
     description: getErrorDetail(error),
     color: 'warning' as const,
     icon: 'i-lucide-clock',
+  };
+}
+
+const expiredToast = () => ({
+  title: '排程建議已失效',
+  description:
+    '這份建議已過期，或已在其他分頁重新產生。正在重新產生排程建議，完成後請確認內容再按確認排程',
+  color: 'warning' as const,
+  icon: 'i-lucide-refresh-cw',
+});
+
+function buildAdjustmentNotice(res: ScheduleSuggestion): AdjustmentNotice {
+  return {
+    moved: res.scheduled
+      .filter((item) => item.change === 'adjusted' && item.previous_start && item.previous_end)
+      .map((item) => ({
+        title: item.title,
+        previousStart: item.previous_start as string,
+        previousEnd: item.previous_end as string,
+        start: item.start,
+        end: item.end,
+      })),
+    added: res.scheduled
+      .filter((item) => item.change === 'added')
+      .map((item) => ({ title: item.title, start: item.start, end: item.end })),
+    removed: res.removed.map((item) => item.title),
+    dropped: res.dropped.map((item) => ({ title: item.title, reason: item.reason })),
   };
 }
 
@@ -51,29 +80,36 @@ function useScheduleImpl() {
   const confirming = ref(false);
   // 最近一次成功產生的建議的編號；失敗時清掉，畫面上沒有建議就沒有可確認的東西
   const suggestionId = ref<string | null>(null);
+  // 調整後的建議的提示框內容；使用者按打叉關閉時清掉
+  const adjustmentNotice = ref<AdjustmentNotice | null>(null);
 
   // 記下最近一次送出的 preferences，供確認後或過期時重新產生使用
   const lastPreferences = ref<SchedulePreferences>(defaultSchedulePreferences());
 
-  // 回傳是否成功產生建議；尚未連接 Google Calendar 不算成功
-  const fetchScheduleSuggestion = async (preferences?: SchedulePreferences): Promise<boolean> => {
-    if (preferences) lastPreferences.value = preferences;
+  // 回傳產生的建議；失敗（包括尚未連接 Google Calendar）回 null。
+  // baseSuggestionId 只用在這一次要求，不存進 lastPreferences：之後的重新產生是整份重新產生
+  const requestSuggestion = async (
+    baseSuggestionId?: string,
+  ): Promise<ScheduleSuggestion | null> => {
     loading.value = true;
     notLinked.value = false;
+    adjustmentNotice.value = null;
     try {
       const token = await getToken.value();
       if (!token) throw new Error('找不到 JWT');
 
       const res = await $fetch<ScheduleSuggestion>(`${BASE_URL}/schedule/suggest`, {
         method: 'POST',
-        body: lastPreferences.value,
+        body: baseSuggestionId
+          ? { ...lastPreferences.value, base_suggestion_id: baseSuggestionId }
+          : lastPreferences.value,
         headers: { Authorization: `Bearer ${token}` },
       });
 
       scheduled.value = res.scheduled;
       suggestionId.value = res.suggestion_id;
       unscheduled.value = res.unscheduled;
-      return true;
+      return res;
     } catch (error) {
       scheduled.value = [];
       unscheduled.value = [];
@@ -82,16 +118,16 @@ function useScheduleImpl() {
 
       if (isNotLinkedError(error)) {
         notLinked.value = true;
-        return false;
+        return null;
       }
 
       if (isAuthError(error)) {
         toast.add(reauthToast());
-        return false;
+        return null;
       }
       if (isRequestInProgressError(error)) {
         toast.add(requestInProgressToast(error));
-        return false;
+        return null;
       }
       toast.add({
         title: getFriendlyErrorTitle(error, '排程建議產生失敗'),
@@ -99,16 +135,23 @@ function useScheduleImpl() {
         color: 'error',
         icon: 'i-lucide-x',
       });
-      return false;
+      return null;
     } finally {
       loading.value = false;
     }
+  };
+
+  // 回傳是否成功產生建議；尚未連接 Google Calendar 不算成功
+  const fetchScheduleSuggestion = async (preferences?: SchedulePreferences): Promise<boolean> => {
+    if (preferences) lastPreferences.value = preferences;
+    return (await requestSuggestion()) !== null;
   };
 
   // 後端寫入它存的快照，所以只送建議編號、不送內容。結束後重新產生建議以反映最新狀態；
   // 建議過期時直接重新產生，讓使用者看過再確認；尚未連接在這裡是一般錯誤（這個畫面沒有「尚未連接」狀態）
   const confirmSchedule = async () => {
     confirming.value = true;
+    const baseSuggestionId = suggestionId.value ?? undefined;
     try {
       const token = await getToken.value();
       if (!token) throw new Error('找不到 JWT');
@@ -147,14 +190,15 @@ function useScheduleImpl() {
     } catch (error) {
       logApiError('確認排程失敗', error);
       if (isSuggestionExpiredError(error)) {
-        toast.add({
-          title: '排程建議已失效',
-          description:
-            '這份建議已過期，或已在其他分頁重新產生。正在重新產生排程建議，完成後請確認內容再按確認排程',
-          color: 'warning',
-          icon: 'i-lucide-refresh-cw',
-        });
+        toast.add(expiredToast());
         await fetchScheduleSuggestion();
+        return;
+      }
+      if (isSuggestionOutdatedError(error)) {
+        // 不自動再確認：調整後的建議要使用者看過
+        const res = await requestSuggestion(baseSuggestionId);
+        if (res?.rebuilt) toast.add(expiredToast());
+        else if (res) adjustmentNotice.value = buildAdjustmentNotice(res);
         return;
       }
       if (isAuthError(error)) {
@@ -182,6 +226,7 @@ function useScheduleImpl() {
     unscheduled,
     notLinked,
     confirming,
+    adjustmentNotice,
     lastPreferences,
     fetchScheduleSuggestion,
     confirmSchedule,

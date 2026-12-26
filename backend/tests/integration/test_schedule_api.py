@@ -1,11 +1,15 @@
 # 透過 HTTP 確認路由、登入驗證、回應格式和錯誤狀態碼；細部邏輯由 unit 測試負責
+from datetime import timedelta
+
 import pytest
 from fastapi import status
 from httpx import AsyncClient
 from httpx._transports.asgi import ASGITransport
 
 from main import app
+from core.datetimes import to_utc_datetime
 from core.errors import InvalidRequestError
+from services.scheduler import extract_task_snapshot_values
 import routers.schedule as schedule_router
 
 
@@ -424,7 +428,11 @@ async def _confirm_with_google_write_result(monkeypatch, write_result, tasks=Non
                        "due_date": None, "calendar_event_id": None}]
     scheduled = scheduled or [{"task_id": "manual:t1", "title": "任務一", "priority": "High",
                                "start": "2030-01-01T09:00:00+00:00", "end": "2030-01-01T10:00:00+00:00"}]
-    await cache.cache_set(schedule_router._suggestion_snapshot_key(USER), {"suggestion_id": "s1", "scheduled": scheduled}, 600)
+    snapshot = {
+        "suggestion_id": "s1", "scheduled": scheduled, "unscheduled": [],
+        "task_values": extract_task_snapshot_values(tasks), "buffer_minutes": 0,
+    }
+    await cache.cache_set(schedule_router._suggestion_snapshot_key(USER), snapshot, 600)
 
     async def mock_get_tasks(user_id):
         return tasks
@@ -476,16 +484,15 @@ async def test_confirm_google_write_failure_carries_error_code_and_matching_reas
 
 
 @pytest.mark.asyncio
-async def test_confirm_precheck_failure_and_previous_stage_have_null_error_code(monkeypatch, logged_in_user):
-    """AC7：寫入前檢查不通過、前一個階段寫入失敗的項目 error_code 是 null，reason 不變。"""
+async def test_confirm_previous_stage_write_failure_has_null_error_code(monkeypatch, logged_in_user):
+    """AC7：前一個階段寫入失敗而跳過的項目，error_code 是 null，reason 不變。"""
     tasks = [
-        {"id": "manual:done", "title": "已完成", "priority": "High", "status": "Done", "calendar_event_id": None},
-        {"id": "manual:s1", "title": "階段一", "priority": "High", "status": "To Do", "calendar_event_id": None, "parent_id": "manual:p1"},
-        {"id": "manual:s2", "title": "階段二", "priority": "High", "status": "To Do", "calendar_event_id": None, "parent_id": "manual:p1"},
+        {"id": "manual:s1", "title": "階段一", "priority": "High", "status": "To Do", "calendar_event_id": None,
+         "parent_id": "manual:p1", "stage": 1},
+        {"id": "manual:s2", "title": "階段二", "priority": "High", "status": "To Do", "calendar_event_id": None,
+         "parent_id": "manual:p1", "stage": 2},
     ]
     scheduled = [
-        {"task_id": "manual:done", "title": "已完成", "priority": "High",
-         "start": "2030-01-01T08:00:00+00:00", "end": "2030-01-01T09:00:00+00:00"},
         {"task_id": "manual:s1", "title": "階段一", "priority": "High", "parent_id": "manual:p1",
          "start": "2030-01-01T09:00:00+00:00", "end": "2030-01-01T10:00:00+00:00"},
         {"task_id": "manual:s2", "title": "階段二", "priority": "High", "parent_id": "manual:p1",
@@ -495,7 +502,6 @@ async def test_confirm_precheck_failure_and_previous_stage_have_null_error_code(
     res = await _confirm_with_google_write_result(monkeypatch, _status_error(503), tasks=tasks, scheduled=scheduled)
 
     failed = {f["task_id"]: f for f in res.json()["failed"]}
-    assert failed["manual:done"] == {"task_id": "manual:done", "title": "已完成", "reason": "任務已經完成", "error_code": None}
     assert failed["manual:s1"]["error_code"] == "UPSTREAM_ERROR"
     assert failed["manual:s2"] == {"task_id": "manual:s2", "title": "階段二", "reason": "前一個階段寫入失敗", "error_code": None}
 
@@ -697,7 +703,7 @@ async def test_reschedule_tasks_returns_succeeded_and_failed(logged_in_user):
     assert res.status_code == status.HTTP_200_OK
     assert res.json()["succeeded"] == []
     assert res.json()["failed"][0]["task_id"] == "bad-id"
-    assert empty.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+    assert empty.status_code == 422
 
 
 @pytest.mark.asyncio
@@ -1194,7 +1200,7 @@ async def test_issue_223_tab_suggestion_ac4_malformed_request_is_422_and_writes_
         created_after_bad = list(google["created"])
         good = await ac.post("/schedule/confirm", json={"suggestion_id": suggestion["suggestion_id"]})
 
-    assert bad.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+    assert bad.status_code == 422
     assert bad.json()["error_code"] == "VALIDATION_ERROR"
     assert created_after_bad == []
     assert good.status_code == status.HTTP_200_OK
@@ -1259,3 +1265,262 @@ async def test_issue_223_tab_suggestion_ac10_when_lock_fails_two_confirms_with_s
     assert second["res"].status_code == status.HTTP_409_CONFLICT
     assert second["res"].json()["error_code"] == "SUGGESTION_EXPIRED"
     assert google["created"] == ["任務t1"]
+
+
+# ---------- issue-238-task-fields-changed：確認時有變化就不寫入，再拿到調整後的建議 ----------
+
+class _Calendar:
+    """假的 Google 日曆：slots 可以在測試中途改；written 記下寫入的建議項目。"""
+
+    def __init__(self):
+        self.slots = [{"start": "2030-01-01T09:00:00Z", "end": "2030-01-01T18:00:00Z"}]
+        self.written = []
+
+
+@pytest.fixture
+def calendar(monkeypatch):
+    fake = _Calendar()
+
+    async def free_slots(user_id):
+        return list(fake.slots)
+
+    async def create_events(user_id, scheduled):
+        fake.written.extend(scheduled)
+        return {
+            "confirmed": [{"task_id": i["task_id"], "title": i["title"], "calendar_event_id": f"ev-{n}"} for n, i in enumerate(scheduled)],
+            "failed": [],
+        }
+
+    monkeypatch.setattr(schedule_router, "get_free_slots_for_user", free_slots)
+    monkeypatch.setattr(schedule_router, "create_calendar_events_for_scheduled_tasks", create_events)
+    return fake
+
+
+async def _seed_ordered_task(task_id, duration=60, sort_order=0):
+    """同優先序、依 sort_order 排：數字小的先排。"""
+    await db.manual_tasks.insert_one({
+        "_id": task_id, "user_id": USER, "title": f"任務{task_id}", "status": "To Do",
+        "priority": "High", "duration": duration, "due_date": None, "sort_order": sort_order, "calendar_event_id": None,
+    })
+
+
+def _by_id(suggestion):
+    return {item["task_id"]: item for item in suggestion["scheduled"]}
+
+
+def _span(item):
+    return (item["start"], item["end"])
+
+
+async def _confirm(ac, suggestion):
+    return await ac.post("/schedule/confirm", json={"suggestion_id": suggestion["suggestion_id"]})
+
+
+async def _adjusted(ac, suggestion):
+    res = await ac.post("/schedule/suggest", json={"base_suggestion_id": suggestion["suggestion_id"]})
+    assert res.status_code == status.HTTP_200_OK
+    return res.json()
+
+
+@pytest.mark.asyncio
+async def test_issue_238_ac1_changed_duration_writes_nothing_and_adjusted_suggestion_moves_only_that_task(calendar, logged_in_user):
+    """
+    issue-238-task-fields-changed AC1（重現 bug）：X 的時長在別的分頁改成 180 分 → 確認回 409 SUGGESTION_OUTDATED、沒有建立事件；
+    帶原編號產生的建議裡 X 是 180 分、標 adjusted，B 的時段和原建議相同、不標記。
+    """
+    await _seed_ordered_task("x", 60, 0)
+    await _seed_ordered_task("b", 60, 1)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        original = await _suggest(ac)
+        patch = await ac.patch("/schedule/tasks/fields", json={"task_id": "manual:x", "duration": 180})
+        assert patch.status_code == status.HTTP_200_OK
+        confirm = await _confirm(ac, original)
+        adjusted = await _adjusted(ac, original)
+
+    assert confirm.status_code == status.HTTP_409_CONFLICT
+    assert confirm.json()["error_code"] == "SUGGESTION_OUTDATED"
+    assert calendar.written == []
+    shown = _by_id(adjusted)
+    assert to_utc_datetime(shown["manual:x"]["end"]) - to_utc_datetime(shown["manual:x"]["start"]) == timedelta(minutes=180)
+    assert shown["manual:x"]["change"] == "adjusted"
+    original_x = _by_id(original)["manual:x"]
+    assert (shown["manual:x"]["previous_start"], shown["manual:x"]["previous_end"]) == _span(original_x)
+    assert shown["manual:b"]["previous_start"] is None and shown["manual:b"]["previous_end"] is None
+    assert _span(shown["manual:b"]) == _span(_by_id(original)["manual:b"])
+    assert shown["manual:b"]["change"] is None
+    assert adjusted["rebuilt"] is False
+
+
+@pytest.mark.asyncio
+async def test_issue_238_ac2_new_task_is_added_and_existing_tasks_stay(calendar, logged_in_user):
+    """issue-238-task-fields-changed AC2：建議產生後新增一個任務 → 確認回 409、不寫入；調整後的建議加入新任務標 added，原本的任務時段不變。"""
+    await _seed_ordered_task("a", 60, 0)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        original = await _suggest(ac)
+        await _seed_ordered_task("new", 60, 1)
+        confirm = await _confirm(ac, original)
+        adjusted = await _adjusted(ac, original)
+
+    assert confirm.status_code == status.HTTP_409_CONFLICT
+    assert calendar.written == []
+    shown = _by_id(adjusted)
+    assert shown["manual:new"]["change"] == "added"
+    assert _span(shown["manual:a"]) == _span(_by_id(original)["manual:a"])
+    assert shown["manual:a"]["change"] is None
+
+
+@pytest.mark.asyncio
+async def test_issue_238_ac3_deleted_task_is_listed_as_removed(calendar, logged_in_user):
+    """issue-238-task-fields-changed AC3：建議裡的任務被刪除 → 409、不寫入；調整後的建議沒有它，removed 列出它的名稱。"""
+    await _seed_ordered_task("a", 60, 0)
+    await _seed_ordered_task("gone", 60, 1)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        original = await _suggest(ac)
+        await db.manual_tasks.delete_one({"_id": "gone"})
+        confirm = await _confirm(ac, original)
+        adjusted = await _adjusted(ac, original)
+
+    assert confirm.status_code == status.HTTP_409_CONFLICT
+    assert calendar.written == []
+    assert adjusted["removed"] == [{"task_id": "manual:gone", "title": "任務gone"}]
+    assert "manual:gone" not in _by_id(adjusted)
+
+
+@pytest.mark.asyncio
+async def test_issue_238_ac4_slot_taken_by_new_calendar_event_writes_nothing(calendar, logged_in_user):
+    """issue-238-task-fields-changed AC4：建議裡一筆的時段被 Google 日曆上的新行程占用 → 409、沒有建立事件。"""
+    await _seed_ordered_task("a", 60, 0)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        original = await _suggest(ac)
+        calendar.slots = [{"start": "2030-01-01T10:00:00Z", "end": "2030-01-01T18:00:00Z"}]
+        confirm = await _confirm(ac, original)
+
+    assert confirm.status_code == status.HTTP_409_CONFLICT
+    assert confirm.json()["error_code"] == "SUGGESTION_OUTDATED"
+    assert calendar.written == []
+
+
+@pytest.mark.asyncio
+async def test_issue_238_ac5_adjusted_suggestion_confirms_when_nothing_changed_and_outdates_again_when_changed(calendar, logged_in_user):
+    """
+    issue-238-task-fields-changed AC5：調整後的建議再確認，沒有新的變化就照調整後的時段全部寫入；
+    又有新的變化時再回 409，再拿到一次調整後的建議。
+    """
+    await _seed_ordered_task("x", 60, 0)
+    await _seed_ordered_task("b", 60, 1)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        original = await _suggest(ac)
+        await ac.patch("/schedule/tasks/fields", json={"task_id": "manual:x", "duration": 180})
+        await _confirm(ac, original)
+        adjusted = await _adjusted(ac, original)
+
+        await db.manual_tasks.update_one({"_id": "b"}, {"$set": {"duration": 120}})
+        outdated_again = await _confirm(ac, adjusted)
+        adjusted_again = await _adjusted(ac, adjusted)
+        assert calendar.written == []
+
+        confirmed = await _confirm(ac, adjusted_again)
+
+    assert outdated_again.status_code == status.HTTP_409_CONFLICT
+    assert _by_id(adjusted_again)["manual:b"]["change"] == "adjusted"
+    assert confirmed.status_code == status.HTTP_200_OK
+    written = {w["task_id"]: (w["start"], w["end"]) for w in calendar.written}
+    assert written == {i["task_id"]: (to_utc_datetime(i["start"]), to_utc_datetime(i["end"])) for i in adjusted_again["scheduled"]}
+
+
+@pytest.mark.asyncio
+async def test_issue_238_ac6_replaced_suggestion_is_rebuilt_in_full(calendar, logged_in_user):
+    """issue-238-task-fields-changed AC6：確認回 409 後，別的分頁產生了新建議 → 帶原編號要求調整，拿到整份重新產生的建議（rebuilt 是 true，沒有標記）。"""
+    await _seed_ordered_task("x", 60, 0)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        original = await _suggest(ac)
+        await ac.patch("/schedule/tasks/fields", json={"task_id": "manual:x", "duration": 120})
+        await _confirm(ac, original)
+        other_tab = await _suggest(ac)
+        rebuilt = await _adjusted(ac, original)
+
+    assert rebuilt["rebuilt"] is True
+    assert rebuilt["suggestion_id"] not in (original["suggestion_id"], other_tab["suggestion_id"])
+    assert all(item["change"] is None for item in rebuilt["scheduled"])
+    assert rebuilt["removed"] == []
+
+
+@pytest.mark.asyncio
+async def test_issue_238_ac7_unrelated_calendar_changes_still_write_everything(calendar, logged_in_user):
+    """issue-238-task-fields-changed AC7：Google 日曆多出一段沒和建議重疊的空檔 → 確認不回 409，每一筆照原時段建立。"""
+    await _seed_ordered_task("a", 60, 0)
+    await _seed_ordered_task("b", 60, 1)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        original = await _suggest(ac)
+        calendar.slots.append({"start": "2030-01-02T09:00:00Z", "end": "2030-01-02T12:00:00Z"})
+        confirm = await _confirm(ac, original)
+
+    assert confirm.status_code == status.HTTP_200_OK
+    assert sorted(w["task_id"] for w in calendar.written) == ["manual:a", "manual:b"]
+    assert {w["task_id"]: (w["start"], w["end"]) for w in calendar.written} == \
+        {i["task_id"]: (to_utc_datetime(i["start"]), to_utc_datetime(i["end"])) for i in original["scheduled"]}
+
+
+@pytest.mark.asyncio
+async def test_issue_238_ac7_deleting_an_unscheduled_task_still_writes_everything(calendar, logged_in_user):
+    """issue-238-task-fields-changed AC7：「無法排入」清單裡的任務被刪除 → 確認不回 409，建議裡每一筆照原時段建立。"""
+    calendar.slots = [{"start": "2030-01-01T09:00:00Z", "end": "2030-01-01T10:00:00Z"}]
+    await _seed_ordered_task("a", 60, 0)
+    await _seed_ordered_task("nofit", 60, 1)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        original = await _suggest(ac)
+        assert [u["task_id"] for u in original["unscheduled"]] == ["manual:nofit"]
+        await db.manual_tasks.delete_one({"_id": "nofit"})
+        confirm = await _confirm(ac, original)
+
+    assert confirm.status_code == status.HTTP_200_OK
+    assert [w["task_id"] for w in calendar.written] == ["manual:a"]
+
+
+@pytest.mark.asyncio
+async def test_issue_238_ac13_adjusted_suggestion_reads_changes_made_after_the_409(calendar, logged_in_user):
+    """issue-238-task-fields-changed AC13：確認回 409 之後、要求調整後的建議之前又新增一個任務 → 調整後的建議也包含它。"""
+    await _seed_ordered_task("x", 60, 0)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        original = await _suggest(ac)
+        await ac.patch("/schedule/tasks/fields", json={"task_id": "manual:x", "duration": 120})
+        await _confirm(ac, original)
+        await _seed_ordered_task("later", 60, 1)
+        adjusted = await _adjusted(ac, original)
+
+    assert _by_id(adjusted)["manual:later"]["change"] == "added"
+
+
+@pytest.mark.parametrize("base_suggestion_id", ["", "x" * 65, 123])
+@pytest.mark.asyncio
+async def test_issue_238_ac14_invalid_base_suggestion_id_is_422(calendar, logged_in_user, base_suggestion_id):
+    """issue-238-task-fields-changed AC14：base_suggestion_id 是空字串、65 個字元、數字 → 422。"""
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        res = await ac.post("/schedule/suggest", json={"base_suggestion_id": base_suggestion_id})
+
+    assert res.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_issue_238_ac8_task_that_no_longer_fits_is_listed_as_dropped_with_reason(calendar, logged_in_user):
+    """issue-238-task-fields-changed AC8：原本在建議裡、重排後放不下的任務 → dropped 列出 task_id、title、原因，scheduled 沒有它。"""
+    calendar.slots = [{"start": "2030-01-01T09:00:00Z", "end": "2030-01-01T11:00:00Z"}]
+    await _seed_ordered_task("x", 60, 0)
+    await _seed_ordered_task("b", 60, 1)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        original = await _suggest(ac)
+        await ac.patch("/schedule/tasks/fields", json={"task_id": "manual:x", "duration": 120})
+        adjusted = await _adjusted(ac, original)
+
+    assert adjusted["dropped"] == [{"task_id": "manual:x", "title": "任務x", "reason": "沒有足夠的空檔可以安排"}]
+    assert "manual:x" not in _by_id(adjusted)

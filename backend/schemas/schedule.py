@@ -1,7 +1,7 @@
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import re
 from pydantic import BaseModel, Field, field_validator
-from typing import Optional
+from typing import Literal, Optional
 from datetime import datetime
 from schemas.manual_task import PriorityEnum
 
@@ -12,6 +12,11 @@ class ScheduledTask(BaseModel):
     priority: PriorityEnum
     start: datetime
     end: datetime
+    # 局部重排的結果才有：adjusted 是時段被移動，added 是新加入；固定在原時段的是 None
+    change: Optional[Literal["adjusted", "added"]] = None
+    # change 是 adjusted 時，原建議的時段；其他時候是 None
+    previous_start: Optional[datetime] = None
+    previous_end: Optional[datetime] = None
 
 
 class UnscheduledTask(BaseModel):
@@ -21,10 +26,28 @@ class UnscheduledTask(BaseModel):
     reason: str
 
 
+class RemovedTask(BaseModel):
+    """局部重排時被拿掉的建議任務（已刪除、已完成或已排入）。"""
+    task_id: str
+    title: str
+
+
+class DroppedTask(BaseModel):
+    """局部重排時，原本在建議裡、這次放不下的任務。"""
+    task_id: str
+    title: str
+    reason: str
+
+
 class ScheduleSuggestion(BaseModel):
     suggestion_id: str
     scheduled: list[ScheduledTask]
     unscheduled: list[UnscheduledTask]
+    # 以下三項只有帶 base_suggestion_id 要求調整後的建議時才有意義，其他情況是預設值
+    removed: list[RemovedTask] = []
+    dropped: list[DroppedTask] = []
+    # 原建議已過期或已被取代，這份是整份重新產生的
+    rebuilt: bool = False
 
 
 class ScheduleConfirmInput(BaseModel):
@@ -210,3 +233,9 @@ class SchedulePreferences(BaseModel):
         except (ZoneInfoNotFoundError, ValueError):
             raise ValueError(f"不認得的時區：{value}")
         return value
+
+
+class ScheduleSuggestInput(SchedulePreferences):
+    """產生排程建議的 request：偏好加上選填的原建議編號。"""
+    # 帶了就是要求調整後的建議；格式同 ScheduleConfirmInput.suggestion_id
+    base_suggestion_id: Optional[str] = Field(default=None, min_length=1, max_length=64)

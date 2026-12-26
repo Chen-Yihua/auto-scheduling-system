@@ -6,7 +6,7 @@ from services.scheduler import (
     AffectedTasks,
     build_schedule_suggestion,
     apply_blocked_periods,
-    check_suggestion_still_valid,
+    mark_previous_stage_writes,
     extract_task_snapshot_values,
     find_affected_tasks,
     replan_suggestion,
@@ -646,9 +646,7 @@ def test_daily_max_minutes_counts_days_in_user_local_time():
     assert result["unscheduled"] == []
 
 
-# ---------- check_suggestion_still_valid：確認排程前檢查快照還能不能照寫 ----------
-
-CHECK_NOW = datetime(2026, 9, 10, 8, 0, tzinfo=timezone.utc)
+# ---------- 確認排程的測試資料 ----------
 
 
 def _scheduled_item(task_id, start_hour, end_hour):
@@ -661,35 +659,6 @@ def _scheduled_item(task_id, start_hour, end_hour):
 
 def _current_task(task_id, status="To Do", calendar_event_id=None):
     return {"id": task_id, "title": task_id, "status": status, "calendar_event_id": calendar_event_id}
-
-
-def test_check_suggestion_keeps_items_whose_task_and_slot_are_still_valid():
-    """任務還在、還沒完成或鎖定、時段也還空著 → 照原本的時間寫入。"""
-    item = _scheduled_item("t1", 9, 10)
-    free_slots = [_slot("2026-09-10T08:00:00Z", "2026-09-10T12:00:00Z")]
-
-    to_write, failed = check_suggestion_still_valid([item], [_current_task("t1")], free_slots, now=CHECK_NOW)
-
-    assert to_write == [item]
-    assert failed == []
-
-
-@pytest.mark.parametrize("current_tasks, start_hour, free_slot, reason", [
-    ([], 9, ("08:00", "12:00"), "任務已不存在"),
-    ([_current_task("t1", status="Done")], 9, ("08:00", "12:00"), "任務已經完成"),
-    ([_current_task("t1", calendar_event_id="event-1")], 9, ("08:00", "12:00"), "任務已經排入行事曆"),
-    ([_current_task("t1")], 7, ("06:00", "12:00"), "這個時段已經過了，請重新產生排程"),
-    ([_current_task("t1")], 9, ("09:30", "12:00"), "這個時段已被其他行程占用，請重新產生排程"),
-])
-def test_check_suggestion_rejects_items_that_changed_since_the_user_saw_them(current_tasks, start_hour, free_slot, reason):
-    """看到建議到按下確認之間，任務或行事曆變了 → 這筆不寫入，附上使用者看得懂的原因。"""
-    item = _scheduled_item("t1", start_hour, start_hour + 1)
-    free_slots = [_slot(f"2026-09-10T{free_slot[0]}:00Z", f"2026-09-10T{free_slot[1]}:00Z")]
-
-    to_write, failed = check_suggestion_still_valid([item], current_tasks, free_slots, now=CHECK_NOW)
-
-    assert to_write == []
-    assert failed == [{"task_id": "t1", "title": "t1", "reason": reason, "error_code": None}]
 
 
 # ---------- 階段任務：子任務依階段先後排程 ----------
@@ -851,31 +820,24 @@ def _current_stage(task_id, parent, stage):
     return {**_current_task(task_id), "parent_id": parent, "stage": stage}
 
 
-def test_ac26_later_stage_is_not_written_when_previous_stage_is_no_longer_valid():
-    """AC26：前一個階段已失效（例如時段被占用）→ 同一個主任務後面的階段也不寫入，原因寫前一個階段寫入失敗。"""
-    scheduled = [_scheduled_item("s1", 9, 10), _scheduled_item("s2", 10, 11), _scheduled_item("other", 10, 11)]
-    current = [_current_stage("s1", "p", 1), _current_stage("s2", "p", 2), _current_task("other")]
-    free_slots = [_slot("2026-09-10T09:30:00Z", "2026-09-10T12:00:00Z")]  # s1 的 9:00 被占了
-
-    to_write, failed = check_suggestion_still_valid(scheduled, current, free_slots, now=CHECK_NOW)
-
-    assert [i["task_id"] for i in to_write] == ["other"]
-    assert {f["task_id"]: f["reason"] for f in failed} == {
-        "s1": "這個時段已被其他行程占用，請重新產生排程",
-        "s2": "前一個階段寫入失敗",
-    }
-
-
 def test_ac26_valid_later_stage_carries_previous_stage_id_so_writer_can_skip_it():
     """AC26：兩個階段都還有效 → 都寫入，後面的階段標上前一個階段的 id，寫入時前一個失敗才能跳過。"""
     scheduled = [_scheduled_item("s1", 9, 10), _scheduled_item("s2", 10, 11)]
     current = [_current_stage("s1", "p", 1), _current_stage("s2", "p", 2)]
-    free_slots = [_slot("2026-09-10T08:00:00Z", "2026-09-10T12:00:00Z")]
 
-    to_write, failed = check_suggestion_still_valid(scheduled, current, free_slots, now=CHECK_NOW)
+    to_write = mark_previous_stage_writes(scheduled, current)
 
-    assert failed == []
     assert [i.get("previous_task_id") for i in to_write] == [None, "s1"]
+
+
+def test_ac26_stages_are_ordered_by_start_so_previous_stage_is_written_first():
+    """AC26：局部重排後固定的後面階段可能排在前面 → 依開始時間排好，前一個階段先寫入。"""
+    scheduled = [_scheduled_item("s2", 10, 11), _scheduled_item("s1", 9, 10)]
+    current = [_current_stage("s1", "p", 1), _current_stage("s2", "p", 2)]
+
+    to_write = mark_previous_stage_writes(scheduled, current)
+
+    assert [(i["task_id"], i.get("previous_task_id")) for i in to_write] == [("s1", None), ("s2", "s1")]
 
 
 def test_ac25_derived_deadline_counts_as_urgent_so_earlier_stage_is_scheduled_first():
@@ -898,40 +860,6 @@ def test_ac25_derived_deadline_counts_as_urgent_so_earlier_stage_is_scheduled_fi
     assert by_id["s1"]["start"] == now
     assert by_id["s2"]["start"] == now + timedelta(hours=1)
     assert [i["task_id"] for i in result["unscheduled"]] == ["x2"]
-
-
-@pytest.mark.parametrize("previous_task, reason", [
-    (_current_stage("s1", "p", 1) | {"status": "Done"}, "任務已經完成"),
-    (_current_stage("s1", "p", 1) | {"calendar_event_id": "ev-1"}, "任務已經排入行事曆"),
-])
-def test_ac26_previous_stage_done_or_already_on_calendar_does_not_block_later_stage(previous_task, reason):
-    """AC26：前一個階段因為已完成或已排入行事曆而沒有寫入 → 不擋後面的階段，後面的照寫。"""
-    scheduled = [_scheduled_item("s1", 9, 10), _scheduled_item("s2", 10, 11)]
-    current = [previous_task, _current_stage("s2", "p", 2)]
-    free_slots = [_slot("2026-09-10T08:00:00Z", "2026-09-10T12:00:00Z")]
-
-    to_write, failed = check_suggestion_still_valid(scheduled, current, free_slots, now=CHECK_NOW)
-
-    assert [i["task_id"] for i in to_write] == ["s2"]
-    assert failed == [{"task_id": "s1", "title": "s1", "reason": reason, "error_code": None}]
-
-
-@pytest.mark.parametrize("current, start_hour, free_slot", [
-    ([_current_stage("s2", "p", 2)], 9, ("08:00", "12:00")),
-    ([_current_stage("s1", "p", 1), _current_stage("s2", "p", 2)], 7, ("06:00", "12:00")),
-])
-def test_ac26_previous_stage_gone_or_time_passed_blocks_later_stage(current, start_hour, free_slot):
-    """AC26：前一個階段的任務已不存在或時段已經過了 → 後面的階段也不寫入（快照記著每一筆屬於哪個主任務）。"""
-    scheduled = [
-        _scheduled_item("s1", start_hour, start_hour + 1) | {"parent_id": "p"},
-        _scheduled_item("s2", 10, 11) | {"parent_id": "p"},
-    ]
-    free_slots = [_slot(f"2026-09-10T{free_slot[0]}:00Z", f"2026-09-10T{free_slot[1]}:00Z")]
-
-    to_write, failed = check_suggestion_still_valid(scheduled, current, free_slots, now=CHECK_NOW)
-
-    assert to_write == []
-    assert {f["task_id"]: f["reason"] for f in failed}["s2"] == "前一個階段寫入失敗"
 
 
 def test_ac26_scheduled_items_remember_their_parent_for_the_confirm_snapshot():

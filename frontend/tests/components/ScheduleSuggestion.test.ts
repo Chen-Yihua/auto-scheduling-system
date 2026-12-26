@@ -3,7 +3,7 @@ import { mount } from '@vue/test-utils';
 import { ref as vueRef, h, defineComponent } from 'vue';
 
 import ScheduleSuggestion from '~/components/tasks/ScheduleSuggestion.vue';
-import type { ScheduledTask, UnscheduledTask } from '~/types/schedule';
+import type { AdjustmentNotice, ScheduledTask, UnscheduledTask } from '~/types/schedule';
 
 vi.mock('#imports', () => ({
   useRuntimeConfig: () => ({ public: { apiBaseUrl: 'http://api' } }),
@@ -15,6 +15,7 @@ const scheduledRef = vueRef<ScheduledTask[]>([]);
 const unscheduledRef = vueRef<UnscheduledTask[]>([]);
 const notLinkedRef = vueRef(false);
 const confirmingRef = vueRef(false);
+const noticeRef = vueRef<AdjustmentNotice | null>(null);
 const fetchSpy = vi.fn();
 const confirmSpy = vi.fn();
 
@@ -25,6 +26,7 @@ vi.mock('~/composables/useSchedule', () => ({
     unscheduled: unscheduledRef,
     notLinked: notLinkedRef,
     confirming: confirmingRef,
+    adjustmentNotice: noticeRef,
     fetchScheduleSuggestion: fetchSpy,
     confirmSchedule: confirmSpy,
   }),
@@ -55,6 +57,24 @@ const uiStubs = {
   UBadge: { template: '<span><slot /></span>' },
   UButton: UButtonStub,
   USkeleton: true,
+  // 反映 open 的提示框，內容與打叉按鈕都畫出來
+  UModal: defineComponent({
+    props: { open: Boolean, title: String },
+    emits: ['update:open'],
+    setup(props, { slots, emit }) {
+      return () =>
+        props.open
+          ? h('div', { 'data-testid': 'modal' }, [
+              h('h2', props.title),
+              h('button', {
+                'data-testid': 'modal-close',
+                onClick: () => emit('update:open', false),
+              }),
+              slots.body?.(),
+            ])
+          : null;
+    },
+  }),
 };
 
 const render = () => mount(ScheduleSuggestion, { global: { stubs: uiStubs } });
@@ -68,6 +88,7 @@ describe('ScheduleSuggestion.vue', () => {
     unscheduledRef.value = [];
     notLinkedRef.value = false;
     confirmingRef.value = false;
+    noticeRef.value = null;
     fetchSpy.mockClear();
     confirmSpy.mockClear();
   });
@@ -122,6 +143,68 @@ describe('ScheduleSuggestion.vue', () => {
     expect(wrapper.text()).toContain('已排任務');
     expect(wrapper.text()).toContain('排不進去的任務');
     expect(wrapper.text()).toContain('沒有足夠的空檔可以安排');
+  });
+
+  it('issue-238-task-fields-changed AC8：change 是 adjusted、added 的任務分別標「已調整」「新加入」，是 null 的不標', () => {
+    const base = {
+      priority: 'High' as const,
+      start: '2026-09-10T09:00:00Z',
+      end: '2026-09-10T10:00:00Z',
+    };
+    scheduledRef.value = [
+      { ...base, task_id: 't1', title: '移動的任務', change: 'adjusted' },
+      { ...base, task_id: 't2', title: '新的任務', change: 'added' },
+      { ...base, task_id: 't3', title: '固定的任務', change: null },
+    ];
+
+    const rows = render().findAll('.rounded-lg');
+
+    expect(rows[0].text()).toContain('已調整');
+    expect(rows[1].text()).toContain('新加入');
+    expect(rows[2].text()).not.toMatch(/已調整|新加入/);
+  });
+
+  it('issue-238-task-fields-changed AC8：有調整內容時跳出提示框，四類各自列出；按打叉後關閉', async () => {
+    noticeRef.value = {
+      moved: [
+        {
+          title: '移動的任務',
+          previousStart: '2026-09-10T09:00:00Z',
+          previousEnd: '2026-09-10T10:00:00Z',
+          start: '2026-09-10T11:00:00Z',
+          end: '2026-09-10T12:00:00Z',
+        },
+      ],
+      added: [{ title: '新的任務', start: '2026-09-10T13:00:00Z', end: '2026-09-10T14:00:00Z' }],
+      removed: ['被刪的任務'],
+      dropped: [{ title: '放不下的任務', reason: '沒有足夠的空檔可以安排' }],
+    };
+    const wrapper = render();
+
+    const text = wrapper.find('[data-testid="modal"]').text();
+    expect(text).toContain('部分任務或日曆有變更');
+    for (const expected of [
+      '移動的任務',
+      '新的任務',
+      '被刪的任務',
+      '放不下的任務',
+      '沒有足夠的空檔可以安排',
+    ]) {
+      expect(text).toContain(expected);
+    }
+
+    await wrapper.find('[data-testid="modal-close"]').trigger('click');
+
+    expect(noticeRef.value).toBeNull();
+    expect(wrapper.find('[data-testid="modal"]').exists()).toBe(false);
+  });
+
+  it('issue-238-task-fields-changed AC8：四類都沒有時寫「建議的時段沒有改變，請再按確認排程」', () => {
+    noticeRef.value = { moved: [], added: [], removed: [], dropped: [] };
+
+    expect(render().find('[data-testid="modal"]').text()).toContain(
+      '建議的時段沒有改變，請再按確認排程',
+    );
   });
 
   const CONFIRM = '確認排程並寫入 Calendar';

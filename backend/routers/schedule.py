@@ -1,5 +1,6 @@
 import logging
 import secrets
+from datetime import datetime, timezone
 from contextlib import asynccontextmanager
 from fastapi import APIRouter, Depends, Request
 from core.errors import AppError, ConflictError, InvalidRequestError, NotFoundError
@@ -14,10 +15,17 @@ from services.google.calendar_service import (
     find_removed_calendar_events,
     get_calendar_event_ends,
 )
-from services.scheduler import build_schedule_suggestion, apply_blocked_periods, check_suggestion_still_valid
+from services.scheduler import (
+    apply_blocked_periods,
+    build_schedule_suggestion,
+    extract_task_snapshot_values,
+    find_affected_tasks,
+    mark_previous_stage_writes,
+    replan_suggestion,
+)
 from core.datetimes import to_utc_datetime
 from core.rate_limit import limiter
-from core.cache import cache_set, cache_pop_if_field_equals, cache_set_if_absent, cache_delete_if_equals
+from core.cache import cache_get, cache_set, cache_pop_if_field_equals, cache_set_if_absent, cache_delete_if_equals
 from crud.schedulable_items import (
     INVALID_TASK_ID_DETAIL,
     SOURCE_MANUAL,
@@ -40,6 +48,7 @@ from schemas.schedule import (
     ScheduleTaskFieldsUpdate,
     ScheduleTaskDoneUpdate,
     SchedulePreferences,
+    ScheduleSuggestInput,
     RemovedCalendarEventOut,
     ResolveRemovedEventsInput,
     ResolveRemovedEventsResult,
@@ -130,23 +139,35 @@ def _previous_stage_event_ids(tasks: list[dict]) -> list[str]:
     return event_ids
 
 
-async def _compute_suggestion(user_id: str, preferences: SchedulePreferences, error_detail: str) -> dict:
-    """取得可排程項目和 Google Calendar 空檔，扣掉不工作時段後計算排程建議。"""
+async def _read_current_state(user_id: str) -> tuple[list[dict], list[dict], dict]:
+    """目前的可排程項目、Google Calendar 空檔（不套不工作時段）、前一個階段事件的結束時間。"""
     tasks = await get_all_schedulable_items(user_id)
     free_slots = await get_free_slots_for_user(user_id)
     event_ids = _previous_stage_event_ids(tasks)
     previous_event_ends = await get_calendar_event_ends(user_id, event_ids) if event_ids else {}
+    return tasks, free_slots, previous_event_ends
+
+
+def _blocked_free_slots(free_slots: list[dict], preferences: SchedulePreferences) -> list[dict]:
+    return apply_blocked_periods(
+        free_slots,
+        [r.model_dump() for r in preferences.blocked_recurring],
+        [e.model_dump() for e in preferences.blocked_exceptions],
+        tz_name=preferences.timezone,
+    )
+
+
+async def _compute_suggestion(user_id: str, preferences: SchedulePreferences, error_detail: str) -> tuple[dict, list[dict]]:
+    """
+    取得可排程項目和 Google Calendar 空檔，扣掉不工作時段後計算排程建議。
+    一併回傳計算用的任務：比對用的值要和建議用同一次讀到的任務。
+    """
+    tasks, free_slots, previous_event_ends = await _read_current_state(user_id)
 
     # 資料格式不符預期時回明確的錯誤訊息，而不是沒有說明的 500
     try:
-        free_slots = apply_blocked_periods(
-            free_slots,
-            [r.model_dump() for r in preferences.blocked_recurring],
-            [e.model_dump() for e in preferences.blocked_exceptions],
-            tz_name=preferences.timezone,
-        )
-        return build_schedule_suggestion(
-            tasks, free_slots,
+        suggestion = build_schedule_suggestion(
+            tasks, _blocked_free_slots(free_slots, preferences),
             buffer_minutes=preferences.buffer_minutes,
             daily_max_minutes=preferences.daily_max_minutes,
             tz_name=preferences.timezone,
@@ -155,32 +176,114 @@ async def _compute_suggestion(user_id: str, preferences: SchedulePreferences, er
     except Exception:
         logger.exception("計算排程建議失敗 user_id=%s", user_id)
         raise AppError(error_detail)
+    return suggestion, tasks
+
+
+async def _compute_adjusted_suggestion(
+    user_id: str, preferences: SchedulePreferences, base: dict, error_detail: str,
+) -> tuple[dict, list[dict], dict]:
+    """原建議（快照）加上現在的資料，只重排受影響的任務。回傳 (建議, 計算用的任務, removed、dropped 與調整任務的原時段)。"""
+    tasks, free_slots, previous_event_ends = await _read_current_state(user_id)
+    now = datetime.now(timezone.utc)
+    try:
+        affected = find_affected_tasks(
+            base["task_values"], base["scheduled"], tasks, free_slots, previous_event_ends, now,
+            buffer_minutes=preferences.buffer_minutes,
+        )
+        suggestion = replan_suggestion(
+            base["scheduled"], base["unscheduled"], affected, tasks, _blocked_free_slots(free_slots, preferences),
+            buffer_minutes=preferences.buffer_minutes,
+            daily_max_minutes=preferences.daily_max_minutes,
+            now=now,
+            tz_name=preferences.timezone,
+            previous_event_ends=previous_event_ends,
+        )
+    except Exception:
+        logger.exception("計算調整後的排程建議失敗 user_id=%s", user_id)
+        raise AppError(error_detail)
+
+    titles = {item["task_id"]: item["title"] for item in base["scheduled"]}
+    original = {item["task_id"]: item for item in base["scheduled"]}
+    placed_ids = {item["task_id"] for item in suggestion["scheduled"]}
+    removed_ids = set(affected.removed)
+    reasons = {u["task_id"]: u["reason"] for u in suggestion["unscheduled"]}
+    extra = {
+        "removed": [{"task_id": task_id, "title": titles[task_id]} for task_id in affected.removed],
+        "dropped": [
+            {"task_id": i, "title": titles[i], "reason": reasons.get(i, "沒有足夠的空檔可以安排")}
+            for i in titles if i not in removed_ids and i not in placed_ids
+        ],
+        # 原時段只放在回應，不存進快照：快照只記建議本身
+        "previous_times": {
+            item["task_id"]: (to_utc_datetime(original[item["task_id"]]["start"]), to_utc_datetime(original[item["task_id"]]["end"]))
+            for item in suggestion["scheduled"]
+            if item.get("change") == "adjusted" and item["task_id"] in original
+        },
+    }
+    return suggestion, tasks, extra
 
 
 @router.post("/suggest", response_model=ScheduleSuggestion)
 @limiter.limit("10/minute")
 async def suggest_schedule(
     request: Request,
-    preferences: SchedulePreferences = SchedulePreferences(),
+    preferences: ScheduleSuggestInput = ScheduleSuggestInput(),
     clerk_user: dict = Depends(get_current_clerk_user),
 ):
-    """產生排程建議，不寫入 Google Calendar。建議會存成快照供確認時使用。"""
-    async with _schedule_lock(clerk_user["sub"]):
-        suggestion = await _compute_suggestion(clerk_user["sub"], preferences, "產生排程建議失敗，請稍後再試")
+    """
+    產生排程建議，不寫入 Google Calendar。建議會存成快照供確認時使用。
+    帶 base_suggestion_id 且它是最新那份快照時，只重排受影響的任務；否則整份重新產生（rebuilt 標明是不是因為原建議失效）。
+    """
+    user_id = clerk_user["sub"]
+    async with _schedule_lock(user_id):
+        snapshot_key = _suggestion_snapshot_key(user_id)
+        base = None
+        if preferences.base_suggestion_id:
+            cached = await cache_get(snapshot_key)
+            if cached and cached.get("suggestion_id") == preferences.base_suggestion_id and "task_values" in cached:
+                base = cached
+
+        if base is not None:
+            suggestion, tasks, extra = await _compute_adjusted_suggestion(
+                user_id, preferences, base, "產生調整後的排程建議失敗，請稍後再試",
+            )
+        else:
+            suggestion, tasks = await _compute_suggestion(user_id, preferences, "產生排程建議失敗，請稍後再試")
+            extra = {"removed": [], "dropped": [], "previous_times": {}, "rebuilt": preferences.base_suggestion_id is not None}
 
         suggestion_id = secrets.token_hex(16)
         scheduled = [
             {**item, "start": item["start"].isoformat(), "end": item["end"].isoformat()}
             for item in suggestion["scheduled"]
         ]
-        snapshot = {"suggestion_id": suggestion_id, "scheduled": scheduled}
-        await cache_set(_suggestion_snapshot_key(clerk_user["sub"]), snapshot, SUGGESTION_SNAPSHOT_TTL_SECONDS)
+        snapshot = {
+            "suggestion_id": suggestion_id,
+            "scheduled": scheduled,
+            "unscheduled": suggestion["unscheduled"],
+            "task_values": extract_task_snapshot_values(tasks),
+            "buffer_minutes": preferences.buffer_minutes,
+        }
+        await cache_set(snapshot_key, snapshot, SUGGESTION_SNAPSHOT_TTL_SECONDS)
 
     logger.debug(
         "Schedule suggestion for user_id=%s: %d scheduled, %d unscheduled",
-        clerk_user["sub"], len(suggestion["scheduled"]), len(suggestion["unscheduled"]),
+        user_id, len(suggestion["scheduled"]), len(suggestion["unscheduled"]),
     )
-    return {**suggestion, "suggestion_id": suggestion_id}
+    previous_times = extra.pop("previous_times")
+    shown = [
+        {**item, "previous_start": previous_times[item["task_id"]][0], "previous_end": previous_times[item["task_id"]][1]}
+        if item["task_id"] in previous_times else item
+        for item in suggestion["scheduled"]
+    ]
+    return {**suggestion, **extra, "scheduled": shown, "suggestion_id": suggestion_id}
+
+
+async def _restore_snapshot(user_id: str, snapshot: dict) -> None:
+    """還沒建立任何事件就中止：放回快照讓使用者直接再確認或要求調整；已有新建議時不蓋掉它。放回失敗只記錄，不蓋掉原本的回應。"""
+    try:
+        await cache_set_if_absent(_suggestion_snapshot_key(user_id), snapshot, SUGGESTION_SNAPSHOT_TTL_SECONDS)
+    except Exception:
+        logger.exception("確認排程中止後放回快照也失敗 user_id=%s", user_id)
 
 
 @router.post("/confirm", response_model=ScheduleConfirmResult)
@@ -196,38 +299,43 @@ async def confirm_schedule(
     寫入的是後端存的快照，不重新計算：否則之後新增的任務也會被寫入，時間也可能
     和畫面不同；快照存在後端也讓前端無法竄改內容。
     只有 suggestion_id 是這個使用者最新那份快照的才寫入：同一個使用者在別的分頁重新產生過建議時，
-    這個分頁畫面上的建議已被取代，回 409 讓前端重新產生。
-    寫入前逐筆檢查，已失效的項目列入 failed 並說明原因，其餘照寫。
+    這個分頁畫面上的建議已被取代，回 409 SUGGESTION_EXPIRED 讓前端重新產生。
+    寫入前比對產生建議時與現在：有受影響的任務就一筆都不寫入，回 409 SUGGESTION_OUTDATED，
+    前端再帶這份建議的編號要求調整後的建議。
     """
     user_id = clerk_user["sub"]
     async with _schedule_lock(user_id):
-        snapshot_key = _suggestion_snapshot_key(user_id)
         # 比對編號、讀和刪合成一次：分開做時，兩個同時送到的請求會拿到同一份快照，重複建立事件，
         # 編號不符時也不能動到別人的快照
-        snapshot = await cache_pop_if_field_equals(snapshot_key, "suggestion_id", body.suggestion_id)
-        if snapshot is None:
+        snapshot = await cache_pop_if_field_equals(_suggestion_snapshot_key(user_id), "suggestion_id", body.suggestion_id)
+        if snapshot is None or "task_values" not in snapshot:
             raise ConflictError("排程建議已過期，請重新產生", error_code="SUGGESTION_EXPIRED")
 
         try:
             scheduled = [{**item, "start": to_utc_datetime(item["start"]), "end": to_utc_datetime(item["end"])} for item in snapshot["scheduled"]]
-            current_tasks = await get_all_schedulable_items(user_id)
-            free_slots = await get_free_slots_for_user(user_id)
-            to_write, invalid = check_suggestion_still_valid(scheduled, current_tasks, free_slots)
+            current_tasks, free_slots, previous_event_ends = await _read_current_state(user_id)
+            affected = find_affected_tasks(
+                snapshot["task_values"], scheduled, current_tasks, free_slots, previous_event_ends,
+                datetime.now(timezone.utc), buffer_minutes=snapshot.get("buffer_minutes", 0),
+            )
         except Exception:
-            # 還沒建立任何事件就失敗：放回快照讓使用者直接再確認；已有新建議時不蓋掉它
-            try:
-                await cache_set_if_absent(snapshot_key, snapshot, SUGGESTION_SNAPSHOT_TTL_SECONDS)
-            except Exception:
-                logger.exception("確認排程失敗後放回快照也失敗 user_id=%s", user_id)
+            await _restore_snapshot(user_id, snapshot)
             raise
+        if affected:
+            await _restore_snapshot(user_id, snapshot)
+            raise ConflictError(
+                "排程建議產生後任務或行事曆有變更，請調整後再確認", error_code="SUGGESTION_OUTDATED",
+            )
 
-        result = await create_calendar_events_for_scheduled_tasks(user_id, to_write)
+        result = await create_calendar_events_for_scheduled_tasks(
+            user_id, mark_previous_stage_writes(scheduled, current_tasks),
+        )
 
     logger.debug(
         "Schedule confirm for user_id=%s: %d confirmed, %d failed",
-        user_id, len(result["confirmed"]), len(invalid) + len(result["failed"]),
+        user_id, len(result["confirmed"]), len(result["failed"]),
     )
-    return {"confirmed": result["confirmed"], "failed": invalid + result["failed"]}
+    return result
 
 
 EXTERNAL_DELETE_REJECTED = "外部平台的項目不能刪除，只能重新排程"

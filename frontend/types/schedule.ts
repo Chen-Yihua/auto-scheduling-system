@@ -6,6 +6,11 @@ export interface ScheduledTask {
   priority: 'Low' | 'Medium' | 'High';
   start: string;
   end: string;
+  // 調整後的建議才有：adjusted 是時段被移動，added 是新加入；固定在原時段的是 null
+  change?: 'adjusted' | 'added' | null;
+  // change 是 adjusted 時，原建議的時段
+  previous_start?: string | null;
+  previous_end?: string | null;
 }
 
 export interface UnscheduledTask {
@@ -20,6 +25,12 @@ export interface ScheduleSuggestion {
   suggestion_id: string;
   scheduled: ScheduledTask[];
   unscheduled: UnscheduledTask[];
+  // 以下三項只有帶原建議編號要求調整後的建議時才有意義
+  removed: { task_id: string; title: string }[];
+  // 原本在建議裡、重排後放不下的任務
+  dropped: { task_id: string; title: string; reason: string }[];
+  // 原建議已過期或已被取代，這份是整份重新產生的
+  rebuilt: boolean;
 }
 
 export interface ConfirmedTask {
@@ -107,4 +118,18 @@ export function defaultSchedulePreferences(): SchedulePreferences {
 export interface RescheduleTasksResult {
   succeeded: string[];
   failed: ResolveRemovedEventsFailure[];
+}
+
+// 調整後的建議給使用者看的提示框內容：系統做了哪些調整
+export interface AdjustmentNotice {
+  moved: {
+    title: string;
+    previousStart: string;
+    previousEnd: string;
+    start: string;
+    end: string;
+  }[];
+  added: { title: string; start: string; end: string }[];
+  removed: string[];
+  dropped: { title: string; reason: string }[];
 }

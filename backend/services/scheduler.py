@@ -19,7 +19,6 @@ DEFAULT_PRIORITY = "Medium"
 URGENT_WINDOW = timedelta(hours=24)
 
 PREVIOUS_STAGE_NOT_SCHEDULED = "前一個階段還沒排入"
-PREVIOUS_STAGE_WRITE_FAILED = "前一個階段寫入失敗"
 
 
 def _stage_key(task: dict, offset: int) -> tuple | None:
@@ -365,57 +364,24 @@ def build_schedule_suggestion(
     return {"scheduled": scheduled, "unscheduled": unscheduled}
 
 
-def check_suggestion_still_valid(
-    scheduled: list[dict],
-    current_tasks: list[dict],
-    free_slots: list[dict],
-    now: datetime | None = None,
-) -> tuple[list[dict], list[dict]]:
+def mark_previous_stage_writes(scheduled: list[dict], current_tasks: list[dict]) -> list[dict]:
     """
-    確認排程前，檢查使用者看到的建議是否仍能照原樣寫入（期間任務或行事曆可能已改變）。
-
-    回傳 (可寫入的項目, 不能寫入的項目與原因)。free_slots 是此刻的空檔，
-    不套用不工作時段，只檢查有沒有撞期。
+    確認寫入前，依開始時間排好建議，並在每個階段任務上標上前一個階段的 id（前一個階段也在建議裡時）。
+    寫入 Google 時前一個階段失敗，後面的階段就跳過。依開始時間排：局部重排後固定的階段可能排在被移動的前一個階段前面，
+    前一個階段要先寫入，失敗才擋得到後面的。
     """
-    now = now or datetime.now(timezone.utc)
-    tasks_by_id = {t["id"]: t for t in current_tasks}
-    slots = [(to_utc_datetime(s["start"]), to_utc_datetime(s["end"])) for s in free_slots if s.get("start") and s.get("end")]
-
-    to_write = []
-    failed = []
-    blocked_parents = set()
-    last_written_by_parent: dict[str, str] = {}
-    for item in scheduled:
-        task = tasks_by_id.get(item["task_id"])
-        parent_id = item.get("parent_id") or (task.get("parent_id") if task else None)
-        # 「已經完成」「已經排入行事曆」不用寫入，但不代表後面的階段排錯了，不擋
-        blocks_later_stages = True
-        if task is None:
-            reason = "任務已不存在"
-        elif task.get("status") == "Done":
-            reason = "任務已經完成"
-            blocks_later_stages = False
-        elif task.get("calendar_event_id"):
-            reason = "任務已經排入行事曆"
-            blocks_later_stages = False
-        elif item["start"] < now:
-            reason = "這個時段已經過了，請重新產生排程"
-        elif not any(s_start <= item["start"] and item["end"] <= s_end for s_start, s_end in slots):
-            reason = "這個時段已被其他行程占用，請重新產生排程"
-        elif parent_id in blocked_parents:
-            reason = PREVIOUS_STAGE_WRITE_FAILED
-        else:
-            # 同一個主任務前面的階段也在這次寫入時標上它，寫入 Google 時前一個失敗就跳過
-            previous_id = last_written_by_parent.get(parent_id) if parent_id else None
-            to_write.append({**item, "previous_task_id": previous_id} if previous_id else item)
-            if parent_id:
-                last_written_by_parent[parent_id] = item["task_id"]
-            continue
-        if parent_id and blocks_later_stages:
-            blocked_parents.add(parent_id)
-        failed.append({"task_id": item["task_id"], "title": item["title"], "reason": reason, "error_code": None})
-
-    return to_write, failed
+    by_id = {t["id"]: t for t in current_tasks if t.get("id")}
+    by_stage = {key: t for t in current_tasks if (key := _stage_key(t, 0))}
+    scheduled_ids = {item["task_id"] for item in scheduled}
+    marked = []
+    for item in sorted(scheduled, key=lambda i: i["start"]):
+        task = by_id.get(item["task_id"])
+        key = _stage_key(task, -1) if task else None
+        previous = by_stage.get(key) if key else None
+        if previous is not None and previous["id"] in scheduled_ids:
+            item = {**item, "previous_task_id": previous["id"]}
+        marked.append(item)
+    return marked
 
 
 CHANGE_ADJUSTED = "adjusted"

@@ -678,7 +678,7 @@ async def test_update_schedule_task_done_delegates_to_crud(monkeypatch):
     )
 
     assert captured == {"user_id": "test_user_123", "task_id": "moodle:https://m/1", "done": True}
-    assert result == {"task_id": "moodle:https://m/1", "done": True}
+    assert result == {"task_id": "moodle:https://m/1", "done": True, "released_stages": []}
 
 
 # ---------- 階段任務（用測試資料庫，測 router 與 crud 的串接）----------
@@ -686,6 +686,7 @@ async def test_update_schedule_task_done_delegates_to_crud(monkeypatch):
 from core.database import db
 from core.errors import InvalidRequestError
 import services.google.calendar_service as calendar_service
+from core import schedule_lock as schedule_lock_module
 
 STAGE_USER = {"sub": "schedule_stage_user"}
 
@@ -808,6 +809,39 @@ async def test_ac24_suggest_asks_google_for_latest_time_of_previous_stage_event(
 
     assert asked == [["ev-1"]]
     assert result["scheduled"][0]["task_id"] == "manual:s2"
+    assert result["scheduled"][0]["start"] == datetime(2030, 1, 1, 15, 0, tzinfo=timezone.utc)
+
+
+@pytest.mark.asyncio
+async def test_issue_256_stage_order_ac14_suggest_asks_google_only_for_the_open_stage_before_a_done_stage(monkeypatch):
+    """issue-256-stage-order AC14：階段 1 已排程（ev-1）、階段 2 已完成且有事件（ev-2）、階段 3 未排程 → 只向 Google 查 ev-1 的結束時間，階段 3 排在它之後。"""
+    async def mock_get_tasks(user_id):
+        return [
+            {"id": "manual:s1", "title": "階段1", "priority": "High", "status": "To Do",
+             "calendar_event_id": "ev-1", "parent_id": "manual:p", "stage": 1, "duration": 60},
+            {"id": "manual:s2", "title": "階段2", "priority": "High", "status": "Done",
+             "calendar_event_id": "ev-2", "parent_id": "manual:p", "stage": 2, "duration": 60},
+            {"id": "manual:s3", "title": "階段3", "priority": "High", "status": "To Do",
+             "calendar_event_id": None, "parent_id": "manual:p", "stage": 3, "duration": 60},
+        ]
+
+    async def mock_get_free_slots(user_id):
+        return [{"start": "2030-01-01T09:00:00Z", "end": "2030-01-01T18:00:00Z"}]
+
+    asked = []
+
+    async def mock_event_ends(user_id, event_ids):
+        asked.append(event_ids)
+        return {"ev-1": datetime(2030, 1, 1, 15, 0, tzinfo=timezone.utc)}
+
+    monkeypatch.setattr(schedule_router, "get_all_schedulable_items", mock_get_tasks)
+    monkeypatch.setattr(schedule_router, "get_free_slots_for_user", mock_get_free_slots)
+    monkeypatch.setattr(schedule_router, "get_calendar_event_ends", mock_event_ends)
+
+    result = await schedule_router.suggest_schedule(request=MagicMock(), preferences=ScheduleSuggestInput(), clerk_user=mock_user)
+
+    assert asked == [["ev-1"]]
+    assert result["scheduled"][0]["task_id"] == "manual:s3"
     assert result["scheduled"][0]["start"] == datetime(2030, 1, 1, 15, 0, tzinfo=timezone.utc)
 
 
@@ -1073,7 +1107,7 @@ async def test_issue_221_overlap_confirm_ac11_lock_key_and_ttl(monkeypatch, clea
         captured.append((key, ttl_seconds))
         return await cache_set_if_absent(key, value, ttl_seconds)
 
-    monkeypatch.setattr(schedule_router, "cache_set_if_absent", spy)
+    monkeypatch.setattr(schedule_lock_module, "cache_set_if_absent", spy)
 
     await _suggest()
 
@@ -1120,7 +1154,7 @@ async def test_issue_221_overlap_confirm_review_round1_2_release_failure_does_no
 
     if confirm_fails:
         monkeypatch.setattr(schedule_router, "create_calendar_events_for_scheduled_tasks", failing_create)
-    monkeypatch.setattr(schedule_router, "cache_delete_if_equals", failing_release)
+    monkeypatch.setattr(schedule_lock_module, "cache_delete_if_equals", failing_release)
 
     with caplog.at_level(logging.ERROR):
         if confirm_fails:

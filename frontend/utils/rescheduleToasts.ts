@@ -1,4 +1,5 @@
 // 重新排程後的通知文字；rescheduleTasks 本身不跳通知，由呼叫端依結果選用
+import type { ReleasedStage } from '~/types/manualTask';
 import type { ResolveRemovedEventsFailure } from '~/types/schedule';
 
 export type RescheduleOutcome =
@@ -69,5 +70,16 @@ export function batchRescheduleToast(
     title: `已把 ${sentCount} 個任務放回排程清單`,
     color: 'success' as const,
     icon: 'i-lucide-check',
+  };
+}
+
+// 前面的階段變成未排程，後面已排程的階段一起改回未排程後的通知
+export function releasedStagesToast(stages: ReleasedStage[]) {
+  return {
+    title: '後面的階段已改回未排程，請重新產生排程建議',
+    description: stages.map((s) => `階段 ${s.stage}：${s.title}`).join('\n'),
+    color: 'warning' as const,
+    icon: 'i-lucide-alert-triangle',
+    ui: MULTILINE_TOAST_UI,
   };
 }

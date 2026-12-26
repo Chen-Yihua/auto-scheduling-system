@@ -191,6 +191,44 @@ describe('useSchedulableTasks composable', () => {
     );
   });
 
+  const RELEASED_TOAST = {
+    title: '後面的階段已改回未排程，請重新產生排程建議',
+    description: '階段 2：階段二',
+    color: 'warning',
+  };
+
+  it('issue-256-stage-order AC21、AC22：取消完成後 released_stages 有階段 → 跳通知、重新載入任務清單與首頁日曆', async () => {
+    fetchSpy
+      .mockResolvedValueOnce({
+        task_id: 'manual:s1',
+        done: false,
+        released_stages: [{ task_id: 'manual:s2', stage: 2, title: '階段二' }],
+      })
+      .mockResolvedValueOnce([fakeTask({ id: 'manual:s2' })]);
+    const ctx = useSchedulableTasks();
+
+    await ctx.toggleDone(fakeTask({ id: 'manual:s1', status: 'Done' }));
+
+    expect(toastSpy.add).toHaveBeenCalledWith(expect.objectContaining(RELEASED_TOAST));
+    expect(fetchSpy).toHaveBeenNthCalledWith(
+      2,
+      'http://api/schedule/tasks',
+      expect.objectContaining({ method: 'GET' }),
+    );
+    expect(triggerCalendarReloadSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('issue-256-stage-order AC21、AC22：released_stages 是空陣列 → 不跳通知、不重新載入', async () => {
+    fetchSpy.mockResolvedValueOnce({ task_id: 'manual:s1', done: false, released_stages: [] });
+    const ctx = useSchedulableTasks();
+
+    await ctx.toggleDone(fakeTask({ id: 'manual:s1', status: 'Done' }));
+
+    expect(toastSpy.add).not.toHaveBeenCalled();
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(triggerCalendarReloadSpy).not.toHaveBeenCalled();
+  });
+
   it('toggleDone 失敗時復原本地狀態並跳出錯誤 toast', async () => {
     fetchSpy.mockRejectedValueOnce(new Error('boom'));
     const ctx = useSchedulableTasks();

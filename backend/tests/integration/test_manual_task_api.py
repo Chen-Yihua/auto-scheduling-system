@@ -732,3 +732,374 @@ async def test_stage_transactions_ac26_stage_version_never_appears_in_responses(
         ]
 
     assert "stage_version" not in str(responses)
+
+
+# ---------- issue-256-stage-order：前面的階段變成未排程時，後面已排程的階段一起改回未排程 ----------
+
+from datetime import datetime, timezone
+
+from core.database import db
+from core.errors import ExternalServiceError, ReauthRequiredError
+from tests.integration import stage_release_fakes as fakes
+from tests.integration.stage_release_fakes import google, google_http_503  # noqa: F401  (fixture)
+
+STAGE_USER_ID = fakes.USER
+
+
+async def _insert(ac, position=None, key=None, **fields):
+    body = {"title": "新階段", "priority": "High", "duration": 30, **fields}
+    if position is not None:
+        body["position"] = position
+    return await ac.post("/manual-tasks/p/subtasks", json=body, headers={"Idempotency-Key": key} if key else {})
+
+
+async def _put_status(ac, stage_id, status, **fields):
+    return await ac.put(f"/manual-tasks/{stage_id}", json={"status": status, **fields})
+
+
+async def _all_cleared(*stage_ids):
+    for stage_id in stage_ids:
+        doc = await fakes.stage_doc(stage_id)
+        assert doc["calendar_event_id"] is None and doc["scheduled_start"] is None and doc["scheduled_end"] is None
+
+
+async def _subtask_ids():
+    return (await fakes.stage_doc("p"))["subtask_ids"]
+
+
+@pytest.mark.asyncio
+async def test_issue_256_stage_order_ac1_inserting_before_scheduled_stages_releases_them(google, logged_in_user):
+    """issue-256-stage-order AC1：階段 1、2 已排程，在位置 1 插入 To Do 的新階段 → 201，兩個階段的 Google 事件刪除、編號與時段清掉，released_stages 列出它們（階段 2、3）。"""
+    await fakes.seed_stages(("todo", "ev-1"), ("todo", "ev-2"))
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        res = await _insert(ac, position=1)
+
+    assert res.status_code == 201, res.text
+    assert google.deleted == [["ev-1", "ev-2"]]
+    await _all_cleared("s1", "s2")
+    assert [(r["task_id"], r["stage"], r["title"]) for r in res.json()["released_stages"]] == [
+        ("s1", 2, "階段 s1"), ("s2", 3, "階段 s2"),
+    ]
+    assert len(await _subtask_ids()) == 3
+
+
+@pytest.mark.asyncio
+async def test_issue_256_stage_order_ac1_inserting_in_the_middle_releases_only_the_stages_after_it(google, logged_in_user):
+    """issue-256-stage-order AC1：階段 1、2 已排程，在位置 2 插入 In Progress 的新階段 → 只有原階段 2 改回未排程，階段 1 保留事件編號。"""
+    await fakes.seed_stages(("todo", "ev-1"), ("todo", "ev-2"))
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        res = await _insert(ac, position=2, status="In Progress")
+
+    assert res.status_code == 201, res.text
+    assert google.deleted == [["ev-2"]]
+    assert await fakes.event_ids("s1", "s2") == ["ev-1", None]
+    assert [r["task_id"] for r in res.json()["released_stages"]] == ["s2"]
+
+
+@pytest.mark.asyncio
+async def test_issue_256_stage_order_ac3_uncompleting_a_stage_with_put_releases_the_scheduled_stages_after_it(google, logged_in_user):
+    """issue-256-stage-order AC3：階段 1 已完成、沒有事件編號，階段 2、3 已排程，PUT 把階段 1 改成 In Progress → 階段 2、3 的事件刪除、編號與時段清掉，released_stages 列出它們。"""
+    await fakes.seed_stages(("done", None), ("todo", "ev-2"), ("todo", "ev-3"))
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        res = await _put_status(ac, "s1", "In Progress")
+
+    assert res.status_code == 200, res.text
+    assert res.json()["status"] == "In Progress"
+    assert google.deleted == [["ev-2", "ev-3"]]
+    await _all_cleared("s2", "s3")
+    assert [(r["task_id"], r["stage"]) for r in res.json()["released_stages"]] == [("s2", 2), ("s3", 3)]
+
+
+@pytest.mark.asyncio
+async def test_issue_256_stage_order_ac4_only_scheduled_open_stages_are_released(google, logged_in_user):
+    """issue-256-stage-order AC4：插入位置後面有已排程未完成、已排程已完成、未排程的階段各一個 → 只有已排程未完成的被清掉編號，其他兩個的狀態、編號、時段不變。"""
+    await fakes.seed_stages(("todo", "ev-1"), ("done", "ev-2"), ("todo", None))
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        res = await _insert(ac, position=1)
+
+    assert res.status_code == 201, res.text
+    assert google.deleted == [["ev-1"]]
+    assert await fakes.event_ids("s1", "s2", "s3") == [None, "ev-2", None]
+    done = await fakes.stage_doc("s2")
+    assert done["status"] == "Done" and done["scheduled_start"] is not None and done["scheduled_end"] is not None
+
+
+@pytest.mark.asyncio
+async def test_issue_256_stage_order_ac5_inserting_at_the_end_does_not_touch_google_or_other_stages(google, logged_in_user):
+    """issue-256-stage-order AC5：新階段插在最後 → 回 201，不呼叫 Google，其他階段不變，released_stages 是空的。"""
+    await fakes.seed_stages(("todo", "ev-1"), ("todo", "ev-2"))
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        res = await _insert(ac)
+
+    assert res.status_code == 201, res.text
+    assert google.deleted == [] and res.json()["released_stages"] == []
+    assert await fakes.event_ids("s1", "s2") == ["ev-1", "ev-2"]
+
+
+@pytest.mark.asyncio
+async def test_issue_256_stage_order_ac5_inserting_a_done_stage_does_not_release_anything(google, logged_in_user):
+    """issue-256-stage-order AC5：插入狀態是 Done 的新階段 → 不呼叫 Google，後面的階段不變，released_stages 是空的。"""
+    await fakes.seed_stages(("todo", "ev-1"))
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        res = await _insert(ac, position=1, status="Done")
+
+    assert res.status_code == 201, res.text
+    assert google.deleted == [] and res.json()["released_stages"] == []
+    assert await fakes.event_ids("s1") == ["ev-1"]
+
+
+@pytest.mark.asyncio
+async def test_issue_256_stage_order_ac5_uncompleting_a_stage_that_still_has_an_event_does_not_release_anything(google, logged_in_user):
+    """issue-256-stage-order AC5：取消完成的階段還有事件編號 → 不呼叫 Google，後面的階段不變，released_stages 是空的。"""
+    await fakes.seed_stages(("done", "ev-1"), ("todo", "ev-2"))
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        res = await _put_status(ac, "s1", "To Do")
+
+    assert res.status_code == 200, res.text
+    assert google.deleted == [] and res.json()["released_stages"] == []
+    assert await fakes.event_ids("s1", "s2") == ["ev-1", "ev-2"]
+
+
+@pytest.mark.asyncio
+async def test_issue_256_stage_order_ac5_uncompleting_a_stage_followed_only_by_unscheduled_or_done_stages_releases_nothing(google, logged_in_user):
+    """issue-256-stage-order AC5：取消完成的階段後面只有未排程或已完成的階段 → 不呼叫 Google，released_stages 是空的。"""
+    await fakes.seed_stages(("done", None), ("todo", None), ("done", "ev-3"))
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        res = await _put_status(ac, "s1", "To Do")
+
+    assert res.status_code == 200, res.text
+    assert google.deleted == [] and res.json()["released_stages"] == []
+    assert await fakes.event_ids("s2", "s3") == [None, "ev-3"]
+
+
+@pytest.mark.asyncio
+async def test_issue_256_stage_order_ac6_invalid_due_date_or_priority_is_rejected_before_google(google, logged_in_user):
+    """issue-256-stage-order AC6：截止日或優先序不符合階段限制 → 400，不呼叫 Google，沒有新增階段，取消完成的階段還是已完成，後面的階段保留事件編號。"""
+    await fakes.seed_stages(("done", None), ("todo", "ev-2"))
+    await db.manual_tasks.update_one({"_id": "s2"}, {"$set": {"priority": "Medium", "due_date": datetime(2030, 1, 10, tzinfo=timezone.utc)}})
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        # 新階段的截止日晚於後面階段的截止日
+        late_due = await _insert(ac, position=2, due_date="2030-01-20T00:00:00Z")
+        # 新階段（低）在階段 1（高）前面：階段 1 的優先序高於前一個階段
+        low_priority_first = await _insert(ac, position=1, priority="Low")
+        put_bad_due = await _put_status(ac, "s1", "To Do", due_date="2030-02-01T00:00:00Z")
+
+    assert late_due.status_code == low_priority_first.status_code == put_bad_due.status_code == 400
+    assert google.deleted == []
+    assert len(await _subtask_ids()) == 2
+    assert (await fakes.stage_doc("s1"))["status"] == "Done"
+    assert await fakes.event_ids("s2") == ["ev-2"]
+
+
+@pytest.mark.parametrize("error, status_code, error_code", [
+    (ReauthRequiredError("Google 授權已失效，請重新連接 Google Calendar"), 409, "REAUTH_REQUIRED"),
+    (ExternalServiceError("Google 暫時無法處理請求，請稍後再試"), 502, "UPSTREAM_ERROR"),
+], ids=["reauth", "upstream"])
+@pytest.mark.asyncio
+async def test_issue_256_stage_order_ac7_google_error_leaves_the_database_unchanged_and_retry_with_the_same_key_succeeds(
+    google, logged_in_user, error, status_code, error_code,
+):
+    """issue-256-stage-order AC7：刪除 Google 事件失敗 → 回對應的錯誤，沒有新增階段，後面的階段保留事件編號；Google 恢復後用同一個 Idempotency-Key 再插入，成功而且只新增一個階段。"""
+    await fakes.seed_stages(("todo", "ev-1"), ("todo", "ev-2"))
+    google.error = error
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        failed = await _insert(ac, position=1, key="k256")
+        assert failed.status_code == status_code and failed.json()["error_code"] == error_code
+        assert len(await _subtask_ids()) == 2 and await fakes.event_ids("s1", "s2") == ["ev-1", "ev-2"]
+
+        google.error = None
+        retried = await _insert(ac, position=1, key="k256")
+
+    assert retried.status_code == 201, retried.text
+    assert len(await _subtask_ids()) == 3
+    assert await db.manual_tasks.count_documents({"idempotency_key": "k256"}) == 1
+    assert await fakes.event_ids("s1", "s2") == [None, None]
+
+
+@pytest.mark.asyncio
+async def test_issue_256_stage_order_ac7_insert_and_put_fail_when_google_keeps_returning_503(google_http_503, logged_in_user):
+    """issue-256-stage-order AC7：Google 刪除每次都回 503（含自動重試）→ 插入與 PUT 取消完成都回 Google 的錯誤（502），沒有新增階段，階段還是已完成，後面的階段保留事件編號。"""
+    await fakes.seed_stages(("done", None), ("todo", "ev-2"))
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        inserted = await _insert(ac, position=2)
+        put = await _put_status(ac, "s1", "To Do")
+
+    assert inserted.status_code == 502 and put.status_code == 502
+    assert len(google_http_503) == 6  # 每次操作送 3 次（1 次加 2 次自動重試）
+    assert len(await _subtask_ids()) == 2
+    assert (await fakes.stage_doc("s1"))["status"] == "Done"
+    assert await fakes.event_ids("s2") == ["ev-2"]
+
+
+@pytest.mark.asyncio
+async def test_issue_256_stage_order_ac8_insert_before_open_stages_is_rejected_while_the_schedule_lock_is_taken(google, logged_in_user):
+    """issue-256-stage-order AC8：同一個使用者正在產生建議或確認排程時，在已排程或未排程的未完成階段前面插入 → 409 REQUEST_IN_PROGRESS，不呼叫 Google，階段數不變；插在最後、插入已完成的階段照常成功。"""
+    await fakes.seed_stages(("todo", "ev-1"), ("todo", None))
+    await fakes.hold_schedule_lock()
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        before_scheduled = await _insert(ac, position=1)
+        before_unscheduled = await _insert(ac, position=2)
+        at_end = await _insert(ac)
+        done_stage = await _insert(ac, position=1, status="Done")
+
+    assert done_stage.status_code == 201
+    assert before_scheduled.status_code == before_unscheduled.status_code == 409
+    assert before_scheduled.json()["error_code"] == before_unscheduled.json()["error_code"] == "REQUEST_IN_PROGRESS"
+    assert before_scheduled.json()["detail"] == "排程正在產生或寫入中，請稍後再試"
+    assert at_end.status_code == 201
+    assert google.deleted == [] and len(await _subtask_ids()) == 4
+
+
+@pytest.mark.asyncio
+async def test_issue_256_stage_order_ac8_uncompleting_before_open_stages_is_rejected_while_the_schedule_lock_is_taken(google, logged_in_user):
+    """issue-256-stage-order AC8：排程鎖被拿走時，PUT 取消完成之後還有未完成階段的階段 → 409 REQUEST_IN_PROGRESS，階段還是已完成；之後只有已完成的階段、或自己還有事件編號時照常成功。"""
+    await fakes.seed_stages(("done", None), ("todo", None), ("done", "ev-3"), ("done", None))
+    await fakes.hold_schedule_lock()
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        rejected = await _put_status(ac, "s1", "To Do")
+        only_done_after = await _put_status(ac, "s4", "To Do")
+        with_event = await _put_status(ac, "s3", "To Do")
+
+    assert rejected.status_code == 409 and rejected.json()["error_code"] == "REQUEST_IN_PROGRESS"
+    assert (await fakes.stage_doc("s1"))["status"] == "Done"
+    assert only_done_after.status_code == 200 and with_event.status_code == 200
+    assert google.deleted == []
+
+
+@pytest.mark.asyncio
+async def test_issue_256_stage_order_ac8_second_insert_with_the_same_key_gets_409_and_a_later_resend_returns_the_first_result(google, logged_in_user):
+    """issue-256-stage-order AC8：同一個 Idempotency-Key 同時送出兩個在已排程階段前面的插入 → 只多一個階段，第二個回 409 REQUEST_IN_PROGRESS；之後再用同一個 key 送，回第一次的結果。"""
+    await fakes.seed_stages(("todo", "ev-1"))
+    second = {}
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        async def second_arrives_while_first_is_deleting():
+            second["res"] = await _insert(ac, position=1, key="k8")
+
+        google.after_delete = second_arrives_while_first_is_deleting
+        first = await _insert(ac, position=1, key="k8")
+        google.after_delete = None
+        resent = await _insert(ac, position=1, key="k8")
+
+    assert first.status_code == 201, first.text
+    assert second["res"].status_code == 409 and second["res"].json()["error_code"] == "REQUEST_IN_PROGRESS"
+    assert len(await _subtask_ids()) == 2
+    assert resent.status_code == 201
+    assert [s["id"] for s in resent.json()["subtasks"]] == [s["id"] for s in first.json()["subtasks"]]
+    assert resent.json()["released_stages"] == []
+    assert len(google.deleted) == 1
+
+
+@pytest.mark.asyncio
+async def test_issue_256_stage_order_ac9_validation_failing_after_google_delete_writes_nothing_and_events_show_as_removed(google, monkeypatch, logged_in_user):
+    """issue-256-stage-order AC9：Google 事件刪掉之後，交易裡重新檢查不通過（前一個階段的截止日被改成不合法）→ 回 400 與原本的訊息，沒有新增階段，後面的階段都保留事件編號；GET /schedule/removed-events 會列出它們。"""
+    import routers.schedule as schedule_router
+
+    await fakes.seed_stages(("todo", None), ("todo", "ev-2"), ("todo", "ev-3"))
+
+    async def change_previous_stage_due_date():
+        await db.manual_tasks.update_one({"_id": "s1"}, {"$set": {"due_date": datetime(2030, 3, 1, tzinfo=timezone.utc)}})
+
+    async def everything_removed(user_id, event_ids):
+        return set(event_ids)
+
+    google.after_delete = change_previous_stage_due_date
+    monkeypatch.setattr(schedule_router, "find_removed_calendar_events", everything_removed)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        res = await _insert(ac, position=2, due_date="2030-01-10T00:00:00Z")
+        removed = await ac.get("/schedule/removed-events")
+
+    assert res.status_code == 400 and "截止日" in res.json()["detail"]
+    assert len(await _subtask_ids()) == 3
+    assert await fakes.event_ids("s2", "s3") == ["ev-2", "ev-3"]
+    assert sorted(item["id"] for item in removed.json()) == ["manual:s2", "manual:s3"]
+
+
+async def _clear_event(stage_id):
+    await db.manual_tasks.update_one({"_id": stage_id}, {"$set": {"calendar_event_id": None, "scheduled_start": None, "scheduled_end": None}})
+
+
+async def _delete_stage(stage_id):
+    await db.manual_tasks.delete_one({"_id": stage_id})
+    await db.manual_tasks.update_one({"_id": "p"}, {"$pull": {"subtask_ids": stage_id}})
+
+
+async def _mark_done(stage_id):
+    await db.manual_tasks.update_one({"_id": stage_id}, {"$set": {"status": "Done"}})
+
+
+@pytest.mark.parametrize("change, expected_after_s2, expected_status", [
+    (_clear_event, None, "To Do"),
+    (_delete_stage, "deleted", None),
+    (_mark_done, "ev-2", "Done"),
+], ids=["event-cleared", "deleted", "marked-done"])
+@pytest.mark.asyncio
+async def test_issue_256_stage_order_ac10_a_later_stage_changed_meanwhile_is_skipped_and_the_others_are_released(
+    google, logged_in_user, change, expected_after_s2, expected_status,
+):
+    """issue-256-stage-order AC10：Google 事件刪掉之後、寫入前，後面某個階段的編號被清掉、階段被刪除、或被標成完成 → 回成功，其他階段照常改回未排程；被標成完成的階段維持已完成，事件編號與時段不變。"""
+    await fakes.seed_stages(("todo", "ev-1"), ("todo", "ev-2"))
+
+    async def change_s2():
+        await change("s2")
+
+    google.after_delete = change_s2
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        res = await _insert(ac, position=1)
+
+    assert res.status_code == 201, res.text
+    assert (await fakes.stage_doc("s1"))["calendar_event_id"] is None
+    assert [r["task_id"] for r in res.json()["released_stages"]] == ["s1"]
+    s2 = await fakes.stage_doc("s2")
+    if expected_after_s2 == "deleted":
+        assert s2 is None
+    else:
+        assert s2["calendar_event_id"] == expected_after_s2 and s2["status"] == expected_status
+        if expected_status == "Done":
+            assert s2["scheduled_start"] is not None
+
+
+async def _swap_event_id():
+    await db.manual_tasks.update_one({"_id": "s2"}, {"$set": {"calendar_event_id": "ev-other"}})
+
+
+async def _add_scheduled_stage():
+    await fakes.insert_stage("s9", "todo", "ev-9")
+    await db.manual_tasks.update_one({"_id": "p"}, {"$push": {"subtask_ids": "s9"}})
+
+
+@pytest.mark.parametrize("change, events_after", [
+    (_swap_event_id, ["ev-1", "ev-other"]),
+    (_add_scheduled_stage, ["ev-1", "ev-2"]),
+], ids=["event-id-swapped", "new-scheduled-stage"])
+@pytest.mark.asyncio
+async def test_issue_256_stage_order_ac11_stage_schedule_changed_meanwhile_returns_409_and_writes_nothing(
+    google, logged_in_user, change, events_after,
+):
+    """issue-256-stage-order AC11：Google 事件刪掉之後、寫入前，後面某個階段的事件編號換成另一個，或多出新的已排程未完成階段 → 409 REQUEST_IN_PROGRESS（階段的排程剛被其他操作變更），階段數不變，所有階段的事件編號維持原值。"""
+    await fakes.seed_stages(("todo", "ev-1"), ("todo", "ev-2"))
+    google.after_delete = change
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        res = await _insert(ac, position=1)
+
+    assert res.status_code == 409 and res.json()["error_code"] == "REQUEST_IN_PROGRESS"
+    assert res.json()["detail"] == "階段的排程剛被其他操作變更，請重新整理後再試"
+    expected_count = 3 if change is _add_scheduled_stage else 2
+    assert len(await _subtask_ids()) == expected_count
+    assert await fakes.event_ids("s1", "s2") == events_after

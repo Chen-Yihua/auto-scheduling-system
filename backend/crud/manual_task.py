@@ -140,6 +140,20 @@ def adjust_inferred_priorities(stages: list[dict], inferred_indexes: set[int]) -
     return adjusted
 
 
+def stages_after(stages: list[dict], task_id: str) -> list[dict]:
+    """依階段順序排列的 stages 裡，task_id 後面的階段；task_id 不在清單裡時回空清單。"""
+    index = next((i for i, s in enumerate(stages) if s["id"] == task_id), None)
+    return [] if index is None else stages[index + 1:]
+
+
+def is_uncompleted_without_event(task: dict, new_status) -> bool:
+    """階段從已完成改成未完成、而且自己沒有事件編號：後面已排程的階段要一起改回未排程。"""
+    return (
+        bool(task.get("parent_id")) and task.get("status") == StatusEnum.done
+        and new_status is not None and new_status != StatusEnum.done and not task.get("calendar_event_id")
+    )
+
+
 def completed_at_after_status_change(previous_status, previous_completed_at, new_status, now: datetime):
     """本來就是 Done 要保留原值，否則每次編輯已完成的任務都會把它算成這週完成。"""
     if new_status != StatusEnum.done:
@@ -452,7 +466,9 @@ async def set_calendar_event_id(
     )
     return result.matched_count == 1
 
-async def clear_calendar_event_id(task_id: str, user_id: str, calendar_event_id: str) -> bool:
+async def clear_calendar_event_id(
+    task_id: str, user_id: str, calendar_event_id: str, session: AsyncClientSession | None = None,
+) -> bool:
     """
     任務的 Google 日曆事件編號還是 calendar_event_id 時，把編號和排程時段一起清成 None；條件寫在同一次寫入的 filter 裡。
     編號已被換掉、任務不存在或不屬於 user_id 時什麼都不改，回傳 False。
@@ -463,6 +479,7 @@ async def clear_calendar_event_id(task_id: str, user_id: str, calendar_event_id:
             "calendar_event_id": None, "scheduled_start": None, "scheduled_end": None,
             "updated": datetime.now(timezone.utc),
         }},
+        session=session,
     )
     return result.matched_count == 1
 

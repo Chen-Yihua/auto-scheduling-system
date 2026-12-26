@@ -1474,3 +1474,162 @@ def test_issue_238_replan_algorithm_ac15_nothing_affected_returns_the_original_s
     result = _replan(old, scheduled, old, WORK_SLOTS, unscheduled=unscheduled)
 
     assert result == {"scheduled": scheduled, "unscheduled": unscheduled}
+
+
+# ---------- issue-256-stage-order：排程跳過已完成的階段 ----------
+
+def _gap_stages(**s3):
+    """階段 1、3 還沒完成，中間的階段 2 已完成。"""
+    return [_stage("s1", "p", 1, sort_order=1), _stage("s2", "p", 2, status="Done"), _stage("s3", "p", 3, **s3)]
+
+
+@pytest.mark.parametrize("s3_sort_order", [0, 2], ids=["stage3-sorted-first", "stage3-sorted-last"])
+def test_issue_256_stage_order_ac12_stage_after_a_done_stage_still_waits_for_the_earlier_open_stage(s3_sort_order):
+    """issue-256-stage-order AC12：階段 2 已完成，階段 3 仍排在階段 1 結束加緩衝之後（階段 3 排序較前時也一樣），不會被列成無法排入。"""
+    free_slots = [_slot("2026-09-10T09:00:00Z", "2026-09-10T10:00:00Z"), _slot("2026-09-10T11:00:00Z", "2026-09-10T12:00:00Z")]
+
+    result = build_schedule_suggestion(_gap_stages(sort_order=s3_sort_order), free_slots, buffer_minutes=15, now=NOW)
+
+    by_id = {i["task_id"]: i for i in result["scheduled"]}
+    assert result["unscheduled"] == []
+    assert by_id["s3"]["start"] >= by_id["s1"]["end"] + timedelta(minutes=15)
+
+
+def test_issue_256_stage_order_ac12_done_stage_with_a_future_event_does_not_hold_back_the_next_stage():
+    """issue-256-stage-order AC12：階段 2 已完成、日曆上還有未來的事件，階段 3 不用等那個事件結束。"""
+    tasks = [_stage("s1", "p", 1, sort_order=1), _stage("s2", "p", 2, status="Done", calendar_event_id="ev-2"),
+             _stage("s3", "p", 3, sort_order=2)]
+    free_slots = [_slot("2026-09-10T09:00:00Z", "2026-09-10T18:00:00Z")]
+    ends = {"ev-2": datetime(2026, 9, 10, 17, 0, tzinfo=timezone.utc)}
+
+    result = build_schedule_suggestion(tasks, free_slots, now=NOW, previous_event_ends=ends)
+
+    by_id = {i["task_id"]: i for i in result["scheduled"]}
+    assert by_id["s3"]["start"] == by_id["s1"]["end"]
+
+
+def test_issue_256_stage_order_ac13_stage_after_a_done_stage_is_unscheduled_when_the_earlier_open_stage_does_not_fit():
+    """issue-256-stage-order AC13：階段 1 排不進去，階段 3（前面隔著已完成的階段 2）也列在無法排入，原因是前一個階段還沒排入。"""
+    tasks = [_stage("s1", "p", 1, duration=240), _stage("s2", "p", 2, status="Done"), _stage("s3", "p", 3, duration=30)]
+    free_slots = [_slot("2026-09-10T09:00:00Z", "2026-09-10T10:00:00Z")]
+
+    result = build_schedule_suggestion(tasks, free_slots, now=NOW)
+
+    assert result["scheduled"] == []
+    assert {u["task_id"]: u["reason"] for u in result["unscheduled"]}["s3"] == "前一個階段還沒排入"
+
+
+def test_issue_256_stage_order_ac14_stage_after_a_done_stage_follows_the_scheduled_open_stage_event_end():
+    """issue-256-stage-order AC14：階段 1 已排程（事件在 Google 上的結束時間 E）、階段 2 已完成，階段 3 排在 E 加緩衝之後。"""
+    tasks = [_stage("s1", "p", 1, calendar_event_id="ev-1"), _stage("s2", "p", 2, status="Done"), _stage("s3", "p", 3)]
+    free_slots = [_slot("2026-09-10T09:00:00Z", "2026-09-10T18:00:00Z")]
+    event_end = datetime(2026, 9, 10, 12, 0, tzinfo=timezone.utc)
+
+    result = build_schedule_suggestion(tasks, free_slots, buffer_minutes=15, now=NOW, previous_event_ends={"ev-1": event_end})
+
+    assert result["scheduled"][0]["start"] == event_end + timedelta(minutes=15)
+
+
+def test_issue_256_stage_order_ac15_write_marks_the_open_stage_before_a_done_stage_as_previous():
+    """issue-256-stage-order AC15：階段 2 已完成，確認寫入時階段 3 標上階段 1 當前一個階段，階段 1 寫入失敗階段 3 才會被跳過。"""
+    scheduled = [_scheduled_item("s1", 9, 10), _scheduled_item("s3", 10, 11)]
+    current = [_current_stage("s1", "p", 1), {**_current_stage("s2", "p", 2), "status": "Done"}, _current_stage("s3", "p", 3)]
+
+    to_write = mark_previous_stage_writes(scheduled, current)
+
+    assert [i.get("previous_task_id") for i in to_write] == [None, "s1"]
+
+
+def test_issue_256_stage_order_ac16_fixed_stage_after_a_done_stage_is_replanned_when_the_earlier_stage_is_pushed_past_it():
+    """issue-256-stage-order AC16：階段 2 已完成，重排的階段 1 新時段結束加緩衝晚於固定的階段 3 的開始，階段 3 改成重排。"""
+    old = _with(_stages(3), "s2", status="Done")
+    scheduled = [_sug("s1", 8, 9, parent_id="p"), _sug("s3", 10, 11, parent_id="p")]
+    new = _with(old, "s1", duration=180)
+
+    result = _replan(old, scheduled, new, WORK_SLOTS, buffer=15)
+
+    by_id = {i["task_id"]: i for i in result["scheduled"]}
+    assert by_id["s3"]["change"] == "adjusted"
+    assert by_id["s3"]["start"] >= by_id["s1"]["end"] + timedelta(minutes=15)
+
+
+def test_issue_256_stage_order_ac13_replan_fixed_stage_after_a_done_stage_is_unscheduled_when_the_earlier_stage_does_not_fit():
+    """issue-256-stage-order AC13：局部重排時階段 2 已完成，重排的階段 1 放不下，固定的階段 3 列在無法排入，原因是前一個階段還沒排入。"""
+    old = _with(_stages(3), "s2", status="Done")
+    scheduled = [_sug("s1", 8, 9, parent_id="p"), _sug("s3", 11, 12, parent_id="p")]
+    new = _with(old, "s1", duration=3000)
+
+    result = _replan(old, scheduled, new, WORK_SLOTS)
+
+    assert result["scheduled"] == []
+    assert {u["task_id"]: u["reason"] for u in result["unscheduled"]} == {
+        "s1": "沒有足夠的空檔可以安排", "s3": "前一個階段還沒排入",
+    }
+
+
+def test_issue_256_stage_order_ac16_stage_after_a_done_stage_returns_to_original_slot_when_unused():
+    """issue-256-stage-order AC16：階段 2 已完成，階段 1 第一次放不下、空出階段 3 的時段後排進去，但沒用到那個時段，階段 3 回到原時段、沒有標記。"""
+    old = [
+        _pt("p1", parent_id="p", stage=1, sort_order=0), _pt("pd", parent_id="p", stage=2, status="Done"),
+        _pt("p3", parent_id="p", stage=3, sort_order=1),
+        _pt("q1", parent_id="q", stage=1, sort_order=2), _pt("qd", parent_id="q", stage=2, status="Done"),
+        _pt("q3", parent_id="q", stage=3, sort_order=3),
+        _pt("f1", duration=240, sort_order=4), _pt("f2", sort_order=5),
+    ]
+    scheduled = [
+        _sug("p1", 8, 9, parent_id="p"), _sug("p3", 15, 16, parent_id="p"),
+        _sug("q1", 17, 18, parent_id="q"), _sug("q3", 9, 11, parent_id="q"),
+        _sug("f1", 11, 15), _sug("f2", 16, 17),
+    ]
+    new = _with(_with(old, "p1", duration=120), "q1", duration=120)
+
+    result = _replan(old, scheduled, new, WORK_SLOTS[:1])
+
+    by_id = {i["task_id"]: i for i in result["scheduled"]}
+    assert by_id["p1"]["change"] == "adjusted"
+    assert by_id["p3"] == scheduled[1]
+
+
+def test_issue_256_stage_order_ac16_earlier_stage_event_pushed_past_replans_the_stage_after_a_done_stage():
+    """issue-256-stage-order AC16：階段 1 已排程、在 Google 上被延後而壓到階段 3 的開始時間，階段 2 已完成時階段 3 仍列為要重排。"""
+    old = [
+        _pt("s1", parent_id="p", stage=1, calendar_event_id="ev1"), _pt("s2", parent_id="p", stage=2, status="Done"),
+        _pt("s3", parent_id="p", stage=3),
+    ]
+    snapshot_source = [{**old[0], "calendar_event_id": None}, old[1], old[2]]
+
+    affected = find_affected_tasks(
+        extract_task_snapshot_values(snapshot_source), [_sug("s1", 7, 8, parent_id="p"), _sug("s3", 9, 10, parent_id="p")],
+        old, ALL_DAY_SLOTS, {"ev1": _at(8, 50)}, NOW, 15,
+    )
+
+    assert "s3" in affected.replan
+
+
+def test_issue_256_stage_order_ac17_deadline_is_derived_from_the_next_open_stage_across_a_done_stage():
+    """issue-256-stage-order AC17：階段 1 沒有截止日、階段 2 已完成、階段 3 有截止日：階段 1 的期限是階段 3 的截止日減去階段 3 的時長。"""
+    tasks = [
+        _stage("s1", "p", 1, duration=60), _stage("s2", "p", 2, status="Done"),
+        _stage("s3", "p", 3, duration=120, due_date=datetime(2026, 9, 10, 12, 0, tzinfo=timezone.utc)),
+    ]
+    # 階段 1 最晚要在 10:00（12:00 − 120 分鐘）前結束；09:30 開始的空檔只能 10:30 結束，放不進去
+    free_slots = [_slot("2026-09-10T09:30:00Z", "2026-09-10T18:00:00Z")]
+
+    result = build_schedule_suggestion(tasks, free_slots, now=NOW)
+
+    assert {u["task_id"]: u["reason"] for u in result["unscheduled"]}["s1"] == "截止日前沒有足夠的空檔"
+
+
+def test_issue_256_stage_order_ac18_stage_after_only_done_stages_has_no_ordering_constraint():
+    """issue-256-stage-order AC18：階段 1、2 都已完成，階段 3 排在最早的空檔；建議裡沒有階段 1、2。"""
+    tasks = [
+        _stage("s1", "p", 1, status="Done", calendar_event_id="ev-1"), _stage("s2", "p", 2, status="Done"), _stage("s3", "p", 3),
+    ]
+    free_slots = [_slot("2026-09-10T09:00:00Z", "2026-09-10T10:00:00Z")]
+    ends = {"ev-1": datetime(2026, 9, 10, 20, 0, tzinfo=timezone.utc)}
+
+    result = build_schedule_suggestion(tasks, free_slots, now=NOW, previous_event_ends=ends)
+
+    assert [i["task_id"] for i in result["scheduled"]] == ["s3"]
+    assert result["scheduled"][0]["start"] == datetime(2026, 9, 10, 9, 0, tzinfo=timezone.utc)
+    assert result["unscheduled"] == []

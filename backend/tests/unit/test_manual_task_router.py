@@ -1819,7 +1819,7 @@ async def test_stage_transactions_ac19_edit_stage_after_parent_was_deleted_retur
 @pytest.mark.asyncio
 async def test_stage_transactions_ac20_same_key_sent_twice_at_the_same_time_adds_one_stage(stage_db, subtask_infer_calls, monkeypatch):
     """
-    stage-transactions AC20、issue-32 AC6：同一個 key 的兩個新增階段（新階段的優先序由 AI 推斷會被調整），第二個讀完後停住，第一個提交，第二個再繼續
+    stage-transactions AC20、issue-32 AC6：同一個 key 的兩個新增階段（插在最後，不拿排程鎖；新階段的優先序由 AI 推斷會被調整），第二個讀完後停住，第一個提交，第二個再繼續
     → 子任務只多一個；兩個都回新增後的主任務，新子任務 id 與 priority_adjustments 相同；沒有 409。
     """
     parent = await _three_stage_parent(subtask_infer_calls, priorities=("Medium", "Medium", "Low"))
@@ -1830,8 +1830,8 @@ async def test_stage_transactions_ac20_same_key_sent_twice_at_the_same_time_adds
     )
 
     second, first = await _race(
-        _add(parent["id"], idempotency_key="ac20", title="AI 來填", position=2), paused, resume,
-        _add(parent["id"], idempotency_key="ac20", title="AI 來填", position=2),
+        _add(parent["id"], idempotency_key="ac20", title="AI 來填"), paused, resume,
+        _add(parent["id"], idempotency_key="ac20", title="AI 來填"),
     )
 
     assert isinstance(first, dict) and isinstance(second, dict), (first, second)

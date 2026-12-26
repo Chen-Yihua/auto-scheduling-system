@@ -257,7 +257,7 @@ async def test_update_schedule_task_done_success(monkeypatch, logged_in_user):
 
     assert res.status_code == status.HTTP_200_OK
     assert captured == {"task_id": "github:42", "done": True}
-    assert res.json() == {"task_id": "github:42", "done": True}
+    assert res.json() == {"task_id": "github:42", "done": True, "released_stages": []}
 
 
 # ---------- 外部 id 不存在、格式錯誤（AC8）----------
@@ -1526,3 +1526,86 @@ async def test_issue_238_ac8_task_that_no_longer_fits_is_listed_as_dropped_with_
 
     assert adjusted["dropped"] == [{"task_id": "manual:x", "title": "任務x", "reason": "沒有足夠的空檔可以安排"}]
     assert "manual:x" not in _by_id(adjusted)
+
+
+# ---------- issue-256-stage-order：完成按鈕取消完成時，後面已排程的階段一起改回未排程 ----------
+
+from tests.integration import stage_release_fakes as stage_fakes
+from tests.integration.stage_release_fakes import google, google_http_503  # noqa: F401  (fixture)
+
+
+async def _patch_done(task_id, done):
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        return await ac.patch("/schedule/tasks/done", json={"task_id": f"manual:{task_id}", "done": done})
+
+
+@pytest.mark.asyncio
+async def test_issue_256_stage_order_ac2_unmarking_done_releases_the_scheduled_stages_after_it(google, logged_in_user):
+    """issue-256-stage-order AC2：階段 1 已完成、沒有事件編號，階段 2、3 已排程，PATCH /schedule/tasks/done 把階段 1 改成未完成 → 成功，階段 2、3 的事件刪除、編號與時段清掉，released_stages 列出它們。"""
+    await stage_fakes.seed_stages(("done", None), ("todo", "ev-2"), ("todo", "ev-3"))
+
+    res = await _patch_done("s1", False)
+
+    assert res.status_code == status.HTTP_200_OK, res.text
+    assert res.json()["done"] is False
+    assert google.deleted == [["ev-2", "ev-3"]]
+    assert await stage_fakes.event_ids("s2", "s3") == [None, None]
+    assert (await stage_fakes.stage_doc("s1"))["status"] == "To Do"
+    assert [(r["task_id"], r["stage"], r["title"]) for r in res.json()["released_stages"]] == [
+        ("manual:s2", 2, "階段 s2"), ("manual:s3", 3, "階段 s3"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_issue_256_stage_order_ac4_unmarking_done_leaves_done_and_unscheduled_later_stages_alone(google, logged_in_user):
+    """issue-256-stage-order AC4：取消完成的階段後面有已排程未完成、已排程已完成、未排程的階段各一個 → 只有已排程未完成的被清掉，其他兩個的狀態、編號、時段不變。"""
+    await stage_fakes.seed_stages(("done", None), ("todo", "ev-2"), ("done", "ev-3"), ("todo", None))
+
+    res = await _patch_done("s1", False)
+
+    assert res.status_code == status.HTTP_200_OK, res.text
+    assert google.deleted == [["ev-2"]]
+    assert await stage_fakes.event_ids("s2", "s3", "s4") == [None, "ev-3", None]
+    assert (await stage_fakes.stage_doc("s3"))["status"] == "Done"
+
+
+@pytest.mark.asyncio
+async def test_issue_256_stage_order_ac5_unmarking_done_releases_nothing_when_the_stage_has_an_event_or_nothing_is_scheduled_after(google, logged_in_user):
+    """issue-256-stage-order AC5：取消完成的階段還有事件編號 → 成功，不呼叫 Google，其他階段不變，released_stages 是空的；標記完成也一樣。"""
+    await stage_fakes.seed_stages(("done", "ev-1"), ("todo", "ev-2"))
+
+    with_event = await _patch_done("s1", False)
+    marked_done = await _patch_done("s2", True)
+
+    assert with_event.json()["released_stages"] == [] and marked_done.json()["released_stages"] == []
+    assert google.deleted == []
+    assert await stage_fakes.event_ids("s1") == ["ev-1"]
+    assert (await stage_fakes.stage_doc("s2"))["status"] == "Done"
+
+
+@pytest.mark.asyncio
+async def test_issue_256_stage_order_ac7_unmarking_done_fails_without_writing_when_google_keeps_returning_503(google_http_503, logged_in_user):
+    """issue-256-stage-order AC7：Google 刪除每次都回 503（含自動重試）→ PATCH 回 Google 的錯誤（502），階段仍是 Done，後面的階段保留事件編號。"""
+    await stage_fakes.seed_stages(("done", None), ("todo", "ev-2"))
+
+    res = await _patch_done("s1", False)
+
+    assert res.status_code == 502
+    assert len(google_http_503) == 3
+    assert (await stage_fakes.stage_doc("s1"))["status"] == "Done"
+    assert await stage_fakes.event_ids("s2") == ["ev-2"]
+
+
+@pytest.mark.asyncio
+async def test_issue_256_stage_order_ac8_unmarking_done_is_rejected_while_the_schedule_lock_is_taken(google, logged_in_user):
+    """issue-256-stage-order AC8：排程鎖被拿走時，取消完成之後還有未完成階段的階段 → 409 REQUEST_IN_PROGRESS，不呼叫 Google，階段還是已完成；之後只有已完成的階段時照常成功。"""
+    await stage_fakes.seed_stages(("done", None), ("todo", None), ("done", None))
+    await stage_fakes.hold_schedule_lock()
+
+    rejected = await _patch_done("s1", False)
+    only_done_after = await _patch_done("s3", False)
+
+    assert rejected.status_code == status.HTTP_409_CONFLICT and rejected.json()["error_code"] == "REQUEST_IN_PROGRESS"
+    assert (await stage_fakes.stage_doc("s1"))["status"] == "Done"
+    assert only_done_after.status_code == status.HTTP_200_OK
+    assert google.deleted == []

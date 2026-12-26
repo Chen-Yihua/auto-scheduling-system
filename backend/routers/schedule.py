@@ -1,13 +1,13 @@
 import logging
 import secrets
 from datetime import datetime, timezone
-from contextlib import asynccontextmanager
 from fastapi import APIRouter, Depends, Request
 from core.errors import AppError, ConflictError, InvalidRequestError, NotFoundError
 from core.user_login import get_current_clerk_user
-from crud.manual_task import get_manual_task_by_id, get_subtasks
+from crud.manual_task import get_manual_task_by_id, get_subtasks, is_uncompleted_without_event, stages_after
 from platforms import PLATFORMS
 from routers.manual_task import _calendar_events_to_delete, _delete_task_records
+from services.stage_release import run_with_release
 from services.google.calendar_service import (
     get_free_slots_for_user,
     create_calendar_events_for_scheduled_tasks,
@@ -21,11 +21,13 @@ from services.scheduler import (
     extract_task_snapshot_values,
     find_affected_tasks,
     mark_previous_stage_writes,
+    neighbor_open_stage,
     replan_suggestion,
 )
 from core.datetimes import to_utc_datetime
 from core.rate_limit import limiter
-from core.cache import cache_get, cache_set, cache_pop_if_field_equals, cache_set_if_absent, cache_delete_if_equals
+from core.cache import cache_get, cache_set, cache_pop_if_field_equals, cache_set_if_absent
+from core.schedule_lock import schedule_lock as _schedule_lock
 from crud.schedulable_items import (
     INVALID_TASK_ID_DETAIL,
     SOURCE_MANUAL,
@@ -62,26 +64,6 @@ router = APIRouter(prefix="/schedule", tags=["schedule"])
 
 # 使用者看到的排程建議快照，確認時照這份寫入；過期後請使用者重新產生
 SUGGESTION_SNAPSHOT_TTL_SECONDS = 30 * 60
-# 和 Cloud Run 的請求時間上限相同：正常的請求在鎖過期前就結束；程式沒走到釋放時，過期後別的請求可以再拿
-SCHEDULE_LOCK_TTL_SECONDS = 300
-
-
-@asynccontextmanager
-async def _schedule_lock(user_id: str):
-    """同一個使用者的產生建議與確認同一時間只有一個在進行；拿不到鎖回 409 REQUEST_IN_PROGRESS。"""
-    key = f"schedule_lock:{user_id}"
-    token = secrets.token_hex(16)
-    if not await cache_set_if_absent(key, token, SCHEDULE_LOCK_TTL_SECONDS):
-        raise ConflictError("排程正在產生或寫入中，請稍後再試", error_code="REQUEST_IN_PROGRESS")
-    try:
-        yield
-    finally:
-        # 只刪自己的鎖：鎖過期後可能已被別的請求拿走
-        # 釋放失敗不往外丟：否則會蓋掉原本的回應或例外；鎖過期後會自己消失
-        try:
-            await cache_delete_if_equals(key, token)
-        except Exception:
-            logger.exception("釋放排程的鎖失敗 user_id=%s", user_id)
 
 
 def _suggestion_snapshot_key(user_id: str) -> str:
@@ -121,20 +103,38 @@ async def update_schedule_task_done(
     body: ScheduleTaskDoneUpdate,
     clerk_user: dict = Depends(get_current_clerk_user),
 ):
-    """手動標記完成或取消完成。"""
-    await set_done(clerk_user["sub"], body.task_id, body.done)
-    return {"task_id": body.task_id, "done": body.done}
+    """
+    手動標記完成或取消完成。階段從已完成改成未完成、而且沒有事件編號時，後面已排程、還沒完成的階段
+    一起改回未排程（順序見 services/stage_release.py），released_stages 列出它們。
+    """
+    user_id = clerk_user["sub"]
+    source, raw_id = parse_composite_id(body.task_id)
+    if source != SOURCE_MANUAL:
+        await set_done(user_id, body.task_id, body.done)
+        return {"task_id": body.task_id, "done": body.done, "released_stages": []}
+
+    task = await get_manual_task_by_id(raw_id, user_id)
+
+    async def write(session):
+        await set_done(user_id, body.task_id, body.done, session)
+
+    _, released = await run_with_release(
+        user_id, task.get("parent_id"), lambda stages: stages_after(stages, raw_id), write,
+        release=is_uncompleted_without_event(task, None if body.done else "To Do"),
+        id_prefix=f"{SOURCE_MANUAL}:",
+    )
+    return {"task_id": body.task_id, "done": body.done, "released_stages": released}
 
 
 def _previous_stage_event_ids(tasks: list[dict]) -> list[str]:
-    """還要排的子任務，它的前一個階段已寫入行事曆但沒完成時，那個事件的 id。"""
+    """還要排的子任務，它前面最近一個還沒完成的階段已寫入行事曆時，那個事件的 id。"""
     by_stage = {(t["parent_id"], t["stage"]): t for t in tasks if t.get("parent_id") and t.get("stage")}
     event_ids = []
     for t in tasks:
         if not t.get("parent_id") or not t.get("stage") or t.get("status") == "Done" or t.get("calendar_event_id"):
             continue
-        previous = by_stage.get((t["parent_id"], t["stage"] - 1))
-        if previous and previous.get("status") != "Done" and previous.get("calendar_event_id"):
+        previous = neighbor_open_stage(t, by_stage, -1)
+        if previous and previous.get("calendar_event_id"):
             event_ids.append(previous["calendar_event_id"])
     return event_ids
 

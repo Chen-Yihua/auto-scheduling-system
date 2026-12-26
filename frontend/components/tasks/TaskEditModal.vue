@@ -29,6 +29,7 @@ const {
   isEditingParent,
   isEditingSubtask,
   editingSubtasks,
+  insertReleasesLaterStages,
   splitBlockedReason,
   subtaskDraft,
   showSubtaskDraft,
@@ -347,6 +348,9 @@ onMounted(async () => {
               v-if="showSubtaskDraft"
               class="space-y-2 rounded-md border border-default px-3 py-3"
             >
+              <NoticeBox v-if="insertReleasesLaterStages" icon="i-lucide-triangle-alert">
+                後面已排程的階段會改回未排程
+              </NoticeBox>
               <p class="text-xs text-muted">
                 新增為階段 {{ subtaskDraft.position
                 }}{{

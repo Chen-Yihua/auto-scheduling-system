@@ -1481,17 +1481,23 @@ def test_issue_238_replan_algorithm_ac17_stage_replanned_back_to_same_time_is_no
 
 @pytest.mark.parametrize("changes", [
     {"priority": "High"},
+    {"priority": "High", "title": "new title"},
     {"due_date": "2026-09-20T00:00:00Z"},
     {"sort_order": -1},
 ])
 def test_issue_238_replan_algorithm_ac17_user_changed_task_back_at_same_time_is_not_marked(changes):
-    """issue-238-replan-algorithm AC17：只改優先序、截止日期或排序的任務被重排，排回和原建議相同的時間：沒有標記。"""
+    """issue-238-replan-algorithm AC17：只改優先序、標題、截止日期或排序的任務被重排，排回和原建議相同的時間：沒有標記，內容是現在的值。"""
     old = [_pt("x", sort_order=0), _pt("b", sort_order=1), _pt("c", sort_order=2)]
     scheduled = [_sug("x", 8, 9), _sug("b", 9, 10), _sug("c", 10, 11)]
 
     result = _replan(old, scheduled, _with(old, "b", **changes), WORK_SLOTS)
 
-    assert sorted(result["scheduled"], key=lambda i: i["task_id"]) == sorted(scheduled, key=lambda i: i["task_id"])
+    b = next(i for i in result["scheduled"] if i["task_id"] == "b")
+    assert (b["start"], b["end"]) == (scheduled[1]["start"], scheduled[1]["end"])
+    assert "change" not in b
+    for key in ("priority", "title"):
+        if key in changes:
+            assert b[key] == changes[key]
 
 
 def test_issue_238_replan_algorithm_ac17_second_replan_does_not_carry_previous_adjusted_mark():

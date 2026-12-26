@@ -710,7 +710,7 @@ def replan_suggestion(
         before = original.get(i["task_id"])
         # 重新排後時間和原建議相同的任務不標記，不管有沒有被使用者改過
         if before is not None and (i["start"], i["end"]) == (before["start"], before["end"]):
-            final_scheduled.append(_without_change(before))
+            final_scheduled.append(i)
         else:
             final_scheduled.append({**i, "change": CHANGE_ADJUSTED if i["task_id"] in retry_ids else CHANGE_ADDED})
     final_unscheduled = kept_unscheduled + [

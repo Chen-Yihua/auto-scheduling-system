@@ -1417,6 +1417,38 @@ def test_issue_238_replan_algorithm_ac17_released_stage_returns_to_original_slot
     }
 
 
+def test_issue_238_replan_algorithm_ac17_third_stage_keeps_original_slot_when_second_stage_slot_is_used_by_first():
+    """issue-238-replan-algorithm AC17：三個階段（s1 8–9、s2 9–10、s3 16–17），固定任務 X 10–12、Y 13–15，s1 改 2 小時要用到 s2 的時段：s3 的原時段沒被用到，同一輪不能被改成重排，維持原建議項目、沒有 change。"""
+    old = _stages(3) + [_pt("x", sort_order=4), _pt("y", sort_order=5)]
+    scheduled = [
+        _sug("s1", 8, 9, parent_id="p"), _sug("s2", 9, 10, parent_id="p"), _sug("s3", 16, 17, parent_id="p"),
+        _sug("x", 10, 12), _sug("y", 13, 15),
+    ]
+    new = _with(old, "s1", duration=120)
+
+    result = _replan(old, scheduled, new, WORK_SLOTS[:1])
+
+    by_id = {i["task_id"]: i for i in result["scheduled"]}
+    assert by_id["s1"]["change"] == "adjusted"
+    assert by_id["s3"] == scheduled[2]
+    assert result["unscheduled"] == []
+
+
+def test_issue_238_replan_algorithm_ac17_released_stage_is_replanned_when_gap_to_first_stage_is_shorter_than_buffer():
+    """issue-238-replan-algorithm AC17：緩衝 30 分，階段 1 改 105 分後結束在 9:45（原本放不下，要用到階段 2 的時段），離階段 2 原時段（10:00 起）不到緩衝：階段 2 不能放回原時段，標 adjusted、排在階段 1 結束加緩衝之後，階段 1 仍在建議裡。"""
+    old = _stages(2)
+    scheduled = [_sug("s1", 8, 9, parent_id="p"), _sug("s2", 10, 11, parent_id="p")]
+    new = _with(old, "s1", duration=105)
+
+    result = _replan(old, scheduled, new, WORK_SLOTS[:1], buffer=30)
+
+    by_id = {i["task_id"]: i for i in result["scheduled"]}
+    assert by_id["s1"]["change"] == "adjusted"
+    assert by_id["s2"]["change"] == "adjusted"
+    assert by_id["s2"]["start"] >= by_id["s1"]["end"] + timedelta(minutes=30)
+    assert result["unscheduled"] == []
+
+
 def test_issue_238_replan_algorithm_ac17_released_stage_is_replanned_when_daily_max_is_used_up():
     """issue-238-replan-algorithm AC17：每日上限 180 分，階段 1 改成 90 分用掉階段 2（120 分）當天的分鐘數：階段 2 不能放回原時段，重新排，放不下列在無法排入，原因照現有排程規則。"""
     old = _with(_stages(2), "s2", duration=120)

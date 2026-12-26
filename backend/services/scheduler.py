@@ -675,12 +675,13 @@ def replan_suggestion(
             retry_ids.add(violation)
             continue
         forced.update(new_forced)
-        # 前一個階段在後面幾輪排進去了：forced 的階段不再是「前一個階段還沒排入」，改成重排
+        # 前一個階段排進去了（且這一輪沒有被列入 forced）：forced 的階段不再是「前一個階段還沒排入」，改成重排
         released = [
             task_id for task_id in forced
             if (key := _stage_key(current_by_id[task_id], -1))
             and (previous := by_stage.get(key)) is not None
             and previous["id"] in placed_end
+            and previous["id"] not in forced
         ]
         if released:
             others = fixed + built["scheduled"]

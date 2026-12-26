@@ -59,12 +59,12 @@ const uiStubs = {
   USkeleton: true,
   // 反映 open 的提示框，內容與打叉按鈕都畫出來
   UModal: defineComponent({
-    props: { open: Boolean, title: String },
+    props: { open: Boolean, title: String, dismissible: { type: Boolean, default: true } },
     emits: ['update:open'],
     setup(props, { slots, emit }) {
       return () =>
         props.open
-          ? h('div', { 'data-testid': 'modal' }, [
+          ? h('div', { 'data-testid': 'modal', 'data-dismissible': String(props.dismissible) }, [
               h('h2', props.title),
               h('button', {
                 'data-testid': 'modal-close',
@@ -168,6 +168,7 @@ describe('ScheduleSuggestion.vue', () => {
     noticeRef.value = {
       moved: [
         {
+          task_id: 't1',
           title: '移動的任務',
           previousStart: '2026-09-10T09:00:00Z',
           previousEnd: '2026-09-10T10:00:00Z',
@@ -175,9 +176,16 @@ describe('ScheduleSuggestion.vue', () => {
           end: '2026-09-10T12:00:00Z',
         },
       ],
-      added: [{ title: '新的任務', start: '2026-09-10T13:00:00Z', end: '2026-09-10T14:00:00Z' }],
-      removed: ['被刪的任務'],
-      dropped: [{ title: '放不下的任務', reason: '沒有足夠的空檔可以安排' }],
+      added: [
+        {
+          task_id: 't2',
+          title: '新的任務',
+          start: '2026-09-10T13:00:00Z',
+          end: '2026-09-10T14:00:00Z',
+        },
+      ],
+      removed: [{ task_id: 't3', title: '被刪的任務' }],
+      dropped: [{ task_id: 't4', title: '放不下的任務', reason: '沒有足夠的空檔可以安排' }],
     };
     const wrapper = render();
 
@@ -193,18 +201,49 @@ describe('ScheduleSuggestion.vue', () => {
       expect(text).toContain(expected);
     }
 
+    const range = (start: string, end: string) => {
+      const a = new Date(start);
+      const b = new Date(end);
+      return `${a.toLocaleString()} - ${b.toLocaleTimeString()}`;
+    };
+    const movedRow = wrapper.findAll('li').find((li) => li.text().includes('移動的任務'))!;
+    expect(movedRow.text()).toContain(range('2026-09-10T09:00:00Z', '2026-09-10T10:00:00Z'));
+    expect(movedRow.text()).toContain(range('2026-09-10T11:00:00Z', '2026-09-10T12:00:00Z'));
+
     await wrapper.find('[data-testid="modal-close"]').trigger('click');
 
     expect(noticeRef.value).toBeNull();
     expect(wrapper.find('[data-testid="modal"]').exists()).toBe(false);
   });
 
-  it('issue-238-task-fields-changed AC8：四類都沒有時寫「建議的時段沒有改變，請再按確認排程」', () => {
+  it('issue-238-task-fields-changed AC8：提示框點外面或按 Esc 不會關閉，只有打叉能關', () => {
     noticeRef.value = { moved: [], added: [], removed: [], dropped: [] };
 
-    expect(render().find('[data-testid="modal"]').text()).toContain(
-      '建議的時段沒有改變，請再按確認排程',
-    );
+    expect(render().find('[data-testid="modal"]').attributes('data-dismissible')).toBe('false');
+  });
+
+  it('issue-238-task-fields-changed AC8：只有移動、沒有排不進去時，提示框沒有「排不進去」分類', () => {
+    noticeRef.value = {
+      moved: [
+        {
+          task_id: 't1',
+          title: '移動的任務',
+          previousStart: '2026-09-10T09:00:00Z',
+          previousEnd: '2026-09-10T10:00:00Z',
+          start: '2026-09-10T11:00:00Z',
+          end: '2026-09-10T12:00:00Z',
+        },
+      ],
+      added: [],
+      removed: [],
+      dropped: [],
+    };
+
+    const text = render().find('[data-testid="modal"]').text();
+    expect(text).toContain('移動時段');
+    expect(text).not.toContain('排不進去');
+    expect(text).not.toContain('新加入');
+    expect(text).not.toContain('被拿掉');
   });
 
   const CONFIRM = '確認排程並寫入 Calendar';

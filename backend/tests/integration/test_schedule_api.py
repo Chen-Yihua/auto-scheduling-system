@@ -703,7 +703,7 @@ async def test_reschedule_tasks_returns_succeeded_and_failed(logged_in_user):
     assert res.status_code == status.HTTP_200_OK
     assert res.json()["succeeded"] == []
     assert res.json()["failed"][0]["task_id"] == "bad-id"
-    assert empty.status_code == 422
+    assert empty.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
 
 
 @pytest.mark.asyncio
@@ -1200,7 +1200,7 @@ async def test_issue_223_tab_suggestion_ac4_malformed_request_is_422_and_writes_
         created_after_bad = list(google["created"])
         good = await ac.post("/schedule/confirm", json={"suggestion_id": suggestion["suggestion_id"]})
 
-    assert bad.status_code == 422
+    assert bad.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
     assert bad.json()["error_code"] == "VALIDATION_ERROR"
     assert created_after_bad == []
     assert good.status_code == status.HTTP_200_OK
@@ -1349,6 +1349,8 @@ async def test_issue_238_ac1_changed_duration_writes_nothing_and_adjusted_sugges
     assert shown["manual:b"]["previous_start"] is None and shown["manual:b"]["previous_end"] is None
     assert _span(shown["manual:b"]) == _span(_by_id(original)["manual:b"])
     assert shown["manual:b"]["change"] is None
+    assert adjusted["removed"] == []
+    assert adjusted["dropped"] == []
     assert adjusted["rebuilt"] is False
 
 

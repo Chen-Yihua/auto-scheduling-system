@@ -357,30 +357,76 @@ describe('useSchedule composable', () => {
         expect(ctx.scheduled.value).toHaveLength(4);
         expect(ctx.adjustmentNotice.value).toEqual({
           moved: [
-            { title: '任務1', previousStart: 'p1', previousEnd: 'p2', start: 'a', end: 'b' },
-            { title: '任務2', previousStart: 'p1', previousEnd: 'p2', start: 'a', end: 'b' },
+            {
+              task_id: '1',
+              title: '任務1',
+              previousStart: 'p1',
+              previousEnd: 'p2',
+              start: 'a',
+              end: 'b',
+            },
+            {
+              task_id: '2',
+              title: '任務2',
+              previousStart: 'p1',
+              previousEnd: 'p2',
+              start: 'a',
+              end: 'b',
+            },
           ],
-          added: [{ title: '任務3', start: 'a', end: 'b' }],
-          removed: ['被刪的任務'],
-          dropped: [{ title: '放不下的任務', reason: '沒有足夠的空檔可以安排' }],
+          added: [{ task_id: '3', title: '任務3', start: 'a', end: 'b' }],
+          removed: [{ task_id: '5', title: '被刪的任務' }],
+          dropped: [{ task_id: '6', title: '放不下的任務', reason: '沒有足夠的空檔可以安排' }],
         });
       });
 
-      it('AC8：四類都沒有調整時，提示框內容全空', async () => {
+      const emptyResponse = (id: string) =>
+        adjustedResponse({ suggestion_id: id, dropped: [], removed: [], scheduled: [task('4')] });
+      const confirmCalls = () =>
+        fetchSpy.mock.calls.filter(([url]) => url === 'http://api/schedule/confirm');
+
+      it('AC16：四類都沒有時不顯示提示框，用新的建議編號自動確認一次', async () => {
         const ctx = await arrange();
         fetchSpy.mockRejectedValueOnce(apiError('SUGGESTION_OUTDATED'));
-        fetchSpy.mockResolvedValueOnce(
-          adjustedResponse({ dropped: [], removed: [], scheduled: [task('4')] }),
-        );
+        fetchSpy.mockResolvedValueOnce(emptyResponse('s2'));
+        fetchSpy.mockResolvedValueOnce({ confirmed: [], failed: [] });
+        fetchSpy.mockResolvedValueOnce(emptyResponse('s3'));
 
         await ctx.confirmSchedule();
 
-        expect(ctx.adjustmentNotice.value).toEqual({
-          moved: [],
-          added: [],
-          removed: [],
-          dropped: [],
-        });
+        expect(ctx.adjustmentNotice.value).toBeNull();
+        expect(confirmCalls().map(([, opts]) => opts.body)).toEqual([
+          { suggestion_id: 's1' },
+          { suggestion_id: 's2' },
+        ]);
+      });
+
+      it('AC16：自動確認又回 SUGGESTION_OUTDATED 且四類仍都沒有 → 不再自動確認，停在第 3 步，不顯示提示框', async () => {
+        const ctx = await arrange();
+        fetchSpy.mockRejectedValueOnce(apiError('SUGGESTION_OUTDATED'));
+        fetchSpy.mockResolvedValueOnce(emptyResponse('s2'));
+        fetchSpy.mockRejectedValueOnce(apiError('SUGGESTION_OUTDATED'));
+        fetchSpy.mockResolvedValueOnce(emptyResponse('s3'));
+
+        await ctx.confirmSchedule();
+
+        expect(confirmCalls()).toHaveLength(2);
+        expect(ctx.adjustmentNotice.value).toBeNull();
+        expect(ctx.scheduled.value).toHaveLength(1);
+        expect(ctx.confirming.value).toBe(false);
+      });
+
+      it('AC16、AC8：自動確認後再次回 SUGGESTION_OUTDATED 且這次有內容 → 顯示提示框，不再自動確認', async () => {
+        const ctx = await arrange();
+        fetchSpy.mockRejectedValueOnce(apiError('SUGGESTION_OUTDATED'));
+        fetchSpy.mockResolvedValueOnce(emptyResponse('s2'));
+        fetchSpy.mockRejectedValueOnce(apiError('SUGGESTION_OUTDATED'));
+        fetchSpy.mockResolvedValueOnce(adjustedResponse({ suggestion_id: 's3' }));
+
+        await ctx.confirmSchedule();
+
+        expect(confirmCalls()).toHaveLength(2);
+        expect(ctx.adjustmentNotice.value?.moved).toHaveLength(2);
       });
 
       it('AC6：回應 rebuilt 是 true → 顯示 SUGGESTION_EXPIRED 的現有提示', async () => {

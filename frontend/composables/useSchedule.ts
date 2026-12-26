@@ -47,6 +47,7 @@ function buildAdjustmentNotice(res: ScheduleSuggestion): AdjustmentNotice {
     moved: res.scheduled
       .filter((item) => item.change === 'adjusted' && item.previous_start && item.previous_end)
       .map((item) => ({
+        task_id: item.task_id,
         title: item.title,
         previousStart: item.previous_start as string,
         previousEnd: item.previous_end as string,
@@ -55,9 +56,18 @@ function buildAdjustmentNotice(res: ScheduleSuggestion): AdjustmentNotice {
       })),
     added: res.scheduled
       .filter((item) => item.change === 'added')
-      .map((item) => ({ title: item.title, start: item.start, end: item.end })),
-    removed: res.removed.map((item) => item.title),
-    dropped: res.dropped.map((item) => ({ title: item.title, reason: item.reason })),
+      .map((item) => ({
+        task_id: item.task_id,
+        title: item.title,
+        start: item.start,
+        end: item.end,
+      })),
+    removed: res.removed.map((item) => ({ task_id: item.task_id, title: item.title })),
+    dropped: res.dropped.map((item) => ({
+      task_id: item.task_id,
+      title: item.title,
+      reason: item.reason,
+    })),
   };
 }
 
@@ -149,7 +159,8 @@ function useScheduleImpl() {
 
   // 後端寫入它存的快照，所以只送建議編號、不送內容。結束後重新產生建議以反映最新狀態；
   // 建議過期時直接重新產生，讓使用者看過再確認；尚未連接在這裡是一般錯誤（這個畫面沒有「尚未連接」狀態）
-  const confirmSchedule = async () => {
+  // 四個分類都沒有時自動確認一次；autoConfirm 是 false 表示這次已經是自動確認，不再往下自動
+  const runConfirm = async (autoConfirm: boolean) => {
     confirming.value = true;
     const baseSuggestionId = suggestionId.value ?? undefined;
     try {
@@ -195,10 +206,20 @@ function useScheduleImpl() {
         return;
       }
       if (isSuggestionOutdatedError(error)) {
-        // 不自動再確認：調整後的建議要使用者看過
         const res = await requestSuggestion(baseSuggestionId);
-        if (res?.rebuilt) toast.add(expiredToast());
-        else if (res) adjustmentNotice.value = buildAdjustmentNotice(res);
+        if (res?.rebuilt) {
+          toast.add(expiredToast());
+        } else if (res) {
+          const notice = buildAdjustmentNotice(res);
+          const isEmpty =
+            !notice.moved.length &&
+            !notice.added.length &&
+            !notice.removed.length &&
+            !notice.dropped.length;
+          // 有內容要使用者看過，不自動確認；沒有內容才自動確認一次
+          if (!isEmpty) adjustmentNotice.value = notice;
+          else if (autoConfirm) await runConfirm(false);
+        }
         return;
       }
       if (isAuthError(error)) {
@@ -219,6 +240,8 @@ function useScheduleImpl() {
       confirming.value = false;
     }
   };
+
+  const confirmSchedule = () => runConfirm(true);
 
   return {
     loading,

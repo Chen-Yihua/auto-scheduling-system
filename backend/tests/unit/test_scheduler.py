@@ -863,7 +863,7 @@ def test_ac25_derived_deadline_counts_as_urgent_so_earlier_stage_is_scheduled_fi
 
 
 def test_ac26_scheduled_items_remember_their_parent_for_the_confirm_snapshot():
-    """AC26：排程建議的每一筆帶 parent_id 存進快照，前一個階段被刪掉後確認時仍知道要擋哪些階段。"""
+    """AC26：排程建議的每一筆帶 parent_id，局部重排排序時用它判斷同一個主任務的階段順序。"""
     tasks = [_stage("s1", "p", 1), _task("t", "一般任務", "Low")]
     free_slots = [_slot("2026-09-10T09:00:00Z", "2026-09-10T12:00:00Z")]
 

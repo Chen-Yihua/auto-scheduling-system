@@ -18,16 +18,12 @@ const {
   confirmSchedule,
 } = useSchedule();
 
-// 提示框開著；按打叉（或點外面）關閉時清掉內容
+// 提示框開著；只有按打叉會關閉並清掉內容
 const noticeOpen = computed({
   get: () => adjustmentNotice.value !== null,
   set: (open: boolean) => {
     if (!open) adjustmentNotice.value = null;
   },
-});
-const noticeIsEmpty = computed(() => {
-  const n = adjustmentNotice.value;
-  return !n || (!n.moved.length && !n.added.length && !n.removed.length && !n.dropped.length);
 });
 
 // 跨日時才重複顯示日期
@@ -140,16 +136,15 @@ const formatRange = (start: string, end: string) => {
       </div>
     </div>
 
-    <UModal v-model:open="noticeOpen" title="部分任務或日曆有變更">
+    <UModal v-model:open="noticeOpen" title="部分任務或日曆有變更" :dismissible="false">
       <!-- Nuxt UI 3.1.0 的 slot 型別和新版 Vue 不相容（誤報）；升級後不再報錯時 vue-tsc 會提示移除 -->
       <!-- @vue-expect-error -->
       <template #body>
-        <p v-if="noticeIsEmpty" class="text-sm">建議的時段沒有改變，請再按確認排程</p>
-        <div v-else-if="adjustmentNotice" class="space-y-4 text-sm">
+        <div v-if="adjustmentNotice" class="space-y-4 text-sm">
           <div v-if="adjustmentNotice.moved.length > 0">
             <div class="font-semibold mb-1">移動時段</div>
             <ul class="space-y-1">
-              <li v-for="item in adjustmentNotice.moved" :key="`moved-${item.title}-${item.start}`">
+              <li v-for="item in adjustmentNotice.moved" :key="`moved-${item.task_id}`">
                 {{ item.title }}：{{ formatRange(item.previousStart, item.previousEnd) }} →
                 {{ formatRange(item.start, item.end) }}
               </li>
@@ -158,7 +153,7 @@ const formatRange = (start: string, end: string) => {
           <div v-if="adjustmentNotice.added.length > 0">
             <div class="font-semibold mb-1">新加入</div>
             <ul class="space-y-1">
-              <li v-for="item in adjustmentNotice.added" :key="`added-${item.title}-${item.start}`">
+              <li v-for="item in adjustmentNotice.added" :key="`added-${item.task_id}`">
                 {{ item.title }}：{{ formatRange(item.start, item.end) }}
               </li>
             </ul>
@@ -166,15 +161,15 @@ const formatRange = (start: string, end: string) => {
           <div v-if="adjustmentNotice.removed.length > 0">
             <div class="font-semibold mb-1">被拿掉（已刪除、已完成或已排程）</div>
             <ul class="space-y-1">
-              <li v-for="title in adjustmentNotice.removed" :key="`removed-${title}`">
-                {{ title }}
+              <li v-for="item in adjustmentNotice.removed" :key="`removed-${item.task_id}`">
+                {{ item.title }}
               </li>
             </ul>
           </div>
           <div v-if="adjustmentNotice.dropped.length > 0">
             <div class="font-semibold mb-1">排不進去</div>
             <ul class="space-y-1">
-              <li v-for="item in adjustmentNotice.dropped" :key="`dropped-${item.title}`">
+              <li v-for="item in adjustmentNotice.dropped" :key="`dropped-${item.task_id}`">
                 {{ item.title }}：{{ item.reason }}
               </li>
             </ul>

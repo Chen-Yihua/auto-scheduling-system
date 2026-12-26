@@ -123,13 +123,14 @@ export interface RescheduleTasksResult {
 // 調整後的建議給使用者看的提示框內容：系統做了哪些調整
 export interface AdjustmentNotice {
   moved: {
+    task_id: string;
     title: string;
     previousStart: string;
     previousEnd: string;
     start: string;
     end: string;
   }[];
-  added: { title: string; start: string; end: string }[];
-  removed: string[];
-  dropped: { title: string; reason: string }[];
+  added: { task_id: string; title: string; start: string; end: string }[];
+  removed: { task_id: string; title: string }[];
+  dropped: { task_id: string; title: string; reason: string }[];
 }

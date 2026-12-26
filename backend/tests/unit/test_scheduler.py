@@ -1468,8 +1468,8 @@ def _ac17_two_parents_setup():
     return old, scheduled, new
 
 
-def test_issue_238_replan_algorithm_ac17_ac9_stage_replanned_back_to_same_time_is_not_marked():
-    """issue-238-replan-algorithm AC17、AC9：q1、r1 改長；q2 原時段被別的重排任務暫時占住而改成重排，最後排回和原建議相同的時間：q2 沒有標記，q1 照舊標 adjusted。"""
+def test_issue_238_replan_algorithm_ac17_stage_replanned_back_to_same_time_is_not_marked():
+    """issue-238-replan-algorithm AC17、需求 9：q1、r1 改長；q2 原時段被別的重排任務暫時占住而改成重排，最後排回和原建議相同的時間：q2 沒有標記，q1 照舊標 adjusted。"""
     old, scheduled, new = _ac17_two_parents_setup()
 
     result = _replan(old, scheduled, new, WORK_SLOTS, buffer=15, daily_max=360)
@@ -1477,6 +1477,35 @@ def test_issue_238_replan_algorithm_ac17_ac9_stage_replanned_back_to_same_time_i
     by_id = {i["task_id"]: i for i in result["scheduled"]}
     assert by_id["q1"]["change"] == "adjusted"
     assert by_id["q2"] == scheduled[3]
+
+
+@pytest.mark.parametrize("changes", [
+    {"priority": "High"},
+    {"due_date": "2026-09-20T00:00:00Z"},
+    {"sort_order": -1},
+])
+def test_issue_238_replan_algorithm_ac17_user_changed_task_back_at_same_time_is_not_marked(changes):
+    """issue-238-replan-algorithm AC17：只改優先序、截止日期或排序的任務被重排，排回和原建議相同的時間：沒有標記。"""
+    old = [_pt("x", sort_order=0), _pt("b", sort_order=1), _pt("c", sort_order=2)]
+    scheduled = [_sug("x", 8, 9), _sug("b", 9, 10), _sug("c", 10, 11)]
+
+    result = _replan(old, scheduled, _with(old, "b", **changes), WORK_SLOTS)
+
+    assert sorted(result["scheduled"], key=lambda i: i["task_id"]) == sorted(scheduled, key=lambda i: i["task_id"])
+
+
+def test_issue_238_replan_algorithm_ac17_second_replan_does_not_carry_previous_adjusted_mark():
+    """issue-238-replan-algorithm AC17：第一次局部重排 x 標 adjusted；以該結果為原建議再重排別的任務，固定的 x 沒有標記。"""
+    old = [_pt("x", sort_order=0), _pt("b", sort_order=1), _pt("c", sort_order=2)]
+    scheduled = [_sug("x", 8, 9), _sug("b", 9, 10), _sug("c", 10, 11)]
+    first_tasks = _with(old, "x", duration=120)
+    first = _replan(old, scheduled, first_tasks, WORK_SLOTS)
+    assert {i["task_id"]: i for i in first["scheduled"]}["x"]["change"] == "adjusted"
+
+    second = _replan(first_tasks, first["scheduled"], _with(first_tasks, "c", duration=90), WORK_SLOTS)
+
+    by_id = {i["task_id"]: i for i in second["scheduled"]}
+    assert "change" not in by_id["x"]
 
 
 def test_issue_238_replan_algorithm_ac17_released_stage_is_replanned_when_daily_max_is_used_up():

@@ -604,6 +604,10 @@ def _fits_original_slot(
     return previous_end is None or start >= previous_end + buffer
 
 
+def _without_change(item: dict) -> dict:
+    return {k: v for k, v in item.items() if k != "change"}
+
+
 def replan_suggestion(
     scheduled: list[dict],
     unscheduled: list[dict],
@@ -700,12 +704,13 @@ def replan_suggestion(
             break
 
     original = {i["task_id"]: i for i in scheduled}
-    final_scheduled = list(fixed)
+    # 輸入若是上一次局部重排的結果，會帶著上一次的 change；固定與排回原時間的不標，要拿掉
+    final_scheduled = [_without_change(i) for i in fixed]
     for i in built["scheduled"]:
         before = original.get(i["task_id"])
-        # 原本固定、後來才改成重排的任務，排回原時段時不標記；使用者改過的（affected.replan）照舊標
-        if before is not None and i["task_id"] not in affected.replan and (i["start"], i["end"]) == (before["start"], before["end"]):
-            final_scheduled.append(before)
+        # 重新排後時間和原建議相同的任務不標記，不管有沒有被使用者改過
+        if before is not None and (i["start"], i["end"]) == (before["start"], before["end"]):
+            final_scheduled.append(_without_change(before))
         else:
             final_scheduled.append({**i, "change": CHANGE_ADJUSTED if i["task_id"] in retry_ids else CHANGE_ADDED})
     final_unscheduled = kept_unscheduled + [

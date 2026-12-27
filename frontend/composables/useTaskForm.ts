@@ -28,6 +28,7 @@ import { priorityLabel } from '@/utils/labels';
 import {
   changedSchedule,
   releasedStagesToast,
+  savedWithReleasedStagesToast,
   scheduledChangeToast,
 } from '@/utils/rescheduleToasts';
 import { useGoogleCalendar } from '@/composables/useGoogleCalendar';
@@ -526,8 +527,16 @@ function useTaskFormImpl() {
           triggerCalendarReload();
         }
       } else {
-        toast.add({ title: '儲存成功', color: 'success', icon: 'i-lucide-check' });
-        await afterStagesReleased(updated?.released_stages);
+        const stages = updated?.released_stages;
+        toast.add(
+          stages?.length
+            ? savedWithReleasedStagesToast(stages)
+            : { title: '儲存成功', color: 'success', icon: 'i-lucide-check' },
+        );
+        if (stages?.length) {
+          await fetchSchedulableTasks();
+          triggerCalendarReload();
+        }
       }
       await delay(300);
       await fetchTasks();

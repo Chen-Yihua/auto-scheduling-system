@@ -90,6 +90,20 @@ export function batchRescheduleToast(
   };
 }
 
+// 取消完成的階段自己沒有改回未排程、但後面的階段改回未排程：表單與完成按鈕只跳這一個通知
+export function savedWithReleasedStagesToast(stages: ReleasedStage[]) {
+  return {
+    title: '儲存成功',
+    description: [
+      '後面的階段已改回未排程，請重新產生排程建議',
+      ...stages.map((s) => `階段 ${s.stage}：${s.title}`),
+    ].join('\n'),
+    color: 'success' as const,
+    icon: 'i-lucide-check',
+    ui: MULTILINE_TOAST_UI,
+  };
+}
+
 // 前面的階段變成未排程，後面已排程的階段一起改回未排程後的通知
 export function releasedStagesToast(stages: ReleasedStage[]) {
   return {

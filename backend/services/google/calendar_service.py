@@ -334,7 +334,10 @@ async def update_calendar_event_title(clerk_id: str, event_id: str, title: str) 
         access_token, calendar_id = await _get_access_token_and_primary_calendar_id(clerk_id)
         await patch_calendar_event_summary(access_token, calendar_id, event_id, title)
     except (httpx.HTTPStatusError, httpx.RequestError) as e:
-        logger.warning("更新 Google Calendar 事件標題失敗 event_id=%s: %s", event_id, e)
+        if isinstance(e, httpx.HTTPStatusError):
+            logger.warning("更新 Google Calendar 事件標題失敗 event_id=%s: %s %s", event_id, e.response.status_code, e.response.text)
+        else:
+            logger.warning("更新 Google Calendar 事件標題失敗 event_id=%s: %s", event_id, type(e).__name__)
         return False
     except AppError as e:
         logger.warning("更新 Google Calendar 事件標題失敗 event_id=%s: %s", event_id, e.detail)

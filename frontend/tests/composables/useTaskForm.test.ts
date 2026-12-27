@@ -1628,8 +1628,29 @@ describe('useTaskForm：階段改回未排程的通知', () => {
 
     await submitAndFlushTimers(() => ctx.onEdit(submitEvent(ctx.state)));
 
-    expect(releasedToast()).toEqual(expect.objectContaining({ description: '階段 2：階段二' }));
+    const toasts = toastSpy.add.mock.calls.map((c) => c[0]);
+    expect(toasts).toHaveLength(1);
+    expect(toasts[0].description).toContain(RELEASED_TITLE);
+    expect(toasts[0].description).toContain('階段 2：階段二');
     expect(triggerCalendarReloadSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('issue-242-edit-scheduled AC25：PUT 回 released: false 與一個 released_stages → 只有一個通知，標題「儲存成功」，內容含後面的階段已改回未排程與階段清單', async () => {
+    const ctx = useTaskForm();
+    ctx.startEditTask(fakeTask('s1'));
+    fetchSpy.mockResolvedValueOnce({
+      ...fakeTask('s1'),
+      released: false,
+      released_stages: [RELEASED[0]],
+    });
+
+    await submitAndFlushTimers(() => ctx.onEdit(submitEvent(ctx.state)));
+
+    const toasts = toastSpy.add.mock.calls.map((c) => c[0]);
+    expect(toasts).toHaveLength(1);
+    expect(toasts[0].title).toBe('儲存成功');
+    expect(toasts[0].description).toContain(RELEASED_TITLE);
+    expect(toasts[0].description).toContain('階段 2：階段二');
   });
 
   async function submitAndFlushTimers(promiseFactory: () => Promise<unknown>) {

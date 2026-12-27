@@ -265,7 +265,13 @@ describe('TodayTasks.vue', () => {
 
   it('issue-242-edit-scheduled AC1：外部項目表單儲存成功 → 只呼叫一次儲存欄位（帶任務標題給通知用），不呼叫重新排程；表單關閉', async () => {
     tasksRef.value = [
-      task({ id: 'github:1', source: 'github', calendar_event_id: 'e', ...OVERDUE }),
+      task({
+        id: 'github:1',
+        source: 'github',
+        title: '外部項目標題',
+        calendar_event_id: 'e',
+        ...OVERDUE,
+      }),
     ];
     saveTaskFieldsSpy.mockResolvedValue(true);
 
@@ -275,7 +281,7 @@ describe('TodayTasks.vue', () => {
     expect(saveTaskFieldsSpy).toHaveBeenCalledTimes(1);
     expect(saveTaskFieldsSpy).toHaveBeenCalledWith(
       'github:1',
-      'github:1',
+      '外部項目標題',
       expect.objectContaining({ duration: 90 }),
     );
     expect(rescheduleTasksSpy).not.toHaveBeenCalled();

@@ -12,7 +12,7 @@ import {
 } from '@/utils/errorMessages';
 import {
   changedSchedule,
-  releasedStagesToast,
+  savedWithReleasedStagesToast,
   scheduledChangeToast,
   type RescheduleOutcome,
 } from '@/utils/rescheduleToasts';
@@ -102,7 +102,8 @@ function useSchedulableTasksImpl() {
       // 改回未排程、移除了 Google 事件，或後面已排程的階段改回未排程：清單和日曆都要重新載入
       const changeToast = res && scheduledChangeToast(task.title, res);
       if (changeToast) toast.add(changeToast);
-      else if (res?.released_stages?.length) toast.add(releasedStagesToast(res.released_stages));
+      else if (res?.released_stages?.length)
+        toast.add(savedWithReleasedStagesToast(res.released_stages));
       if (res && (changedSchedule(res) || res.released_stages?.length)) {
         await fetchSchedulableTasks();
         triggerCalendarReload();

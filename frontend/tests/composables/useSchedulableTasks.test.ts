@@ -233,10 +233,10 @@ describe('useSchedulableTasks composable', () => {
     );
   });
 
+  // issue-242-edit-scheduled AC25：標題「儲存成功」，內容是說明加階段清單
   const RELEASED_TOAST = {
-    title: '後面的階段已改回未排程，請重新產生排程建議',
-    description: '階段 2：階段二',
-    color: 'warning',
+    title: '儲存成功',
+    description: '後面的階段已改回未排程，請重新產生排程建議\n階段 2：階段二',
   };
 
   it('issue-256-stage-order AC21、AC22：取消完成後 released_stages 有階段 → 跳通知、重新載入任務清單與首頁日曆', async () => {
@@ -251,6 +251,7 @@ describe('useSchedulableTasks composable', () => {
 
     await ctx.toggleDone(fakeTask({ id: 'manual:s1', status: 'Done' }));
 
+    expect(toastSpy.add).toHaveBeenCalledTimes(1);
     expect(toastSpy.add).toHaveBeenCalledWith(expect.objectContaining(RELEASED_TOAST));
     expect(fetchSpy).toHaveBeenNthCalledWith(
       2,
@@ -303,6 +304,25 @@ describe('useSchedulableTasks composable', () => {
     expect(toastSpy.add).toHaveBeenCalledWith(
       expect.objectContaining({ title: '「寫報告」已改回未排程，請重新產生排程建議' }),
     );
+    expect(triggerCalendarReloadSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('issue-242-edit-scheduled AC25：toggleDone 取消完成，回應 released: false 與一個 released_stages → 只有一個通知，標題「儲存成功」，內容含階段清單；重新載入清單與日曆', async () => {
+    fetchSpy
+      .mockResolvedValueOnce({
+        task_id: 'manual:s1',
+        done: false,
+        released: false,
+        released_stages: [{ task_id: 'manual:s2', stage: 2, title: '階段二' }],
+      })
+      .mockResolvedValueOnce([]);
+    const ctx = useSchedulableTasks();
+
+    await ctx.toggleDone(fakeTask({ id: 'manual:s1', status: 'Done' }));
+
+    expect(toastSpy.add).toHaveBeenCalledTimes(1);
+    expect(toastSpy.add.mock.calls[0]![0].title).toBe('儲存成功');
+    expect(toastSpy.add.mock.calls[0]![0].description).toContain('階段 2：階段二');
     expect(triggerCalendarReloadSpy).toHaveBeenCalledTimes(1);
   });
 

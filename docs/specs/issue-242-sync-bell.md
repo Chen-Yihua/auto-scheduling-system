@@ -82,6 +82,7 @@ issue：#242。
     2. 按鈴鐺打開下拉清單，新的在上面，每一筆寫標題、情況與時間；沒有通知時寫「沒有通知」。
     3. 每一筆有關閉按鈕，按了才清掉，重新整理後也不再出現；只打開清單不算看過。
     4. 按關閉時，同一個項目已經記了一筆新的通知（使用者還沒看過）：新的通知不清掉。按關閉成功後鈴鐺重新讀取，新的通知馬上出現。
+    5. 按關閉失敗（例如網路斷線、伺服器錯誤）時，跳錯誤 toast「關閉通知失敗」，那一筆通知留著，使用者可以再按一次。
 12. 鈴鐺在打開任何頁面、換頁時重新讀取；使用者儲存、按完成按鈕、插入新階段、按立即同步、連結帳號、更新平台憑證成功後也重新讀取。
 13. 項目被刪掉時，它的通知一起消失。
 14. 使用者只能讀取、關閉自己項目的通知。關閉別人的項目或不存在的項目的通知時回成功、什麼都不改，不透露項目是否存在；項目 id 格式錯誤時回 400，和現有用組合 id 的 API 一致；沒有登入時回 401。
@@ -148,6 +149,7 @@ issue：#242。
 | AC21 | 14 | 讀取通知只回自己的項目；關閉別人的項目或不存在的項目的通知時，回成功但什麼都不改，不透露項目是否存在；項目 id 格式錯誤回 400 `INVALID_REQUEST`；沒有登入時讀取、關閉都回 401 |
 | AC22 | 9 | 使用者的修改在交易裡寫入失敗（例如交易裡重新判斷後回 409）：任務沒有通知 |
 | AC23 | 11.4 | 使用者看到項目 X 的通知 A；關閉前，同步在 X 上記了新的通知 B；使用者按 A 的關閉按鈕：B 還在，鈴鐺馬上顯示 B，數量不變 |
+| AC24 | 11.5 | 按某一筆通知的關閉按鈕，關閉失敗：跳錯誤 toast「關閉通知失敗」；那一筆還在，數量不變；再按一次成功時照常清掉 |
 
 ### 回歸保證
 
@@ -208,14 +210,14 @@ issue：#242。
 | AC1 | 已排程、未完成、沒有 `due_date` 的 Moodle 項目，立即同步時平台截止日期改成另一個時間點 | 事件刪除；事件編號清掉；`notice` 是截止日期改回未排程 |
 | AC2 | 已排程的 Jira 項目：平台截止日期被清掉；有 `due_date`、平台截止日期改了；平台截止日期沒變；已排程的 Moodle 項目原本沒有平台截止日期，這次有了，而且晚於 `scheduled_end`；同樣的 Moodle 項目，新截止日期剛好等於 `scheduled_end` | Google fake 沒有收到呼叫；事件編號不變；沒有 `notice` |
 | AC3 | 平台截止日期改了：沒有事件編號的項目；`done` 是 true、有事件編號的項目 | Google fake 沒有收到呼叫；沒有 `notice` |
-| AC4 | 同 AC1，Google 刪除分別回：沒有連接、401、403、一直 503 | 同步回 200；`platform_due_date` 已更新；事件編號不變；`notice` 是截止日期但 Google 沒更新 |
+| AC4 | 同 AC1，把刪 Google 事件的函式換成直接丟例外，分別丟：`ReauthRequiredError`（沒有連接與 401 都是這一種）、一般 `AppError`、403、暫時失敗 | 同步回 200；`platform_due_date` 已更新；事件編號不變；`notice` 是截止日期但 Google 沒更新 |
 | AC5 | 兩個項目要改回未排程，第一個刪除回 401、第二個成功 | 第一個事件編號不變、失敗的 `notice`；第二個事件編號清掉、成功的 `notice` |
 | AC6 | 已排程、`scheduled_start` 在明天的 GitHub 項目與 Jira 項目，同步時平台回報完成 | 事件刪除；`/schedule/tasks` 裡是 Done；事件編號、排程時段是 `null`；`notice` 是平台完成已移除 |
 | AC7 | `scheduled_start` 在一小時前、沒有值，各自同步時平台回報完成 | Google fake 沒有收到呼叫；事件編號不變；沒有 `notice` |
 | AC8 | `scheduled_start` 在明天，平台同時回報完成並改了截止日期 | 事件刪除；`notice` 是平台完成已移除 |
 | AC9 | 同 AC6，Google 刪除回 401 | 項目是 Done；事件編號不變；`notice` 是平台完成但 Google 沒更新 |
 | AC19 | 立即同步，在刪除 Google 之後、交易之前把項目的事件編號清掉；另一個案例換成另一個 | 平台資料已更新；事件編號分別是 `null`、另一個編號；沒有 `notice` |
-| AC20 | 第一次同步刪除 Google 後讓交易回 `SUPERSEDED`（不寫入）；再同步一次，Google fake 對這個事件回 404 | 第一次後事件編號不變；第二次後事件編號清掉，有 `notice` |
+| AC20 | 第一次同步刪除 Google 後讓交易回 `SUPERSEDED`（不寫入）；再同步一次，刪 Google 事件的假函式直接回成功（「404 當作刪除成功」由既有的 `test_google_calendar_service.py` 負責） | 第一次後事件編號不變；第二次後事件編號清掉，有 `notice` |
 
 ### 後端：`backend/tests/integration/test_manual_task_api.py`
 
@@ -238,9 +240,9 @@ issue：#242。
 
 | AC / R | 情境 | 預期 |
 |---|---|---|
-| AC14 | 同一個任務先因修改記一筆、再因修改記一筆；同一個外部項目先後在兩次同步各記一筆 | `GET /notifications` 每個項目只有一筆，時間是後面那次 |
+| AC14 | 直接寫資料庫：同一個任務先後記兩筆通知；同一個外部項目先後記兩筆通知 | `GET /notifications` 每個項目只有一筆，時間是後面那次 |
 | AC15 | 使用者有手動任務、Jira 項目、Moodle 項目各一筆通知，時間不同 | `GET` 回 3 筆，新的在前面，各有標題、情況、時間；用 `POST /notifications/dismiss` 關閉 Moodle 那一筆回 204，再 `GET` 剩 2 筆 |
-| AC17 | 有通知的手動任務被刪掉；有通知的平台項目在下一次同步時平台上已不存在 | `GET` 不再有這兩筆 |
+| AC17 | 有通知的手動任務用 `DELETE` 刪掉；有通知的平台項目直接呼叫 `delete_missing_items`（平台上已不存在的項目） | `GET` 不再有這兩筆 |
 | AC21 | 使用者 B 有通知；使用者 A `GET`；A 關閉 B 的項目；A 關閉不存在的 id | A 看不到 B 的通知；兩個關閉都回 204，B 的通知還在 |
 | AC21 | 關閉時 `item_id` 沒有前綴、前綴不認得 | 回 400 `INVALID_REQUEST` |
 | AC21 | 沒有登入時 `GET`、關閉 | 都回 401 |
@@ -254,7 +256,8 @@ issue：#242。
 | AC15 | 按其中一筆的關閉按鈕，重新讀取時 API 回剩下的 2 筆 | 送 `POST /notifications/dismiss`，帶這筆的 `item_id` 與 `created_at`；接著重新讀取；剩 2 筆，數量「2」 |
 | AC23 | 按項目 X 那一筆的關閉按鈕，重新讀取時 API 回 X 的新通知 | 數量不變；清單顯示 X 的新通知文字 |
 | AC15 | API 回空的清單 | 不顯示數量；打開清單寫「沒有通知」 |
-| AC12 | 換頁 | 重新讀取一次 `GET /notifications` |
+| 需求 12 | 換頁 | 重新讀取一次 `GET /notifications` |
+| AC24 | 按其中一筆的關閉按鈕，`POST /notifications/dismiss` 回 500；再按一次回 204 | 第一次跳錯誤 toast「關閉通知失敗」，那一筆還在、數量不變；第二次照常清掉 |
 
 ### 前端：其他
 
@@ -264,4 +267,5 @@ issue：#242。
 | AC16 | `frontend/tests/composables/useSchedulableTasks.test.ts` | `toggleDone`、`saveTaskFields` 成功 | 呼叫重新讀取鈴鐺 |
 | AC16 | `frontend/tests/composables/usePlatformItems.test.ts` | 立即同步成功 | 呼叫重新讀取鈴鐺；不跳新的 toast |
 | AC16 | `frontend/tests/composables/useLinkedAccount.test.ts` | 連結帳號、更新平台憑證成功 | 呼叫重新讀取鈴鐺 |
+| 需求 14 | `frontend/tests/composables/useNotifications.test.ts` | 換成另一個使用者或登出；換人前送出的讀取在換人後才回來 | 清空通知；晚到的結果丟掉，不蓋掉新使用者的清單 |
 | AC18 | `frontend/tests/components/AppHeader.test.ts` | 沒有登入 | 沒有鈴鐺 |

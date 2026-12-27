@@ -93,6 +93,8 @@ class ManualTaskOut(BaseModel):
     sort_order: Optional[int] = None
     # 確認排程後寫入的 Google Calendar 事件 id；有值的任務不再參與排程
     calendar_event_id: Optional[str] = None
+    # 確認排程時存下的事件開始時間；使用者在 Google 上拖動事件不會更新
+    scheduled_start: Optional[datetime] = None
     # 變成 Done 的時間，由後端在狀態改變時寫入；ManualTaskUpdate 不含這欄，避免 client 竄改統計
     completed_at: Optional[datetime] = None
     # 階段任務：子任務有 parent_id、stage（從 1 開始），主任務有 is_parent；只由後端寫入
@@ -134,5 +136,11 @@ class SubtaskAddedOut(ManualTaskWithSubtasksOut):
 
 
 class ManualTaskUpdatedOut(ManualTaskOut):
-    """修改任務的回應；GET 不會帶 released_stages。"""
+    """修改任務的回應；GET 不會帶這幾個欄位。"""
     released_stages: list[ReleasedStage] = []
+    # 這個任務的 Google 事件已刪除、改回未排程
+    released: bool = False
+    # 改成完成時移除了 Google 事件
+    event_removed: bool = False
+    # 只改標題時，Google 事件的標題是否更新成功；沒有更新標題時是 None
+    calendar_title_updated: Optional[bool] = None

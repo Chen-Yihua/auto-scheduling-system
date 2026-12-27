@@ -25,7 +25,12 @@ import {
 } from '@/utils/errorMessages';
 import { useGoogleCalendarAuth } from '@/composables/useGoogleCalendarAuth';
 import { priorityLabel } from '@/utils/labels';
-import { afterSaveRescheduleToast, releasedStagesToast } from '@/utils/rescheduleToasts';
+import {
+  changedSchedule,
+  releasedStagesToast,
+  savedWithReleasedStagesToast,
+  scheduledChangeToast,
+} from '@/utils/rescheduleToasts';
 import { useGoogleCalendar } from '@/composables/useGoogleCalendar';
 import { useSchedulableTasks } from '@/composables/useSchedulableTasks';
 
@@ -59,7 +64,7 @@ function useTaskFormImpl() {
   const currentUserId = computed(() => user.value?.id ?? '');
   const toast = useToast();
   const { reauthToast } = useGoogleCalendarAuth();
-  const { rescheduleTasks, fetchSchedulableTasks } = useSchedulableTasks();
+  const { fetchSchedulableTasks } = useSchedulableTasks();
   const { triggerCalendarReload } = useGoogleCalendar();
 
   const config = useRuntimeConfig();
@@ -91,11 +96,42 @@ function useTaskFormImpl() {
   const all_tasks = ref<Task[]>([]);
   const editing_task = ref<Task | null>(null);
   const isEditMode = computed(() => editing_task.value !== null);
-  // 這次編輯是從首頁今日卡片打開的：儲存後要把已排程的任務重新排程。表單關閉或從別處打開時清掉
-  const editFromToday = ref(false);
+
+  // 表單上方的提示（docs/specs/issue-242-edit-scheduled.md 需求 15）：拿表單現在的值和打開時的值比
+  const hasEvent = computed(() => !!editing_task.value?.calendar_event_id);
+  const wasDone = computed(() => editing_task.value?.status === 'Done');
+  const scheduleFieldsChanged = computed(() => {
+    const task = editing_task.value;
+    if (!task) return false;
+    // 清空欄位（送 null）不算改了：後端把 null 當成沒送
+    const duration = parseDuration(state.duration);
+    const durationChanged = duration !== null && duration !== (task.duration ?? null);
+    const priorityChanged = state.priority !== '' && state.priority !== (task.priority ?? '');
+    const newDue = modelValue.value ? toJsDate(modelValue.value).getTime() : null;
+    const oldDue = task.due_date ? new Date(task.due_date).getTime() : null;
+    const dueChanged = newDue !== null && newDue !== oldDue;
+    const statusChanged =
+      state.status !== 'Done' && state.status !== task.status && task.status !== 'Done';
+    return durationChanged || priorityChanged || dueChanged || statusChanged;
+  });
+  // 已完成的任務改成未完成，或未完成的任務改了排程欄位：儲存後會改回未排程
   const willReschedule = computed(
-    () => editFromToday.value && !!editing_task.value?.calendar_event_id,
+    () =>
+      hasEvent.value &&
+      ((wasDone.value && state.status !== 'Done') ||
+        (!wasDone.value && state.status !== 'Done' && scheduleFieldsChanged.value)),
   );
+  // 未完成的任務改成完成，而且時段還沒開始：儲存後會移除 Google 事件
+  const willRemoveEvent = computed(() => {
+    const start = editing_task.value?.scheduled_start;
+    return (
+      hasEvent.value &&
+      !wasDone.value &&
+      state.status === 'Done' &&
+      !!start &&
+      new Date(start).getTime() > Date.now()
+    );
+  });
 
   // 擋重複送出，避免連點建出重複任務
   const submitting = ref(false);
@@ -132,7 +168,6 @@ function useTaskFormImpl() {
     state.subtasks = [];
     modelValue.value = today;
     editing_task.value = null;
-    editFromToday.value = false;
     cancelAddSubtask();
   }
 
@@ -234,13 +269,18 @@ function useTaskFormImpl() {
     });
   }
 
-  function showDeleteError(err: unknown) {
+  // 會動到 Google 日曆的操作失敗時，授權失效要給重新連接的按鈕
+  function showSaveError(err: unknown, fallbackTitle: string) {
     if (isAuthError(err)) {
-      logApiError('刪除失敗', err);
+      logApiError(fallbackTitle, err);
       toast.add(reauthToast());
       return;
     }
-    showError(err, '刪除失敗');
+    showError(err, fallbackTitle);
+  }
+
+  function showDeleteError(err: unknown) {
+    showSaveError(err, '刪除失敗');
   }
 
   // 留空要送 null，後端的 Optional[int] 收到 "" 會驗證失敗
@@ -356,10 +396,9 @@ function useTaskFormImpl() {
     }
   }
 
-  function startEditTask(task: Task | null, options?: { fromToday?: boolean }) {
+  function startEditTask(task: Task | null) {
     if (task) {
       editing_task.value = task;
-      editFromToday.value = !!options?.fromToday;
       state.user_id = task.user_id;
       state.title = task.title;
       state.description = task.description;
@@ -480,19 +519,30 @@ function useTaskFormImpl() {
           headers: { Authorization: `Bearer ${token}` },
         },
       );
-      if (willReschedule.value) {
-        // 儲存成功才重新排程：表單驗證失敗時 Google 日曆上的事件不會先被刪掉。只跳這一個通知
-        const taskId = `manual:${editing_task.value?.id}`;
-        toast.add(afterSaveRescheduleToast(taskId, await rescheduleTasks([taskId]), reauthToast));
+      const changeToast = updated && scheduledChangeToast(updated.title ?? state.title, updated);
+      if (changeToast) {
+        toast.add(changeToast);
+        if (changedSchedule(updated)) {
+          await fetchSchedulableTasks();
+          triggerCalendarReload();
+        }
       } else {
-        toast.add({ title: '儲存成功', color: 'success', icon: 'i-lucide-check' });
+        const stages = updated?.released_stages;
+        toast.add(
+          stages?.length
+            ? savedWithReleasedStagesToast(stages)
+            : { title: '儲存成功', color: 'success', icon: 'i-lucide-check' },
+        );
+        if (stages?.length) {
+          await fetchSchedulableTasks();
+          triggerCalendarReload();
+        }
       }
-      await afterStagesReleased(updated?.released_stages);
       await delay(300);
       await fetchTasks();
       resetAndClose();
     } catch (err) {
-      showError(err, '儲存失敗');
+      showSaveError(err, '儲存失敗');
     } finally {
       submitting.value = false;
     }
@@ -670,6 +720,7 @@ function useTaskFormImpl() {
     onCancel,
     resetForm,
     willReschedule,
+    willRemoveEvent,
     maxSubtasks: MAX_SUBTASKS,
     addSubtaskRow,
     removeSubtaskRow,

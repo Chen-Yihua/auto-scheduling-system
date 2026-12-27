@@ -146,14 +146,6 @@ def stages_after(stages: list[dict], task_id: str) -> list[dict]:
     return [] if index is None else stages[index + 1:]
 
 
-def is_uncompleted_without_event(task: dict, new_status) -> bool:
-    """階段從已完成改成未完成、而且自己沒有事件編號：後面已排程的階段要一起改回未排程。"""
-    return (
-        bool(task.get("parent_id")) and task.get("status") == StatusEnum.done
-        and new_status is not None and new_status != StatusEnum.done and not task.get("calendar_event_id")
-    )
-
-
 def completed_at_after_status_change(previous_status, previous_completed_at, new_status, now: datetime):
     """本來就是 Done 要保留原值，否則每次編輯已完成的任務都會把它算成這週完成。"""
     if new_status != StatusEnum.done:

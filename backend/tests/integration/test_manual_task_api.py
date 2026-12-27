@@ -855,19 +855,6 @@ async def test_issue_256_stage_order_ac5_inserting_a_done_stage_does_not_release
 
 
 @pytest.mark.asyncio
-async def test_issue_256_stage_order_ac5_uncompleting_a_stage_that_still_has_an_event_does_not_release_anything(google, logged_in_user):
-    """issue-256-stage-order AC5：取消完成的階段還有事件編號 → 不呼叫 Google，後面的階段不變，released_stages 是空的。"""
-    await fakes.seed_stages(("done", "ev-1"), ("todo", "ev-2"))
-
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
-        res = await _put_status(ac, "s1", "To Do")
-
-    assert res.status_code == 200, res.text
-    assert google.deleted == [] and res.json()["released_stages"] == []
-    assert await fakes.event_ids("s1", "s2") == ["ev-1", "ev-2"]
-
-
-@pytest.mark.asyncio
 async def test_issue_256_stage_order_ac5_uncompleting_a_stage_followed_only_by_unscheduled_or_done_stages_releases_nothing(google, logged_in_user):
     """issue-256-stage-order AC5：取消完成的階段後面只有未排程或已完成的階段 → 不呼叫 Google，released_stages 是空的。"""
     await fakes.seed_stages(("done", None), ("todo", None), ("done", "ev-3"))
@@ -964,7 +951,7 @@ async def test_issue_256_stage_order_ac8_insert_before_open_stages_is_rejected_w
 
 @pytest.mark.asyncio
 async def test_issue_256_stage_order_ac8_uncompleting_before_open_stages_is_rejected_while_the_schedule_lock_is_taken(google, logged_in_user):
-    """issue-256-stage-order AC8：排程鎖被拿走時，PUT 取消完成之後還有未完成階段的階段 → 409 REQUEST_IN_PROGRESS，階段還是已完成；之後只有已完成的階段、或自己還有事件編號時照常成功。"""
+    """issue-256-stage-order AC8：排程鎖被拿走時，PUT 取消完成之後還有未完成階段的階段 → 409 REQUEST_IN_PROGRESS，階段還是已完成；之後只有已完成的階段時照常成功；自己還有事件編號、後面有未完成的階段時一樣 409，事件不刪（issue-242-edit-scheduled AC23）。"""
     await fakes.seed_stages(("done", None), ("todo", None), ("done", "ev-3"), ("done", None))
     await fakes.hold_schedule_lock()
 
@@ -975,7 +962,11 @@ async def test_issue_256_stage_order_ac8_uncompleting_before_open_stages_is_reje
 
     assert rejected.status_code == 409 and rejected.json()["error_code"] == "REQUEST_IN_PROGRESS"
     assert (await fakes.stage_doc("s1"))["status"] == "Done"
-    assert only_done_after.status_code == 200 and with_event.status_code == 200
+    assert only_done_after.status_code == 200
+    # issue-242-edit-scheduled AC23：自己還有事件編號、後面也有未完成的階段時一樣要拿鎖
+    assert with_event.status_code == 409 and with_event.json()["error_code"] == "REQUEST_IN_PROGRESS"
+    assert (await fakes.stage_doc("s3"))["status"] == "Done"
+    assert await fakes.event_ids("s3") == ["ev-3"]
     assert google.deleted == []
 
 
@@ -1103,3 +1094,425 @@ async def test_issue_256_stage_order_ac11_stage_schedule_changed_meanwhile_retur
     expected_count = 3 if change is _add_scheduled_stage else 2
     assert len(await _subtask_ids()) == expected_count
     assert await fakes.event_ids("s1", "s2") == events_after
+
+
+# ---------- issue-242-edit-scheduled：修改已排程的任務，Google 日曆與排程跟著更新 ----------
+
+from datetime import timedelta
+
+import httpx
+
+from tests.http_mock import mock_http
+from tests.integration import scheduled_edit_fakes as edit
+from tests.integration.scheduled_edit_fakes import google_title_http  # noqa: F401  (fixture)
+
+TASK_CHANGED = "任務剛被其他操作變更，請重新整理後再試"
+EVENT_CHANGED = "任務的 Google 日曆事件已經變更，請重新整理後再試"
+
+
+async def _put(task_id, **fields):
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        return await ac.put(f"/manual-tasks/{task_id}", json=fields)
+
+
+def _assert_unscheduled(task):
+    assert task["calendar_event_id"] is None and task["scheduled_start"] is None and task["scheduled_end"] is None
+
+
+@pytest.mark.asyncio
+async def test_issue_242_edit_scheduled_ac1_changing_duration_of_a_scheduled_task_unschedules_it(google, logged_in_user):
+    """issue-242-edit-scheduled AC1（重現 bug）：已排程、To Do 的任務，PUT 把時長從 60 改成 180 → 200，released 是 true；Google 事件刪除；時長 180，事件編號與排程時段清掉。"""
+    await edit.seed_task()
+
+    res = await _put("t1", duration=180)
+
+    assert res.status_code == 200, res.text
+    assert google.deleted == [["ev-1"]]
+    task = await edit.doc()
+    assert task["duration"] == 180
+    _assert_unscheduled(task)
+    assert res.json()["released"] is True
+
+
+@pytest.mark.parametrize("fields, stored", [
+    ({"due_date": "2031-01-01T00:00:00Z"}, "due_date"),
+    ({"priority": "Low"}, "priority"),
+    ({"status": "In Progress"}, "status"),
+], ids=["due_date", "priority", "status"])
+@pytest.mark.asyncio
+async def test_issue_242_edit_scheduled_ac1_each_schedule_field_unschedules_the_task(google, logged_in_user, fields, stored):
+    """issue-242-edit-scheduled AC1：只改截止日期、優先序、To Do → In Progress 的其中一個 → 200、released 是 true；事件刪除；該欄位已更新；事件編號是 null。"""
+    await edit.seed_task()
+
+    res = await _put("t1", **fields)
+
+    assert res.status_code == 200, res.text
+    assert res.json()["released"] is True
+    assert google.deleted == [["ev-1"]]
+    task = await edit.doc()
+    assert task[stored] is not None and (stored != "status" or task[stored] == "In Progress")
+    _assert_unscheduled(task)
+
+
+@pytest.mark.asyncio
+async def test_issue_242_edit_scheduled_ac1_in_progress_back_to_todo_unschedules_the_task(google, logged_in_user):
+    """issue-242-edit-scheduled AC1：In Progress → To Do 也改回未排程。"""
+    await edit.seed_task(status="In Progress")
+
+    res = await _put("t1", status="To Do")
+
+    assert res.status_code == 200 and res.json()["released"] is True
+    assert google.deleted == [["ev-1"]]
+    _assert_unscheduled(await edit.doc())
+
+
+@pytest.mark.parametrize("fields", [
+    {"description": "新的描述"},
+    {"title": "任務", "description": "原本的描述", "duration": 60, "priority": "High", "status": "To Do"},
+    {"description": "新的描述", "due_date": None},
+], ids=["description-only", "same-values", "null-due-date"])
+@pytest.mark.asyncio
+async def test_issue_242_edit_scheduled_ac2_changes_that_do_not_count_keep_the_task_scheduled(google, google_title_http, logged_in_user, fields):
+    """issue-242-edit-scheduled AC2：只改描述、所有欄位都送和存著相同的值、due_date 送 null → released 是 false；沒有呼叫 Google；事件編號不變。"""
+    await edit.seed_task()
+    before = await edit.doc()
+
+    res = await _put("t1", **fields)
+
+    assert res.status_code == 200, res.text
+    assert res.json()["released"] is False and res.json()["calendar_title_updated"] is None
+    assert google.deleted == [] and google_title_http[1] == []
+    task = await edit.doc()
+    assert task["calendar_event_id"] == "ev-1" and task["scheduled_start"] == before["scheduled_start"]
+
+
+@pytest.mark.asyncio
+async def test_issue_242_edit_scheduled_ac3_changing_a_stage_unschedules_it_and_the_stages_after_it(google, logged_in_user):
+    """issue-242-edit-scheduled AC3：階段 1、2、3 都已排程，PUT 改階段 2 的時長 → 階段 2、3 的事件刪除、編號清掉，released_stages 只有階段 3；階段 1 不變。"""
+    await fakes.seed_stages(("todo", "ev-1"), ("todo", "ev-2"), ("todo", "ev-3"))
+
+    res = await _put("s2", duration=90)
+
+    assert res.status_code == 200, res.text
+    assert google.deleted == [["ev-3", "ev-2"]]
+    assert res.json()["released"] is True
+    assert [(r["task_id"], r["stage"]) for r in res.json()["released_stages"]] == [("s3", 3)]
+    assert await fakes.event_ids("s1", "s2", "s3") == ["ev-1", None, None]
+    assert (await fakes.stage_doc("s2"))["duration"] == 90
+
+
+@pytest.mark.parametrize("status", ["To Do", "Done"])
+@pytest.mark.asyncio
+async def test_issue_242_edit_scheduled_ac4_title_only_updates_the_google_event_title(google, google_title_http, logged_in_user, status):
+    """issue-242-edit-scheduled AC4：已排程的任務（未完成，或已完成但還留著事件）只改標題 → 只有一個 PATCH 事件的請求、只帶新的 summary；calendar_title_updated 是 true；狀態與事件編號不變。"""
+    await edit.seed_task(status=status)
+
+    res = await _put("t1", title="新標題")
+
+    assert res.status_code == 200, res.text
+    assert res.json()["calendar_title_updated"] is True and res.json()["released"] is False
+    _, requests = google_title_http
+    assert [r.method for r in requests] == ["PATCH"] and requests[0].url.path.endswith("/events/ev-1")
+    assert requests[0].content == b'{"summary":"\xe6\x96\xb0\xe6\xa8\x99\xe9\xa1\x8c"}'
+    assert google.deleted == []
+    task = await edit.doc()
+    assert task["title"] == "新標題" and task["status"] == status and task["calendar_event_id"] == "ev-1"
+
+
+@pytest.mark.parametrize("outcome", [
+    httpx.Response(401), httpx.Response(404), httpx.Response(503),
+], ids=["401", "404", "503"])
+@pytest.mark.asyncio
+async def test_issue_242_edit_scheduled_ac5_title_update_failing_still_saves_the_new_title(google, google_title_http, logged_in_user, outcome):
+    """issue-242-edit-scheduled AC5：只改標題，PATCH 事件回 401、404、一直回 503 → 200，calendar_title_updated 是 false；新標題已存；事件編號不變。"""
+    google_title_http[0](outcome)
+    await edit.seed_task()
+
+    res = await _put("t1", title="新標題")
+
+    assert res.status_code == 200, res.text
+    assert res.json()["calendar_title_updated"] is False
+    task = await edit.doc()
+    assert task["title"] == "新標題" and task["calendar_event_id"] == "ev-1"
+
+
+@pytest.mark.asyncio
+async def test_issue_242_edit_scheduled_ac6_title_and_duration_together_only_unschedule(google, google_title_http, logged_in_user):
+    """issue-242-edit-scheduled AC6：未完成的任務同時改標題與時長 → 只呼叫刪除，不 PATCH 事件；released 是 true。"""
+    await edit.seed_task()
+
+    res = await _put("t1", title="新標題", duration=120)
+
+    assert res.status_code == 200 and res.json()["released"] is True
+    assert google.deleted == [["ev-1"]] and google_title_http[1] == []
+    assert (await edit.doc())["title"] == "新標題"
+
+
+@pytest.mark.asyncio
+async def test_issue_242_edit_scheduled_ac7_a_done_task_keeps_its_event_and_only_the_title_is_updated(google, google_title_http, logged_in_user):
+    """issue-242-edit-scheduled AC7：已完成、有事件編號的任務同時改時長與標題 → 不刪除；PATCH 事件標題；狀態 Done，事件編號不變。"""
+    await edit.seed_task(status="Done")
+
+    res = await _put("t1", title="新標題", duration=120)
+
+    assert res.status_code == 200 and res.json()["calendar_title_updated"] is True
+    assert google.deleted == [] and len(google_title_http[1]) == 1
+    task = await edit.doc()
+    assert task["status"] == "Done" and task["calendar_event_id"] == "ev-1" and task["duration"] == 120
+
+
+@pytest.mark.asyncio
+async def test_issue_242_edit_scheduled_ac8_marking_done_before_the_event_starts_removes_the_event(google, logged_in_user):
+    """issue-242-edit-scheduled AC8：scheduled_start 在明天，PUT 把狀態改成 Done → 事件刪除；狀態 Done，event_removed 是 true，事件編號與排程時段是 null。"""
+    await edit.seed_task()
+
+    res = await _put("t1", status="Done")
+
+    assert res.status_code == 200, res.text
+    assert res.json()["event_removed"] is True and res.json()["released"] is False
+    assert google.deleted == [["ev-1"]]
+    task = await edit.doc()
+    assert task["status"] == "Done" and task["completed_at"] is not None
+    _assert_unscheduled(task)
+
+
+@pytest.mark.parametrize("start", [
+    datetime.now(timezone.utc) - timedelta(hours=1), datetime.now(timezone.utc) - timedelta(days=1), None,
+], ids=["one-hour-ago", "yesterday", "no-start"])
+@pytest.mark.asyncio
+async def test_issue_242_edit_scheduled_ac9_marking_done_after_the_event_started_keeps_the_event(google, logged_in_user, start):
+    """issue-242-edit-scheduled AC9：scheduled_start 在一小時前、在昨天、沒有值，PUT 改成 Done → 不呼叫 Google，event_removed 是 false，事件編號與排程時段不變。"""
+    await edit.seed_task(start=start)
+    before = await edit.doc()
+
+    res = await _put("t1", status="Done")
+
+    assert res.status_code == 200, res.text
+    assert res.json()["event_removed"] is False
+    assert google.deleted == []
+    task = await edit.doc()
+    assert task["status"] == "Done" and task["calendar_event_id"] == "ev-1"
+    assert task["scheduled_start"] == before["scheduled_start"] and task["scheduled_end"] == before["scheduled_end"]
+
+
+@pytest.mark.asyncio
+async def test_issue_242_edit_scheduled_ac9_marking_done_after_the_event_started_with_a_new_title_updates_only_the_title(google, google_title_http, logged_in_user):
+    """issue-242-edit-scheduled AC9：scheduled_start 在昨天，同時改標題與改成 Done → 不刪事件，只 PATCH 事件標題。"""
+    await edit.seed_task(start=datetime.now(timezone.utc) - timedelta(days=1))
+
+    res = await _put("t1", status="Done", title="新標題")
+
+    assert res.status_code == 200 and res.json()["calendar_title_updated"] is True
+    assert google.deleted == [] and len(google_title_http[1]) == 1
+
+
+@pytest.mark.asyncio
+async def test_issue_242_edit_scheduled_ac10_marking_a_stage_done_does_not_touch_the_stages_after_it(google, logged_in_user):
+    """issue-242-edit-scheduled AC10：階段 1、2 都已排程、scheduled_start 在未來，PUT 把階段 1 改成 Done → 只刪階段 1 的事件；階段 2 不變。"""
+    await fakes.seed_stages(("todo", "ev-1"), ("todo", "ev-2"))
+
+    res = await _put("s1", status="Done")
+
+    assert res.status_code == 200, res.text
+    assert google.deleted == [["ev-1"]] and res.json()["released_stages"] == []
+    assert await fakes.event_ids("s1", "s2") == [None, "ev-2"]
+    assert (await fakes.stage_doc("s2"))["scheduled_start"] is not None
+
+
+@pytest.mark.asyncio
+async def test_issue_242_edit_scheduled_ac11_marking_done_wins_over_a_duration_change(google, logged_in_user):
+    """issue-242-edit-scheduled AC11：scheduled_start 在明天，同時改時長與改成 Done → 事件刪除；狀態 Done；released 是 false、event_removed 是 true。"""
+    await edit.seed_task()
+
+    res = await _put("t1", status="Done", duration=120)
+
+    assert res.status_code == 200, res.text
+    assert res.json()["released"] is False and res.json()["event_removed"] is True
+    assert google.deleted == [["ev-1"]]
+    assert (await edit.doc())["status"] == "Done"
+
+
+@pytest.mark.asyncio
+async def test_issue_242_edit_scheduled_ac12_uncompleting_a_done_task_that_still_has_an_event_unschedules_it(google, logged_in_user):
+    """issue-242-edit-scheduled AC12：已完成、有事件編號的一般任務，PUT 把狀態改成 In Progress → 事件刪除；狀態 In Progress，事件編號與排程時段是 null，released 是 true。"""
+    await edit.seed_task(status="Done")
+
+    res = await _put("t1", status="In Progress")
+
+    assert res.status_code == 200, res.text
+    assert res.json()["released"] is True
+    assert google.deleted == [["ev-1"]]
+    task = await edit.doc()
+    assert task["status"] == "In Progress" and task["completed_at"] is None
+    _assert_unscheduled(task)
+
+
+@pytest.mark.asyncio
+async def test_issue_242_edit_scheduled_ac12_uncompleting_a_stage_that_still_has_an_event_also_unschedules_the_stages_after_it(google, logged_in_user):
+    """issue-242-edit-scheduled AC12：階段 1 已完成、有事件編號，階段 2 已排程，PUT 把階段 1 改成 To Do → 階段 1、2 的事件刪除、編號清掉；released_stages 是階段 2。"""
+    await fakes.seed_stages(("done", "ev-1"), ("todo", "ev-2"))
+
+    res = await _put("s1", status="To Do")
+
+    assert res.status_code == 200, res.text
+    assert google.deleted == [["ev-2", "ev-1"]]
+    assert await fakes.event_ids("s1", "s2") == [None, None]
+    assert [r["task_id"] for r in res.json()["released_stages"]] == ["s2"]
+
+
+@pytest.mark.asyncio
+async def test_issue_242_edit_scheduled_ac14_invalid_stage_due_date_is_rejected_before_google(google, logged_in_user):
+    """issue-242-edit-scheduled AC14：已排程的階段 2 改截止日期到晚於階段 3 → 400；沒有呼叫 Google；欄位與事件編號不變。"""
+    await fakes.seed_stages(("todo", "ev-1"), ("todo", "ev-2"), ("todo", "ev-3"))
+    await db.manual_tasks.update_one({"_id": "s3"}, {"$set": {"due_date": datetime(2030, 1, 10, tzinfo=timezone.utc)}})
+
+    res = await _put("s2", due_date="2030-02-01T00:00:00Z")
+
+    assert res.status_code == 400
+    assert google.deleted == []
+    assert (await fakes.stage_doc("s2"))["due_date"] is None
+    assert await fakes.event_ids("s1", "s2", "s3") == ["ev-1", "ev-2", "ev-3"]
+
+
+@pytest.mark.asyncio
+async def test_issue_242_edit_scheduled_ac15_google_reauth_required_leaves_the_task_unchanged(google, logged_in_user):
+    """issue-242-edit-scheduled AC15：改時長時 Google 刪除回 401（授權失效）→ 409 REAUTH_REQUIRED；時長與事件編號不變。"""
+    google.error = ReauthRequiredError("請重新連接")
+    await edit.seed_task()
+
+    res = await _put("t1", duration=180)
+
+    assert res.status_code == 409 and res.json()["error_code"] == "REAUTH_REQUIRED"
+    task = await edit.doc()
+    assert task["duration"] == 60 and task["calendar_event_id"] == "ev-1"
+
+
+@pytest.mark.asyncio
+async def test_issue_242_edit_scheduled_ac16_google_failing_leaves_the_task_unchanged_and_a_retry_succeeds(google_http_503, monkeypatch, logged_in_user):
+    """issue-242-edit-scheduled AC16：改時長時 Google 刪除一直回 503 → 502 UPSTREAM_ERROR，任務不變；Google 恢復後再送一次 → 200，改回未排程。"""
+    await edit.seed_task()
+
+    first = await _put("t1", duration=180)
+    unchanged = await edit.doc()
+    mock_http(monkeypatch, httpx.Response(204))
+    second = await _put("t1", duration=180)
+
+    assert first.status_code == 502 and first.json()["error_code"] == "UPSTREAM_ERROR"
+    assert unchanged["duration"] == 60 and unchanged["calendar_event_id"] == "ev-1"
+    assert second.status_code == 200 and second.json()["released"] is True
+    _assert_unscheduled(await edit.doc())
+
+
+@pytest.mark.asyncio
+async def test_issue_242_edit_scheduled_ac20_event_id_cleared_meanwhile_still_writes_the_change(google, logged_in_user):
+    """issue-242-edit-scheduled AC20：Google 事件刪掉之後、寫入前，這個任務的事件編號被清掉 → 200；時長已更新；事件編號維持 null。"""
+    await edit.seed_task()
+
+    async def cleared():
+        await db.manual_tasks.update_one({"_id": "t1"}, {"$set": {"calendar_event_id": None, "scheduled_start": None}})
+
+    google.after_delete = cleared
+
+    res = await _put("t1", duration=180)
+
+    assert res.status_code == 200, res.text
+    task = await edit.doc()
+    assert task["duration"] == 180 and task["calendar_event_id"] is None
+
+
+@pytest.mark.asyncio
+async def test_issue_242_edit_scheduled_ac21_event_id_swapped_meanwhile_returns_409(google, logged_in_user):
+    """issue-242-edit-scheduled AC21：Google 事件刪掉之後、寫入前，事件編號換成另一個 → 409 REQUEST_IN_PROGRESS 與「任務的 Google 日曆事件已經變更」的訊息；時長與事件編號維持交易前的值。"""
+    await edit.seed_task()
+
+    async def swapped():
+        await db.manual_tasks.update_one({"_id": "t1"}, {"$set": {"calendar_event_id": "ev-other"}})
+
+    google.after_delete = swapped
+
+    res = await _put("t1", duration=180)
+
+    assert res.status_code == 409 and res.json()["error_code"] == "REQUEST_IN_PROGRESS"
+    assert res.json()["detail"] == EVENT_CHANGED
+    task = await edit.doc()
+    assert task["duration"] == 60 and task["calendar_event_id"] == "ev-other"
+
+
+@pytest.mark.asyncio
+async def test_issue_242_edit_scheduled_ac22_validation_failing_after_google_delete_writes_nothing(google, logged_in_user):
+    """issue-242-edit-scheduled AC22：階段 2 改時長，Google 事件刪掉之後、交易前階段 1 的截止日被改成讓階段 2 不合法 → 400；階段 2 的時長與事件編號、階段 3 的事件編號都維持原值。"""
+    await fakes.seed_stages(("todo", "ev-1"), ("todo", "ev-2"), ("todo", "ev-3"))
+    await db.manual_tasks.update_one({"_id": "s2"}, {"$set": {"due_date": datetime(2030, 1, 10, tzinfo=timezone.utc)}})
+
+    async def break_order():
+        await db.manual_tasks.update_one({"_id": "s1"}, {"$set": {"due_date": datetime(2030, 2, 1, tzinfo=timezone.utc)}})
+
+    google.after_delete = break_order
+
+    res = await _put("s2", duration=90)
+
+    assert res.status_code == 400
+    assert (await fakes.stage_doc("s2"))["duration"] == 30
+    assert await fakes.event_ids("s1", "s2", "s3") == ["ev-1", "ev-2", "ev-3"]
+
+
+@pytest.mark.asyncio
+async def test_issue_242_edit_scheduled_ac23_schedule_lock_blocks_stage_changes_that_have_open_stages_after_them(google, logged_in_user):
+    """issue-242-edit-scheduled AC23：排程鎖被拿走時，改階段 1（後面有未完成的階段 2）的時長 → 409 REQUEST_IN_PROGRESS，不呼叫 Google，什麼都沒改；改最後一個階段的時長、改一般任務的時長 → 200 並改回未排程。"""
+    await fakes.seed_stages(("todo", "ev-1"), ("todo", "ev-2"))
+    await edit.seed_task()
+    await fakes.hold_schedule_lock()
+
+    blocked = await _put("s1", duration=90)
+    last_stage = await _put("s2", duration=90)
+    plain = await _put("t1", duration=90)
+
+    assert blocked.status_code == 409 and blocked.json()["error_code"] == "REQUEST_IN_PROGRESS"
+    assert blocked.json()["detail"] == "排程正在產生或寫入中，請稍後再試"
+    assert (await fakes.stage_doc("s1"))["duration"] == 30 and await fakes.event_ids("s1") == ["ev-1"]
+    assert last_stage.status_code == 200 and plain.status_code == 200
+    assert google.deleted == [["ev-2"], ["ev-1"]]
+
+
+@pytest.mark.asyncio
+async def test_issue_242_edit_scheduled_ac23_schedule_lock_blocks_uncompleting_a_stage_that_has_an_event(google, logged_in_user):
+    """issue-242-edit-scheduled AC23：排程鎖被拿走時，取消完成有事件編號、後面有未完成階段的階段 1 → 409 REQUEST_IN_PROGRESS，不呼叫 Google，階段 1 仍是已完成、事件編號不變。"""
+    await fakes.seed_stages(("done", "ev-1"), ("todo", "ev-2"))
+    await fakes.hold_schedule_lock()
+
+    res = await _put("s1", status="To Do")
+
+    assert res.status_code == 409 and res.json()["error_code"] == "REQUEST_IN_PROGRESS"
+    assert google.deleted == []
+    assert (await fakes.stage_doc("s1"))["status"] == "Done" and await fakes.event_ids("s1") == ["ev-1"]
+
+
+@pytest.mark.asyncio
+async def test_issue_242_edit_scheduled_ac24_task_marked_done_meanwhile_returns_409(google, logged_in_user):
+    """issue-242-edit-scheduled AC24：改時長時，Google 事件刪掉之後、寫入前，任務被另一個請求改成 Done → 409 REQUEST_IN_PROGRESS 與「任務剛被其他操作變更」的訊息；任務維持 Done，時長維持原值。"""
+    await edit.seed_task()
+
+    async def marked_done():
+        await db.manual_tasks.update_one({"_id": "t1"}, {"$set": {"status": "Done"}})
+
+    google.after_delete = marked_done
+
+    res = await _put("t1", duration=180)
+
+    assert res.status_code == 409 and res.json()["error_code"] == "REQUEST_IN_PROGRESS"
+    assert res.json()["detail"] == TASK_CHANGED
+    task = await edit.doc()
+    assert task["status"] == "Done" and task["duration"] == 60
+
+
+@pytest.mark.asyncio
+async def test_issue_242_edit_scheduled_r1_changing_an_unscheduled_task_does_not_call_google(google, google_title_http, logged_in_user):
+    """issue-242-edit-scheduled R1：沒有事件編號的任務，PUT 改時長與標題 → 200；沒有呼叫 Google；released 是 false。"""
+    await edit.seed_task(event_id=None)
+
+    res = await _put("t1", duration=180, title="新標題")
+
+    assert res.status_code == 200, res.text
+    assert res.json()["released"] is False and res.json()["calendar_title_updated"] is None
+    assert google.deleted == [] and google_title_http[1] == []
+    assert (await edit.doc())["duration"] == 180

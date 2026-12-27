@@ -60,16 +60,18 @@ def _external_platform(source: str):
     return platform
 
 
-async def _find_own_external(source: str, raw_id: str, user_id: str) -> dict:
+async def _find_own_external(source: str, raw_id: str, user_id: str, session: AsyncClientSession | None = None) -> dict:
     """外部項目不存在或不屬於自己時和手動任務一樣回 404，不透露資料是否存在。"""
     platform = _external_platform(source)
-    doc = await platform.collection.find_one({"id": _external_id(platform, raw_id), "user_id": user_id})
+    doc = await platform.collection.find_one({"id": _external_id(platform, raw_id), "user_id": user_id}, session=session)
     if doc is None:
         raise NotFoundError(TASK_NOT_FOUND_DETAIL)
     return doc
 
 
-async def _update_external(source: str, raw_id: str, user_id: str, fields: dict) -> None:
+async def _update_external(
+    source: str, raw_id: str, user_id: str, fields: dict, session: AsyncClientSession | None = None,
+) -> None:
     """
     更新外部平台項目的排程欄位；不認得的來源、項目不存在都忽略。
     """
@@ -79,6 +81,7 @@ async def _update_external(source: str, raw_id: str, user_id: str, fields: dict)
     await platform.collection.update_one(
         {"id": _external_id(platform, raw_id), "user_id": user_id},
         {"$set": fields},
+        session=session,
     )
 
 
@@ -189,25 +192,36 @@ async def reorder_schedulable_items(user_id: str, items: list[dict]):
     await database.run_transaction(reorder)
 
 
-async def update_scheduling_fields(user_id: str, composite_id: str, data: dict):
-    """設定單一項目的排程欄位（due_date、duration）。data 是空的時只檢查 id（格式錯 400、不存在 404），不寫入。"""
+async def check_scheduling_fields(task: dict, data: dict, session: AsyncClientSession | None = None) -> None:
+    """手動任務改排程欄位前的檢查：主任務沒有時長、階段之間的截止日限制。"""
+    if task.get("is_parent") and "duration" in data:
+        raise InvalidRequestError("主任務沒有時長，請修改子任務")
+    await validate_task_change(task, data, session)
+
+
+async def update_scheduling_fields(user_id: str, composite_id: str, data: dict, session: AsyncClientSession | None = None):
+    """
+    設定單一項目的排程欄位（due_date、duration）。data 是空的時只檢查 id（格式錯 400、不存在 404），不寫入。
+    手動任務在交易裡讀取與寫入；呼叫端已經在交易裡時帶 session。
+    """
     source, raw_id = parse_composite_id(composite_id)
     if source == SOURCE_MANUAL:
-        async def update(session: AsyncClientSession) -> None:
-            task = await get_manual_task_by_id(raw_id, user_id, session)
+        async def update(tx_session: AsyncClientSession) -> None:
+            task = await get_manual_task_by_id(raw_id, user_id, tx_session)
             if not data:
                 return
-            if task.get("is_parent") and "duration" in data:
-                raise InvalidRequestError("主任務沒有時長，請修改子任務")
-            await validate_task_change(task, data, session)
-            await update_stage_task(task, {**data, "updated": datetime.now(timezone.utc)}, session)
+            await check_scheduling_fields(task, data, tx_session)
+            await update_stage_task(task, {**data, "updated": datetime.now(timezone.utc)}, tx_session)
 
-        await database.run_transaction(update)
+        if session is not None:
+            await update(session)
+        else:
+            await database.run_transaction(update)
         return
 
-    await _find_own_external(source, raw_id, user_id)
+    await _find_own_external(source, raw_id, user_id, session)
     if data:
-        await _update_external(source, raw_id, user_id, data)
+        await _update_external(source, raw_id, user_id, data, session)
 
 
 async def set_done(user_id: str, composite_id: str, done: bool, session: AsyncClientSession | None = None):
@@ -233,11 +247,11 @@ async def set_done(user_id: str, composite_id: str, done: bool, session: AsyncCl
             await database.run_transaction(mark)
         return
 
-    doc = await _find_own_external(source, raw_id, user_id)
+    doc = await _find_own_external(source, raw_id, user_id, session)
     completed_at = None
     if done:
         completed_at = doc.get("completed_at") if doc.get("done") else datetime.now(timezone.utc)
-    await _update_external(source, raw_id, user_id, {"done": done, "completed_at": completed_at})
+    await _update_external(source, raw_id, user_id, {"done": done, "completed_at": completed_at}, session)
 
 
 async def get_external_item(user_id: str, composite_id: str) -> dict:
@@ -246,23 +260,35 @@ async def get_external_item(user_id: str, composite_id: str) -> dict:
     return _normalize_external(source, await _find_own_external(source, raw_id, user_id))
 
 
+async def get_external_item_with_platform_done(
+    user_id: str, composite_id: str, session: AsyncClientSession | None = None,
+) -> tuple[dict, bool]:
+    """外部項目目前的內容（同 get_external_item），以及平台是否回報完成（和使用者標記的完成分開）。"""
+    source, raw_id = parse_composite_id(composite_id)
+    doc = await _find_own_external(source, raw_id, user_id, session)
+    return _normalize_external(source, doc), bool(PLATFORMS[source].is_done(doc))
+
+
 async def get_external_calendar_event_id(user_id: str, composite_id: str) -> str | None:
     """外部項目目前的 Google 日曆事件編號。錯誤同 get_external_item。"""
     return (await get_external_item(user_id, composite_id))["calendar_event_id"]
 
 
-async def clear_calendar_event_id_for_composite(user_id: str, composite_id: str, calendar_event_id: str) -> bool:
+async def clear_calendar_event_id_for_composite(
+    user_id: str, composite_id: str, calendar_event_id: str, session: AsyncClientSession | None = None,
+) -> bool:
     """
     項目的 Google 日曆事件編號還是 calendar_event_id 時，把編號和排程時段一起清成 None，條件寫在同一次寫入的 filter 裡。
     編號已被換掉、項目不存在或不屬於自己時什麼都不改，回傳 False。
     """
     source, raw_id = parse_composite_id(composite_id)
     if source == SOURCE_MANUAL:
-        return await clear_calendar_event_id(raw_id, user_id, calendar_event_id)
+        return await clear_calendar_event_id(raw_id, user_id, calendar_event_id, session)
     platform = _external_platform(source)
     result = await platform.collection.update_one(
         {"id": _external_id(platform, raw_id), "user_id": user_id, "calendar_event_id": calendar_event_id},
         {"$set": {"calendar_event_id": None, "scheduled_start": None, "scheduled_end": None}},
+        session=session,
     )
     return result.matched_count == 1
 

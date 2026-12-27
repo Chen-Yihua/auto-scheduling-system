@@ -20,6 +20,7 @@ from services.google.calendar_client import (
     create_calendar_event,
     delete_calendar_event,
     get_calendar_event,
+    patch_calendar_event_summary,
 )
 
 logger = logging.getLogger(__name__)
@@ -321,3 +322,24 @@ async def delete_calendar_events(clerk_id: str, event_ids: list[str]) -> None:
             raise _delete_error(e)
         except httpx.RequestError as e:
             raise _unreachable(e, "連線 Google Calendar API 失敗", DELETE_RETRY_DETAIL)
+
+
+async def update_calendar_event_title(clerk_id: str, event_id: str, title: str) -> bool:
+    """
+    把使用者主要行事曆上的事件標題改成 title，時段不變。成功回 True。
+    任何失敗（沒有連接、授權失效、事件已不存在、Google 自動重試後仍失敗）都不丟錯，回 False：
+    標題沒更新不影響排程，呼叫端照樣保留已存的新標題。
+    """
+    try:
+        access_token, calendar_id = await _get_access_token_and_primary_calendar_id(clerk_id)
+        await patch_calendar_event_summary(access_token, calendar_id, event_id, title)
+    except (httpx.HTTPStatusError, httpx.RequestError) as e:
+        if isinstance(e, httpx.HTTPStatusError):
+            logger.warning("更新 Google Calendar 事件標題失敗 event_id=%s: %s %s", event_id, e.response.status_code, e.response.text)
+        else:
+            logger.warning("更新 Google Calendar 事件標題失敗 event_id=%s: %s", event_id, type(e).__name__)
+        return False
+    except AppError as e:
+        logger.warning("更新 Google Calendar 事件標題失敗 event_id=%s: %s", event_id, e.detail)
+        return False
+    return True

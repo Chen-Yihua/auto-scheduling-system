@@ -619,25 +619,21 @@ async def test_reorder_schedule_tasks_reorders_then_returns_fresh_list(monkeypat
 # ---------- update_schedule_task_fields ----------
 
 @pytest.mark.asyncio
-async def test_update_schedule_task_fields_only_sends_non_none_fields(monkeypatch):
-    captured = {}
-
-    async def mock_update(user_id, task_id, data):
-        captured["user_id"] = user_id
-        captured["task_id"] = task_id
-        captured["data"] = data
-
-    monkeypatch.setattr(schedule_router, "update_scheduling_fields", mock_update)
+async def test_update_schedule_task_fields_only_sends_non_none_fields():
+    """只寫送了值的欄位：due_date 留空，不該被寫成 None；項目沒排程時 released 是 false。"""
+    from core.database import db
+    await db.github_issues.insert_one({"id": 42, "user_id": "test_user_123", "platform_title": "G", "duration": 30})
 
     result = await schedule_router.update_schedule_task_fields(
         ScheduleTaskFieldsUpdate(task_id="github:42", duration=90),
         clerk_user=mock_user,
     )
 
-    assert captured["user_id"] == "test_user_123"
-    assert captured["task_id"] == "github:42"
-    assert captured["data"] == {"duration": 90}  # due_date 留空，不該出現在要更新的資料裡
-    assert result == {"task_id": "github:42", "updated": True}
+    doc = await db.github_issues.find_one({"id": 42})
+    assert doc["duration"] == 90 and "due_date" not in doc
+    assert result == {
+        "task_id": "github:42", "updated": True, "released": False, "released_stages": [], "calendar_title_updated": None,
+    }
 
 
 @pytest.mark.asyncio
@@ -656,29 +652,26 @@ async def test_update_schedule_task_fields_without_fields_still_goes_through_cru
     )
 
     assert captured == {"task_id": "github:42", "data": {}}
-    assert result == {"task_id": "github:42", "updated": True}
+    assert result["task_id"] == "github:42" and result["updated"] is True
 
 
 # ---------- update_schedule_task_done ----------
 
 @pytest.mark.asyncio
-async def test_update_schedule_task_done_delegates_to_crud(monkeypatch):
-    captured = {}
-
-    async def mock_set_done(user_id, task_id, done):
-        captured["user_id"] = user_id
-        captured["task_id"] = task_id
-        captured["done"] = done
-
-    monkeypatch.setattr(schedule_router, "set_done", mock_set_done)
+async def test_update_schedule_task_done_delegates_to_crud():
+    """標記完成寫進外部項目的 done 欄位；項目沒有事件編號時不處理 Google。"""
+    from core.database import db
+    await db.moodle_assignments.insert_one({"id": "https://m/1", "user_id": "test_user_123", "platform_title": "作業"})
 
     result = await schedule_router.update_schedule_task_done(
         ScheduleTaskDoneUpdate(task_id="moodle:https://m/1", done=True),
         clerk_user=mock_user,
     )
 
-    assert captured == {"user_id": "test_user_123", "task_id": "moodle:https://m/1", "done": True}
-    assert result == {"task_id": "moodle:https://m/1", "done": True, "released_stages": []}
+    assert (await db.moodle_assignments.find_one({"id": "https://m/1"}))["done"] is True
+    assert result == {
+        "task_id": "moodle:https://m/1", "done": True, "released": False, "event_removed": False, "released_stages": [],
+    }
 
 
 # ---------- 階段任務（用測試資料庫，測 router 與 crud 的串接）----------
@@ -1832,7 +1825,7 @@ async def test_stage_transactions_ac12_concurrent_due_date_changes_that_swap_the
             ScheduleTaskFieldsUpdate(task_id="manual:ss1", due_date=day(20)), clerk_user=STAGE_USER),
     )
 
-    assert a == {"task_id": "manual:ss1", "updated": True}
+    assert a["task_id"] == "manual:ss1" and a["updated"] is True
     assert isinstance(b, InvalidRequestError), b
     assert (await db.manual_tasks.find_one({"_id": "ss1"}))["due_date"] == day(20)
     assert (await db.manual_tasks.find_one({"_id": "ss2"}))["due_date"] == day(30)

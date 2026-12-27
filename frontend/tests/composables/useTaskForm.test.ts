@@ -26,20 +26,12 @@ vi.stubGlobal('$fetch', fetchSpy);
 // useGoogleCalendarAuth 用到 Nuxt 的 useState
 vi.stubGlobal('useState', (_key: string, init: () => unknown) => ref(init()));
 
-// useTaskForm 在儲存後呼叫 rescheduleTasks；它的行為由 useSchedulableTasks.test.ts 負責
-const rescheduleTasksSpy = vi.fn();
 const fetchSchedulableTasksSpy = vi.fn();
 vi.mock('~/composables/useSchedulableTasks', () => ({
-  useSchedulableTasks: () => ({
-    rescheduleTasks: rescheduleTasksSpy,
-    fetchSchedulableTasks: fetchSchedulableTasksSpy,
-  }),
+  useSchedulableTasks: () => ({ fetchSchedulableTasks: fetchSchedulableTasksSpy }),
 }));
 vi.mock('@/composables/useSchedulableTasks', () => ({
-  useSchedulableTasks: () => ({
-    rescheduleTasks: rescheduleTasksSpy,
-    fetchSchedulableTasks: fetchSchedulableTasksSpy,
-  }),
+  useSchedulableTasks: () => ({ fetchSchedulableTasks: fetchSchedulableTasksSpy }),
 }));
 const triggerCalendarReloadSpy = vi.fn();
 vi.mock('@/composables/useGoogleCalendar', () => ({
@@ -1227,106 +1219,132 @@ describe('useTaskForm', () => {
     expect(Object.keys(body).sort()).toEqual(['description', 'due_date', 'title']);
   });
 
-  // ---------- 從今日卡片編輯已排程的任務 ----------
+  // ---------- issue-242-edit-scheduled：編輯已排程的任務 ----------
   const scheduledTask = (id = 'sched1') => ({ ...fakeTask(id), calendar_event_id: 'ev-1' });
-  const reauthToastSpy = () =>
-    toastSpy.add.mock.calls.map((c) => c[0] as { title: string; actions?: unknown[] });
+  const toastsOf = () =>
+    toastSpy.add.mock.calls.map(
+      (c) => c[0] as { title: string; description?: string; color?: string; actions?: unknown[] },
+    );
+  // 第一個請求是 PUT；它回傳 response，之後的請求（重新載入清單）回空清單
+  const putReturns = (response: unknown) => fetchSpy.mockResolvedValueOnce(response);
 
-  it('AC28：從今日卡片儲存已排程的任務，PUT 的網址是原始 id，成功後以組合 id 呼叫重新排程，只跳「儲存成功」', async () => {
+  it('issue-242-edit-scheduled AC1：已排程的任務 PUT 回 released: true → 只有一個通知「〈標題〉已改回未排程」；只送一次 PUT，沒有呼叫重新排程；重新載入清單與日曆', async () => {
     const ctx = useTaskForm();
-    rescheduleTasksSpy.mockReset().mockResolvedValue({ kind: 'success', failed: [] });
-    ctx.startEditTask(scheduledTask(), { fromToday: true });
+    ctx.startEditTask(scheduledTask());
+    putReturns({ ...scheduledTask(), title: '標題', released: true, released_stages: [] });
 
     await submitAndFlushTimers(() => ctx.onEdit(submitEvent(ctx.state)));
 
     expect(fetchSpy.mock.calls[0]![0]).toBe('http://localhost:8000/manual-tasks/sched1');
-    expect(rescheduleTasksSpy).toHaveBeenCalledWith(['manual:sched1']);
-    expect(reauthToastSpy().map((t) => t.title)).toEqual(['儲存成功']);
-    expect(ctx.willReschedule.value).toBe(false);
+    expect(fetchSpy.mock.calls.filter((c) => c[1]?.method === 'PUT')).toHaveLength(1);
+    expect(fetchSpy.mock.calls.map((c) => c[0])).not.toContain(
+      'http://localhost:8000/schedule/tasks/reschedule',
+    );
+    expect(toastsOf().map((t) => t.title)).toEqual(['「標題」已改回未排程，請重新產生排程建議']);
+    expect(fetchSchedulableTasksSpy).toHaveBeenCalled();
+    expect(triggerCalendarReloadSpy).toHaveBeenCalledTimes(1);
   });
 
-  it('AC27：willReschedule 只在從今日卡片打開、而且任務有 calendar_event_id 時是 true；關閉表單後清掉', () => {
+  it('issue-242-edit-scheduled AC2：PUT 回 released: false、calendar_title_updated: null → 只跳「儲存成功」，不重新載入日曆', async () => {
     const ctx = useTaskForm();
-
-    ctx.startEditTask(scheduledTask(), { fromToday: true });
-    expect(ctx.willReschedule.value).toBe(true);
-    ctx.startEditTask(fakeTask('plain'), { fromToday: true });
-    expect(ctx.willReschedule.value).toBe(false);
     ctx.startEditTask(scheduledTask());
-    expect(ctx.willReschedule.value).toBe(false);
-    ctx.startEditTask(scheduledTask(), { fromToday: true });
-    ctx.onCancel();
-    ctx.startEditTask(scheduledTask());
-    expect(ctx.willReschedule.value).toBe(false);
-  });
-
-  it('AC30：儲存成功、重新排程因授權失效失敗 → 只有一個通知，寫「已儲存，但需要重新連接…」並附重新連接按鈕', async () => {
-    const ctx = useTaskForm();
-    rescheduleTasksSpy.mockReset().mockResolvedValue({ kind: 'reauth', failed: [] });
-    ctx.startEditTask(scheduledTask(), { fromToday: true });
+    putReturns({
+      ...scheduledTask(),
+      released: false,
+      event_removed: false,
+      calendar_title_updated: null,
+      released_stages: [],
+    });
 
     await submitAndFlushTimers(() => ctx.onEdit(submitEvent(ctx.state)));
 
-    const toasts = reauthToastSpy();
+    expect(toastsOf().map((t) => t.title)).toEqual(['儲存成功']);
+    expect(triggerCalendarReloadSpy).not.toHaveBeenCalled();
+  });
+
+  it('issue-242-edit-scheduled AC3：PUT 回 released: true 與一個 released_stages → 只有一個通知，內容含「後面的階段也已改回未排程」與階段 3 的編號與標題', async () => {
+    const ctx = useTaskForm();
+    ctx.startEditTask(scheduledTask());
+    putReturns({
+      ...scheduledTask(),
+      released: true,
+      released_stages: [{ task_id: 's3', stage: 3, title: '階段三' }],
+    });
+
+    await submitAndFlushTimers(() => ctx.onEdit(submitEvent(ctx.state)));
+
+    const toasts = toastsOf();
     expect(toasts).toHaveLength(1);
-    expect(toasts[0]!.title).toBe('已儲存，但需要重新連接 Google Calendar 才能重新排程');
-    expect(toasts[0]!.actions).toHaveLength(1);
+    expect(toasts[0]!.title).toBe('「標題」已改回未排程，請重新產生排程建議');
+    expect(toasts[0]!.description).toContain('後面的階段也已改回未排程');
+    expect(toasts[0]!.description).toContain('階段 3：階段三');
   });
 
-  it('AC31：儲存（PUT）失敗 → 不呼叫重新排程', async () => {
+  it('issue-242-edit-scheduled AC5：PUT 回 calendar_title_updated: false → 只有一個警告通知「已儲存，但 Google 日曆上的標題沒有更新成功」', async () => {
     const ctx = useTaskForm();
-    rescheduleTasksSpy.mockReset();
-    vi.spyOn(console, 'error').mockImplementation(() => {});
-    fetchSpy.mockRejectedValueOnce(new Error('boom'));
-    ctx.startEditTask(scheduledTask(), { fromToday: true });
+    ctx.startEditTask(scheduledTask());
+    putReturns({ ...scheduledTask(), calendar_title_updated: false });
 
     await submitAndFlushTimers(() => ctx.onEdit(submitEvent(ctx.state)));
 
-    expect(rescheduleTasksSpy).not.toHaveBeenCalled();
+    const toasts = toastsOf();
+    expect(toasts).toHaveLength(1);
+    expect(toasts[0]).toMatchObject({
+      title: '已儲存，但 Google 日曆上的標題沒有更新成功',
+      color: 'warning',
+    });
+  });
+
+  it('issue-242-edit-scheduled AC8：PUT 回 event_removed: true → 通知「〈標題〉已完成，已從 Google 日曆移除」；重新載入清單與日曆', async () => {
+    const ctx = useTaskForm();
+    ctx.startEditTask(scheduledTask());
+    putReturns({ ...scheduledTask(), status: 'Done', event_removed: true });
+
+    await submitAndFlushTimers(() => ctx.onEdit(submitEvent(ctx.state)));
+
+    expect(toastsOf().map((t) => t.title)).toEqual(['「標題」已完成，已從 Google 日曆移除']);
+    expect(fetchSchedulableTasksSpy).toHaveBeenCalled();
+    expect(triggerCalendarReloadSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('issue-242-edit-scheduled AC15：PUT 回 409 REAUTH_REQUIRED → 跳附「重新連接」按鈕的通知；表單不關閉', async () => {
+    const ctx = useTaskForm();
+    ctx.startEditTask(scheduledTask());
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    fetchSpy.mockRejectedValueOnce(apiError('REAUTH_REQUIRED', '請重新連接'));
+
+    await submitAndFlushTimers(() => ctx.onEdit(submitEvent(ctx.state)));
+
+    const toasts = toastsOf();
+    expect(toasts).toHaveLength(1);
+    expect(toasts[0]!.actions).toHaveLength(1);
+    expect(ctx.showEditModal.value).toBe(true);
     vi.mocked(console.error).mockRestore();
   });
 
-  it.each([
-    [
-      'API 回錯誤',
-      { kind: 'error', message: 'Google 暫時無法處理請求', failed: [] },
-      'Google 暫時無法處理請求',
-    ],
-    [
-      '這個任務在失敗清單',
-      {
-        kind: 'success',
-        failed: [{ task_id: 'manual:sched1', reason: '編號已變更', error_code: null }],
-      },
-      '編號已變更',
-    ],
-  ])(
-    'AC32：儲存成功、重新排程失敗（%s）→ 只有一個通知，寫「已儲存，但重新排程失敗」與原因',
-    async (_name, outcome, reason) => {
-      const ctx = useTaskForm();
-      rescheduleTasksSpy.mockReset().mockResolvedValue(outcome);
-      ctx.startEditTask(scheduledTask(), { fromToday: true });
-
-      await submitAndFlushTimers(() => ctx.onEdit(submitEvent(ctx.state)));
-
-      const toasts = toastSpy.add.mock.calls.map(
-        (c) => c[0] as { title: string; description?: string },
-      );
-      expect(toasts).toHaveLength(1);
-      expect(toasts[0]!.title).toBe('已儲存，但重新排程失敗');
-      expect(toasts[0]!.description).toBe(reason);
-    },
-  );
-
-  it('AC33：從任務頁或首頁任務列表（沒有今日卡片標記）儲存已排程的任務，不重新排程', async () => {
+  it('issue-242-edit-scheduled AC16：PUT 回 502 UPSTREAM_ERROR → 錯誤通知，沒有「重新連接」按鈕；表單不關閉', async () => {
     const ctx = useTaskForm();
-    rescheduleTasksSpy.mockReset();
     ctx.startEditTask(scheduledTask());
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    fetchSpy.mockRejectedValueOnce(apiError('UPSTREAM_ERROR', 'Google 暫時失敗'));
 
     await submitAndFlushTimers(() => ctx.onEdit(submitEvent(ctx.state)));
 
-    expect(rescheduleTasksSpy).not.toHaveBeenCalled();
-    expect(reauthToastSpy().map((t) => t.title)).toEqual(['儲存成功']);
+    const toasts = toastsOf();
+    expect(toasts).toHaveLength(1);
+    expect(toasts[0]!.color).toBe('error');
+    expect(toasts[0]!.actions).toBeUndefined();
+    expect(ctx.showEditModal.value).toBe(true);
+    vi.mocked(console.error).mockRestore();
+  });
+
+  it('issue-242-edit-scheduled R1：沒有排程的任務 PUT 回沒有 Google 欄位 → 只跳「儲存成功」', async () => {
+    const ctx = useTaskForm();
+    ctx.startEditTask(fakeTask('plain'));
+
+    await submitAndFlushTimers(() => ctx.onEdit(submitEvent(ctx.state)));
+
+    expect(toastsOf().map((t) => t.title)).toEqual(['儲存成功']);
   });
 
   it('AC34：從列表刪除任務時先確認；取消不送出 DELETE，確認後送出', async () => {
@@ -1610,8 +1628,29 @@ describe('useTaskForm：階段改回未排程的通知', () => {
 
     await submitAndFlushTimers(() => ctx.onEdit(submitEvent(ctx.state)));
 
-    expect(releasedToast()).toEqual(expect.objectContaining({ description: '階段 2：階段二' }));
+    const toasts = toastSpy.add.mock.calls.map((c) => c[0]);
+    expect(toasts).toHaveLength(1);
+    expect(toasts[0].description).toContain(RELEASED_TITLE);
+    expect(toasts[0].description).toContain('階段 2：階段二');
     expect(triggerCalendarReloadSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('issue-242-edit-scheduled AC25：PUT 回 released: false 與一個 released_stages → 只有一個通知，標題「儲存成功」，內容含後面的階段已改回未排程與階段清單', async () => {
+    const ctx = useTaskForm();
+    ctx.startEditTask(fakeTask('s1'));
+    fetchSpy.mockResolvedValueOnce({
+      ...fakeTask('s1'),
+      released: false,
+      released_stages: [RELEASED[0]],
+    });
+
+    await submitAndFlushTimers(() => ctx.onEdit(submitEvent(ctx.state)));
+
+    const toasts = toastSpy.add.mock.calls.map((c) => c[0]);
+    expect(toasts).toHaveLength(1);
+    expect(toasts[0].title).toBe('儲存成功');
+    expect(toasts[0].description).toContain(RELEASED_TITLE);
+    expect(toasts[0].description).toContain('階段 2：階段二');
   });
 
   async function submitAndFlushTimers(promiseFactory: () => Promise<unknown>) {

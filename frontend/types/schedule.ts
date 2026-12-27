@@ -134,3 +134,14 @@ export interface AdjustmentNotice {
   removed: { task_id: string; title: string }[];
   dropped: { task_id: string; title: string; reason: string }[];
 }
+
+// 對應 PATCH /schedule/tasks/fields、PATCH /schedule/tasks/done 的回應中，和 Google 日曆有關的欄位
+export interface ScheduledChangeResult {
+  // 這個項目的 Google 事件已刪除、改回未排程
+  released?: boolean;
+  // 標記完成時移除了 Google 事件（只有 done 的回應有）
+  event_removed?: boolean;
+  // 後面一起改回未排程的階段（task_id 是組合 id）
+  released_stages?: { task_id: string; stage: number; title: string }[];
+  calendar_title_updated?: boolean | null;
+}

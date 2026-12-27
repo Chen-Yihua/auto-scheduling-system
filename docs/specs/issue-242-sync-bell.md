@@ -4,7 +4,7 @@
 - 狀態：已核准
 - 等級：高風險（同步時要刪 Google 日曆事件並清事件編號，屬於和外部系統同步的一致性）
 - 規格審查：有
-- PR：（開 PR 後補）
+- PR：[#262](https://github.com/Chen-Yihua/auto-scheduling-system/pull/262)
 
 ## 簡短說明
 

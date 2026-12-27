@@ -11,12 +11,15 @@ from platforms import PLATFORMS
 from platforms.github import GITHUB, transform_github_item
 from platforms.jira import JIRA, transform_jira_item
 from platforms.moodle import MOODLE
-from platforms.platform_fetch_retry import NonRetryableError
+from platforms.base import ItemLookup
+from platforms.platform_fetch_retry import NonRetryableError, UpstreamError
 from tests.integration.platform_http_fakes import (
     USER_ID,
     link_account,
     reset_items,
+    skip_retry_delay,
 )
+from tests.unit.sync_fakes import FakeLookup
 
 SYNCED_AT = datetime(2026, 11, 1, 4, 0, tzinfo=timezone.utc)
 
@@ -33,6 +36,12 @@ def _jira_item(item_id: str, title: str) -> dict:
 
 def _moodle_item(item_id: str, title: str) -> dict:
     return {"id": item_id, "course_name": "課", "platform_title": title, "platform_url": item_id, "platform_due_date": None}
+
+
+@pytest.fixture(autouse=True)
+def lookup(monkeypatch) -> FakeLookup:
+    """不在清單裡的項目預設逐筆查詢的結果是「刪除」；不能真的連平台。"""
+    return FakeLookup().install(monkeypatch, GITHUB, JIRA)
 
 
 # (平台, 帳號欄位, 資料庫裡的舊項目, 這次抓到的項目)
@@ -481,6 +490,7 @@ class _SyncGoogle:
         self.errors: dict[str, Exception] = {}
         self.default_error: Exception | None = None
         self.before_return = None
+        self.connected = True
 
     async def delete(self, user_id, event_ids):
         self.deleted.append(list(event_ids))
@@ -497,12 +507,17 @@ def sync_google(monkeypatch):
 
     fake = _SyncGoogle()
     monkeypatch.setattr(sync_module, "delete_calendar_events", fake.delete)
+
+    async def connected(user_id):
+        return fake.connected
+
+    monkeypatch.setattr(sync_module, "is_google_calendar_connected", connected)
     return fake
 
 
 async def _seed_scheduled(platform, item_id, *, event_id="ev-1", due=DUE_A, start=TOMORROW, end=None, **extra):
     doc = {
-        "id": item_id, "user_id": USER_ID, "platform_title": "標題", "platform_status": "open",
+        **_fetched(platform, item_id), "user_id": USER_ID, "platform_title": "標題", "platform_status": "open",
         "platform_due_date": due, "calendar_event_id": event_id, "scheduled_start": start,
         "scheduled_end": end if end is not None else (start + timedelta(hours=1) if start else None), **extra,
     }
@@ -765,3 +780,293 @@ async def test_issue_242_sync_bell_ac20_superseded_sync_is_redone_next_time(monk
     doc = await _item(JIRA, "i1")
     assert sync_google.deleted == [["ev-1"], ["ev-1"]]
     assert doc["calendar_event_id"] is None and doc["notice"]["kind"] == "due_changed_released"
+
+
+# ---------- issue-203-sync-deletion：分清楚刪除、完成與改派 ----------
+
+PAST_START = datetime.now(timezone.utc) - timedelta(hours=2)
+
+
+def _open_gh(item_id, **extra):
+    return {**_github_item(item_id, "資料庫"), **extra}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("platform, db_item", [
+    (GITHUB, {**_github_item(1, "已完成"), "platform_status": "closed"}),
+    (JIRA, {**_jira_item("1", "已完成"), "status_category": "done"}),
+], ids=["github", "jira"])
+async def test_issue_203_sync_deletion_ac2_completed_item_missing_from_list_is_left_alone(
+    monkeypatch, logged_in_user, lookup, platform, db_item,
+):
+    """issue-203-sync-deletion AC2：資料庫裡平台狀態已完成的項目，這次清單裡沒有它 → 項目還在、內容不變，不逐筆查詢。"""
+    await reset_items(platform.collection, db_item)
+
+    res = await _sync(platform, monkeypatch, [_fetched(platform, 2 if platform is GITHUB else "2")])
+
+    assert res.status_code == 200
+    doc = await _item(platform, db_item["id"])
+    assert doc["platform_title"] == "已完成" and platform.is_done(doc)
+    assert lookup.item_calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("platform, item_id, db_item", [
+    (GITHUB, 1, {**_github_item(1, "已完成"), "platform_status": "closed", "platform_completed_at": SYNCED_AT}),
+    (JIRA, "1", {**_jira_item("1", "已完成"), "status_category": "done", "platform_completed_at": SYNCED_AT}),
+], ids=["github", "jira"])
+async def test_issue_203_sync_deletion_ac3_reopened_item_in_list_becomes_open_again(
+    monkeypatch, logged_in_user, platform, item_id, db_item,
+):
+    """issue-203-sync-deletion AC3：資料庫裡已完成的項目在平台上重新打開、出現在清單裡 → 項目更新成未完成，platform_completed_at 是 None。"""
+    await reset_items(platform.collection, db_item)
+
+    res = await _sync(platform, monkeypatch, [_fetched(platform, item_id)])
+
+    assert res.status_code == 200
+    doc = await _item(platform, item_id)
+    assert not platform.is_done(doc) and doc["platform_completed_at"] is None
+
+
+@pytest.mark.asyncio
+async def test_issue_203_sync_deletion_ac4_ac6_items_the_lookup_says_deleted_are_removed(monkeypatch, logged_in_user, lookup):
+    """issue-203-sync-deletion AC4、AC6：GitHub、Jira 各一筆不在清單裡的未完成項目，逐筆查詢的結果是刪除（404、410、轉到別的 repo、改派給別人）→ 都被刪除。"""
+    await reset_items(GITHUB.collection, _github_item(1, "舊"))
+    await reset_items(JIRA.collection, _jira_item("1", "舊"))
+    await link_account("jira", {"apiKey": "k", "domain": "t.atlassian.net"})
+    _fetch_returns(monkeypatch, JIRA, [])
+    jira_res = await _request("POST", JIRA.sync_route_path)
+    github_res = await _sync(GITHUB, monkeypatch, [])
+
+    assert jira_res.status_code == 200 and github_res.status_code == 200
+    assert await _item(JIRA, "1") is None and await _item(GITHUB, 1) is None
+    assert lookup.item_calls == ["1", 1]
+
+
+@pytest.mark.asyncio
+async def test_issue_203_sync_deletion_ac5_item_completed_or_reassigned_is_kept_with_user_settings(monkeypatch, logged_in_user, lookup):
+    """issue-203-sync-deletion AC5：不在清單的 Jira 項目（使用者設了 priority、due_date），逐筆查詢回完成（改派給別人）→ 項目還在，完成、完成時間是平台給的值，priority、due_date 不變。"""
+    due = datetime(2031, 1, 1, tzinfo=timezone.utc)
+    await reset_items(JIRA.collection, {**_jira_item("1", "舊"), "priority": "High", "due_date": due})
+    done = {**_jira_item("1", "舊"), "status_category": "done", "platform_completed_at": SYNCED_AT}
+    lookup.results["1"] = done
+
+    res = await _sync(JIRA, monkeypatch, [])
+
+    assert res.status_code == 200
+    doc = await _item(JIRA, "1")
+    assert JIRA.is_done(doc) and doc["platform_completed_at"] == SYNCED_AT
+    assert doc["priority"] == "High" and doc["due_date"] == due
+
+
+@pytest.mark.asyncio
+async def test_issue_203_sync_deletion_ac7_item_still_the_users_is_updated(monkeypatch, logged_in_user, lookup):
+    """issue-203-sync-deletion AC7：不在清單的 GitHub 項目，逐筆查詢回未完成、仍是使用者的、標題改了 → 項目還在，標題是新的。"""
+    await reset_items(GITHUB.collection, _github_item(1, "舊標題"))
+    lookup.results[1] = _github_item(1, "新標題")
+
+    await _sync(GITHUB, monkeypatch, [])
+
+    assert (await _item(GITHUB, 1))["platform_title"] == "新標題"
+
+
+@pytest.mark.asyncio
+async def test_issue_203_sync_deletion_ac8_one_failed_lookup_does_not_stop_the_others(monkeypatch, logged_in_user, lookup, caplog):
+    """issue-203-sync-deletion AC8：兩筆不在清單的項目，第一筆查詢失敗、第二筆回 404 → 第一筆不變，第二筆被刪除，同步結果成功。"""
+    await reset_items(GITHUB.collection, _github_item(1, "第一筆"))
+    await reset_items(GITHUB.collection, _github_item(2, "第二筆"))
+    lookup.results[1] = ItemLookup.FAILED
+
+    res = await _sync(GITHUB, monkeypatch, [_github_item(3, "清單裡")])
+
+    assert res.status_code == 200 and (await _account(GITHUB))["last_sync_error_code"] is None
+    assert (await _item(GITHUB, 1))["platform_title"] == "第一筆"
+    assert await _item(GITHUB, 2) is None
+
+
+@pytest.mark.asyncio
+async def test_issue_203_sync_deletion_ac8_unknown_current_user_leaves_missing_items_alone(monkeypatch, logged_in_user, lookup):
+    """issue-203-sync-deletion AC8：取目前使用者的身分失敗 → 不在清單的項目都不變，清單裡的照常寫入，同步結果成功。"""
+    await reset_items(GITHUB.collection, _github_item(1, "不在清單"))
+    lookup.user_fails = True
+
+    res = await _sync(GITHUB, monkeypatch, [_github_item(3, "清單裡")])
+
+    assert res.status_code == 200 and (await _account(GITHUB))["last_sync_error_code"] is None
+    assert (await _item(GITHUB, 1))["platform_title"] == "不在清單"
+    assert (await _item(GITHUB, 3))["platform_title"] == "清單裡"
+    assert lookup.item_calls == []
+
+
+@pytest.mark.asyncio
+async def test_issue_203_sync_deletion_ac9_missing_item_completed_on_platform_removes_future_event(monkeypatch, logged_in_user, sync_google, lookup):
+    """issue-203-sync-deletion AC9：已排程、時段在未來、不在清單的項目，逐筆查詢回完成 → 刪 Google 事件、清編號、通知是 platform_done_removed。"""
+    await _seed_scheduled(GITHUB, 1)
+    lookup.results[1] = _fetched(GITHUB, 1, done=True)
+
+    await _sync(GITHUB, monkeypatch, [])
+
+    doc = await _item(GITHUB, 1)
+    assert sync_google.deleted == [["ev-1"]] and doc["calendar_event_id"] is None
+    assert GITHUB.is_done(doc) and doc["notice"]["kind"] == "platform_done_removed"
+
+
+@pytest.mark.asyncio
+async def test_issue_203_sync_deletion_ac9_missing_item_with_changed_due_is_released(monkeypatch, logged_in_user, sync_google, lookup):
+    """issue-203-sync-deletion AC9：已排程、沒有自訂截止日期、不在清單的 Jira 項目，逐筆查詢回未完成、截止日期改了 → 刪 Google 事件、改回未排程、通知是 due_changed_released。"""
+    await _seed_scheduled(JIRA, "i1")
+    lookup.results["i1"] = _fetched(JIRA, "i1")
+
+    await _sync(JIRA, monkeypatch, [])
+
+    doc = await _item(JIRA, "i1")
+    assert sync_google.deleted == [["ev-1"]] and doc["calendar_event_id"] is None
+    assert doc["platform_due_date"] == DUE_B and doc["notice"]["kind"] == "due_changed_released"
+
+
+# ---------- Moodle ----------
+
+@pytest.mark.asyncio
+async def test_issue_203_sync_deletion_ac10_incomplete_moodle_crawl_changes_nothing(monkeypatch, logged_in_user):
+    """issue-203-sync-deletion AC10：Moodle 爬取丟 UpstreamError（有頁面出錯）→ 資料庫的作業全部不變，立即同步回舊資料、X-Data-Stale 是 true。"""
+    skip_retry_delay(monkeypatch)
+    due = datetime(2030, 1, 1, tzinfo=timezone.utc)
+    await reset_items(MOODLE.collection, {**_moodle_item("https://m/1", "舊作業"), "platform_due_date": due})
+    await reset_items(MOODLE.collection, _moodle_item("https://m/2", "沒爬到的作業"))
+
+    async def fetch(credentials):
+        raise UpstreamError("Moodle 頁面打不開")
+
+    monkeypatch.setattr(MOODLE, "fetch_items", fetch)
+    await link_account("moodle", {"username": "u", "password": "p"})
+
+    res = await _request("POST", MOODLE.sync_route_path)
+
+    assert res.status_code == 200 and res.headers["X-Data-Stale"] == "true"
+    assert sorted(i["platform_title"] for i in res.json()) == ["沒爬到的作業", "舊作業"]
+    assert (await _item(MOODLE, "https://m/1"))["platform_due_date"] == due
+    assert (await _account(MOODLE))["last_sync_error_code"] == "UPSTREAM_ERROR"
+
+
+@pytest.mark.asyncio
+async def test_issue_203_sync_deletion_ac11_complete_moodle_crawl_deletes_missing_assignment(monkeypatch, logged_in_user):
+    """issue-203-sync-deletion AC11：Moodle 全部頁面都正常爬完，資料庫裡有一筆這次沒爬到的作業 → 那一筆被刪除。"""
+    await reset_items(MOODLE.collection, _moodle_item("https://m/1", "沒爬到"))
+
+    await _sync(MOODLE, monkeypatch, [_moodle_item("https://m/2", "爬到")])
+
+    assert await _item(MOODLE, "https://m/1") is None
+    assert await _item(MOODLE, "https://m/2") is not None
+
+
+# ---------- 刪除已排程的項目時一起刪 Google 事件 ----------
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("platform, item_id", [(GITHUB, 1), (MOODLE, "i1")], ids=["github-lookup-deleted", "moodle-not-crawled"])
+async def test_issue_203_sync_deletion_ac12_deleting_future_scheduled_item_deletes_google_event(
+    monkeypatch, logged_in_user, sync_google, platform, item_id,
+):
+    """issue-203-sync-deletion AC12：要刪除的項目有事件編號、時段在未來 → Google 刪除被呼叫一次、帶這個事件編號，項目被刪除，沒有通知。"""
+    await _seed_scheduled(platform, item_id)
+
+    res = await _sync(platform, monkeypatch, [])
+
+    assert res.status_code == 200
+    assert sync_google.deleted == [["ev-1"]]
+    assert await _item(platform, item_id) is None
+    assert (await _request("GET", "/notifications")).json() == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["started", "no-start", "no-event", "google-not-connected"])
+async def test_issue_203_sync_deletion_ac13_deleting_without_a_future_event_skips_google(monkeypatch, logged_in_user, sync_google, case):
+    """issue-203-sync-deletion AC13：時段已經開始、沒有開始時間、沒有事件編號、或沒有連接 Google 日曆 → 不呼叫 Google，項目被刪除，沒有通知。"""
+    kwargs = {
+        "started": {"start": PAST_START, "end": PAST_START},
+        "no-start": {"start": None},
+        "no-event": {"event_id": None},
+        "google-not-connected": {},
+    }[case]
+    await _seed_scheduled(GITHUB, 1, **kwargs)
+    if case == "no-start":
+        await GITHUB.collection.update_one({"id": 1}, {"$set": {"scheduled_start": None}})
+    sync_google.connected = case != "google-not-connected"
+
+    await _sync(GITHUB, monkeypatch, [])
+
+    assert sync_google.deleted == []
+    assert await _item(GITHUB, 1) is None
+    assert (await _request("GET", "/notifications")).json() == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", _errors())
+async def test_issue_203_sync_deletion_ac14_google_failure_keeps_item_and_notifies(monkeypatch, logged_in_user, sync_google, error):
+    """issue-203-sync-deletion AC14：刪 Google 事件發生任何錯誤 → 項目還在，事件編號與排程時段不變，通知是 platform_deleted_failed；同步 200、沒有 X-Auth-Error，last_sync_error_code 是 None。"""
+    await _seed_scheduled(GITHUB, 1)
+    sync_google.default_error = error
+
+    res = await _sync(GITHUB, monkeypatch, [])
+
+    assert res.status_code == 200 and "X-Auth-Error" not in res.headers
+    doc = await _item(GITHUB, 1)
+    assert doc["calendar_event_id"] == "ev-1" and doc["scheduled_start"] is not None
+    assert doc["notice"]["kind"] == "platform_deleted_failed"
+    assert (await _account(GITHUB))["last_sync_error_code"] is None
+    assert [n["kind"] for n in (await _request("GET", "/notifications")).json()] == ["platform_deleted_failed"]
+
+
+@pytest.mark.asyncio
+async def test_issue_203_sync_deletion_ac15_one_google_failure_does_not_stop_the_other_item(monkeypatch, logged_in_user, sync_google):
+    """issue-203-sync-deletion AC15：兩個要刪的已排程項目，第一個刪 Google 事件失敗 → 第一個留著有通知，第二個照常刪事件、刪項目。"""
+    from core.errors import ReauthRequiredError
+
+    await _seed_scheduled(GITHUB, 1, event_id="ev-1")
+    await _seed_scheduled(GITHUB, 2, event_id="ev-2")
+    sync_google.errors["ev-1"] = ReauthRequiredError("授權失效")
+
+    await _sync(GITHUB, monkeypatch, [])
+
+    assert (await _item(GITHUB, 1))["notice"]["kind"] == "platform_deleted_failed"
+    assert await _item(GITHUB, 2) is None
+    assert sync_google.deleted == [["ev-1"], ["ev-2"]]
+
+
+@pytest.mark.asyncio
+async def test_issue_203_sync_deletion_ac16_next_sync_deletes_item_once_google_recovers(monkeypatch, logged_in_user, sync_google):
+    """issue-203-sync-deletion AC16：前一次同步刪 Google 事件失敗而留下的項目，下一次同步 Google 恢復 → Google 事件被刪除，項目被刪除。"""
+    from core.errors import ReauthRequiredError
+
+    await _seed_scheduled(GITHUB, 1)
+    sync_google.default_error = ReauthRequiredError("授權失效")
+    await _sync(GITHUB, monkeypatch, [])
+    assert await _item(GITHUB, 1) is not None
+
+    sync_google.default_error = None
+    res = await _request("POST", GITHUB.sync_route_path)
+
+    assert res.status_code == 200
+    assert await _item(GITHUB, 1) is None
+    assert sync_google.deleted == [["ev-1"], ["ev-1"]]
+
+
+@pytest.mark.asyncio
+async def test_issue_203_sync_deletion_ac19_event_deleted_but_sync_superseded_is_finished_next_time(monkeypatch, logged_in_user, sync_google):
+    """issue-203-sync-deletion AC19：同步刪掉 Google 事件後被比較晚開始的同步取代、沒有寫入 → 項目還留著事件編號；下一次同步（事件已不存在，當作成功）項目被刪除。"""
+    await _seed_scheduled(GITHUB, 1)
+
+    async def newer_sync_started():
+        await db.linkedAccounts.update_one(
+            {"_id": f"{USER_ID}_github"}, {"$set": {"sync_started_at": datetime.now(timezone.utc) + timedelta(hours=1)}},
+        )
+
+    sync_google.before_return = newer_sync_started
+    await _sync(GITHUB, monkeypatch, [])
+    assert (await _item(GITHUB, 1))["calendar_event_id"] == "ev-1"
+
+    sync_google.before_return = None
+    await db.linkedAccounts.update_one({"_id": f"{USER_ID}_github"}, {"$unset": {"sync_started_at": ""}})
+    res = await _request("POST", GITHUB.sync_route_path)
+
+    assert res.status_code == 200 and await _item(GITHUB, 1) is None
+    assert sync_google.deleted == [["ev-1"], ["ev-1"]]

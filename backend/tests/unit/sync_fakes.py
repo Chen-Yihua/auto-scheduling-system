@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 
 from core.credential_crypto import encrypt_secret
 from core.database import db
+from platforms.base import ItemLookup, LookupFailed
 
 USER = "sync-user"
 ACCOUNT_ID = f"{USER}_github"
@@ -32,6 +33,35 @@ class ControlledFetch:
         if isinstance(result, Exception):
             raise result
         return [dict(i) for i in result]  # type: ignore[union-attr]
+
+
+class FakeLookup:
+    """逐筆查詢與取使用者身分的假函式：results 依項目 id 指定結果，沒指定的是 DELETED；記下各被呼叫幾次。user_fails 為 True 時取不到使用者身分。"""
+
+    def __init__(self):
+        self.results: dict = {}
+        self.user_fails = False
+        self.user_calls = 0
+        self.item_calls: list = []
+        self.on_lookup = None  # 每次逐筆查詢時先執行：模擬「判斷之後、交易之前」別的操作改了資料
+
+    def install(self, monkeypatch, *platforms) -> "FakeLookup":
+        for platform in platforms:
+            monkeypatch.setattr(platform, "fetch_current_user_ref", self.fetch_current_user_ref)
+            monkeypatch.setattr(platform, "lookup_item", self.lookup_item)
+        return self
+
+    async def fetch_current_user_ref(self, credentials):
+        self.user_calls += 1
+        if self.user_fails:
+            raise LookupFailed("取使用者身分失敗")
+        return 1
+
+    async def lookup_item(self, credentials, old, user_ref):
+        self.item_calls.append(old["id"])
+        if self.on_lookup is not None:
+            await self.on_lookup()
+        return self.results.get(old["id"], ItemLookup.DELETED)
 
 
 class PausingCollection:

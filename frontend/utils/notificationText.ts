@@ -18,5 +18,7 @@ export function notificationText(
       return `${t}在平台上已完成，已從 Google 日曆移除`;
     case 'platform_done_failed':
       return `${t}在平台上已完成，但 Google 日曆沒有更新，請自己刪除日曆上的事件`;
+    case 'platform_deleted_failed':
+      return `${t}在平台上已刪除，但 Google 日曆沒有更新，請自己刪除日曆上的事件`;
   }
 }

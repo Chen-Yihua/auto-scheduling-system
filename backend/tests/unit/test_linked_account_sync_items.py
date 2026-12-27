@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 
 from platforms.github import GITHUB
 from platforms.jira import JIRA
-from platforms.linked_account_sync import delete_missing_items, read_items, upsert_items
+from platforms.linked_account_sync import delete_item, read_items, upsert_items
 
 
 class FakeCursor:
@@ -16,7 +16,7 @@ class FakeCursor:
 
 
 class FakeCollection:
-    """簡化的 in-memory collection，模擬 bulk_write(UpdateOne upsert)、find().to_list() 和 delete_many；session 參數收下不使用。"""
+    """簡化的 in-memory collection，模擬 bulk_write(UpdateOne upsert)、find().to_list() 和 delete_many、delete_one；session 參數收下不使用。"""
 
     def __init__(self, initial=None):
         self._docs = list(initial or [])
@@ -50,6 +50,12 @@ class FakeCollection:
             return True
 
         self._docs = [d for d in self._docs if not matches(d)]
+
+    async def delete_one(self, filter, session=None):
+        for i, doc in enumerate(self._docs):
+            if all(doc.get(k) == v for k, v in filter.items()):
+                del self._docs[i]
+                return
 
 
 NOW = datetime(2026, 11, 14, 4, 0, tzinfo=timezone.utc)
@@ -221,29 +227,39 @@ async def test_upsert_items_reopened_item_has_no_completed_time():
 
 
 @pytest.mark.asyncio
-async def test_delete_missing_items_removes_items_no_longer_returned():
-    """這次沒抓到的項目要從 DB 刪除，否則畫面會出現平台上早就不存在的項目。"""
+async def test_delete_item_removes_only_that_item():
+    """要刪的項目從 DB 刪除，其他項目不動，否則畫面會出現平台上早就不存在的項目。"""
     collection = FakeCollection(initial=[
         {"id": 1, "title": "still open", "user_id": "u1"},
-        {"id": 2, "title": "already closed on github", "user_id": "u1"},
+        {"id": 2, "title": "deleted on github", "user_id": "u1"},
     ])
 
-    await delete_missing_items(collection, "u1", "id", [1])
+    await delete_item(collection, "u1", "id", 2, None)
 
     assert [d["id"] for d in collection._docs] == [1]
 
 
 @pytest.mark.asyncio
-async def test_delete_missing_items_does_not_affect_other_users():
-    """清掉「這次已不存在」的項目時，只能動當前使用者的資料，不能誤刪其他使用者同 id 的項目。"""
+async def test_delete_item_does_not_affect_other_users():
+    """只能動當前使用者的資料，不能誤刪其他使用者同 id 的項目。"""
     collection = FakeCollection(initial=[
         {"id": 1, "title": "user u1's item", "user_id": "u1"},
         {"id": 1, "title": "user u2's item", "user_id": "u2"},
     ])
 
-    await delete_missing_items(collection, "u1", "id", [])
+    await delete_item(collection, "u1", "id", 1, None)
 
     assert [(d["user_id"], d["id"]) for d in collection._docs] == [("u2", 1)]
+
+
+@pytest.mark.asyncio
+async def test_delete_item_keeps_item_whose_event_id_changed():
+    """issue-203-sync-deletion AC17：項目的事件編號和判斷時讀到的不同（使用者剛好改過）→ 這次不刪。"""
+    collection = FakeCollection(initial=[{"id": 1, "user_id": "u1", "calendar_event_id": "ev-new"}])
+
+    await delete_item(collection, "u1", "id", 1, "ev-old")
+
+    assert [d["id"] for d in collection._docs] == [1]
 
 
 @pytest.mark.asyncio

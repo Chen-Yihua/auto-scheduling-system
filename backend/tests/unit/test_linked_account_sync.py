@@ -1,6 +1,6 @@
 """platforms/linked_account_sync.py：一個帳號一次同步的結果種類，以及同一帳號同時有兩次同步時以誰為準。"""
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from pymongo.errors import PyMongoError
@@ -8,6 +8,7 @@ from pymongo.errors import PyMongoError
 import platforms.linked_account_sync as linked_account_sync
 from core import database
 from core.database import db
+from core.errors import ExternalServiceError
 from crud.schedulable_items import set_done, update_scheduling_fields
 from platforms.linked_account_sync import SyncOutcome, sync_account
 from platforms.github import GITHUB
@@ -17,6 +18,7 @@ from tests.unit.sync_fakes import (
     PAST,
     USER,
     ControlledFetch,
+    FakeLookup,
     PausingCollection,
     account,
     item,
@@ -31,6 +33,12 @@ def fetch(monkeypatch) -> ControlledFetch:
     controlled = ControlledFetch()
     monkeypatch.setattr(GITHUB, "fetch_items", controlled)
     return controlled
+
+
+@pytest.fixture(autouse=True)
+def lookup(monkeypatch) -> FakeLookup:
+    """不在清單裡的項目預設查詢結果是「刪除」；不能真的連 GitHub。"""
+    return FakeLookup().install(monkeypatch, GITHUB)
 
 
 @pytest.fixture
@@ -261,7 +269,7 @@ async def test_sync_transactions_ac3_database_error_while_deleting_leaves_items_
     async def failing_delete(*args, **kwargs):
         raise PyMongoError("delete failed")
 
-    monkeypatch.setattr(linked_account_sync, "delete_missing_items", failing_delete)
+    monkeypatch.setattr(linked_account_sync, "delete_item", failing_delete)
 
     with pytest.raises(PyMongoError):
         await _run_alone(fetch, [item(9, "Y 新標題"), item(10, "Z")])
@@ -451,7 +459,7 @@ async def test_sync_transactions_ac12_endless_conflicts_time_out_and_write_nothi
         error._add_error_label("TransientTransactionError")
         raise error
 
-    monkeypatch.setattr(linked_account_sync, "delete_missing_items", endless_conflict)
+    monkeypatch.setattr(linked_account_sync, "delete_item", endless_conflict)
 
     with pytest.raises(PyMongoError):
         await _run_alone(fetch, [item(9, "Y 新標題"), item(10, "Z")])
@@ -486,3 +494,185 @@ async def test_sync_transactions_ac14_user_marking_done_waits_for_sync_commit(fe
     assert doc is not None
     assert doc["done"] is True
     assert doc["platform_title"] == "Y 新標題"
+
+
+# ---------- issue-203-sync-deletion：技術保證 ----------
+
+FUTURE = datetime.now(timezone.utc) + timedelta(days=1)
+
+
+class _Google:
+    """同步時刪 Google 事件的假函式：記錄被要求刪的事件編號；before_return 在回傳（或丟錯）前先執行。"""
+
+    def __init__(self):
+        self.deleted: list[str] = []
+        self.error: Exception | None = None
+        self.before_return = None
+
+    async def delete(self, user_id, event_ids):
+        self.deleted.extend(event_ids)
+        if self.before_return is not None:
+            await self.before_return()
+        if self.error is not None:
+            raise self.error
+
+
+@pytest.fixture
+def google(monkeypatch) -> _Google:
+    fake = _Google()
+
+    async def connected(user_id):
+        return True
+
+    monkeypatch.setattr(linked_account_sync, "delete_calendar_events", fake.delete)
+    monkeypatch.setattr(linked_account_sync, "is_google_calendar_connected", connected)
+    return fake
+
+
+async def _seed(item_id: int, title: str, **extra) -> None:
+    await db.github_issues.insert_one({"id": item_id, "platform_title": title, "platform_status": "open", "user_id": USER, **extra})
+
+
+async def _doc(item_id: int) -> dict | None:
+    return await db.github_issues.find_one({"id": item_id, "user_id": USER})
+
+
+async def _set(item_id: int, fields: dict) -> None:
+    await db.github_issues.update_one({"id": item_id, "user_id": USER}, {"$set": fields})
+
+
+def _scheduled(event_id: str | None = "ev-1", start: datetime = FUTURE) -> dict:
+    return {"calendar_event_id": event_id, "scheduled_start": start, "scheduled_end": start + timedelta(hours=1)}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["cleared", "replaced", "event-written", "started-item-rescheduled", "google-failed-then-cleared"])
+async def test_issue_203_sync_deletion_ac17_event_id_changed_after_judging_keeps_the_item(fetch, lookup, google, case):
+    """issue-203-sync-deletion AC17：判斷要刪除 X 之後、交易寫入之前，X 的事件編號被清掉、換成另一個、原本沒有而被確認排程寫入、時段已過的項目被重新排程、刪 Google 失敗後被清掉 → X 還在，事件編號是另一個操作寫入的值，沒有通知；清單裡的其他項目照常寫入。"""
+    await link_github()
+    changed: dict[str, object] = {
+        "cleared": None, "replaced": "ev-other", "event-written": "ev-new",
+        "started-item-rescheduled": "ev-new", "google-failed-then-cleared": None,
+    }
+    original = {
+        "cleared": _scheduled(), "replaced": _scheduled(), "event-written": _scheduled(None),
+        "started-item-rescheduled": _scheduled(start=PAST), "google-failed-then-cleared": _scheduled(),
+    }[case]
+    await _seed(1, "X", **original)
+    await _seed(2, "Y 舊")
+
+    async def change_event_id():
+        await _set(1, {"calendar_event_id": changed[case]})
+
+    if case in ("event-written", "started-item-rescheduled"):
+        lookup.on_lookup = change_event_id  # 沒有 Google 呼叫：在逐筆查詢時改
+    else:
+        google.before_return = change_event_id
+        if case == "google-failed-then-cleared":
+            google.error = ExternalServiceError("暫時失敗", error_code="UPSTREAM_ERROR")
+
+    result = await _run_alone(fetch, [item(2, "Y 新")])
+
+    assert result.outcome is SyncOutcome.SUCCEEDED
+    x = await _doc(1)
+    assert x is not None and x["calendar_event_id"] == changed[case] and "notice" not in x
+    assert (await _doc(2))["platform_title"] == "Y 新"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["newer-sync", "account-deleted", "relinked"])
+async def test_issue_203_sync_deletion_ac18_nothing_is_written_when_the_sync_is_replaced(fetch, lookup, google, change):
+    """issue-203-sync-deletion AC18：逐筆查詢之後，有比較晚開始的同步先寫入、帳號被刪除或換成另一次連結 → 結果是 SUPERSEDED 或 ACCOUNT_CHANGED；項目全部不變，沒有通知。"""
+    await link_github()
+    await _seed(1, "X 要刪", **_scheduled())
+    await _seed(2, "Y 舊")
+    await _seed(3, "Z 舊", **_scheduled("ev-3"))
+    before = await _items_snapshot()
+
+    async def change_account():
+        if change == "newer-sync":
+            await db.linkedAccounts.update_one({"_id": ACCOUNT_ID}, {"$set": {"sync_started_at": datetime.now(timezone.utc) + timedelta(hours=1)}})
+        elif change == "account-deleted":
+            await db.linkedAccounts.delete_one({"_id": ACCOUNT_ID})
+        else:
+            await db.linkedAccounts.update_one({"_id": ACCOUNT_ID}, {"$set": {"link_id": "link-2"}})
+
+    google.before_return = change_account
+    result = await _run_alone(fetch, [item(2, "Y 新"), {**item(4, "新增")}])
+
+    assert result.outcome is (SyncOutcome.SUPERSEDED if change == "newer-sync" else SyncOutcome.ACCOUNT_CHANGED)
+    assert await _items_snapshot() == before
+    assert 4 not in await items_by_id()
+
+
+@pytest.mark.asyncio
+async def test_issue_203_sync_deletion_ac19_event_deleted_but_superseded_is_deleted_by_next_sync(fetch, lookup, google):
+    """issue-203-sync-deletion AC19：同步刪掉 Google 事件後被比較晚開始的同步取代、沒有寫入 → 項目還留著事件編號；下一次同步（事件已不存在，當作成功）項目被刪除。"""
+    await link_github()
+    await _seed(1, "X", **_scheduled())
+
+    async def newer_sync_started():
+        await db.linkedAccounts.update_one({"_id": ACCOUNT_ID}, {"$set": {"sync_started_at": datetime.now(timezone.utc) + timedelta(hours=1)}})
+
+    google.before_return = newer_sync_started
+    first = await _run_alone(fetch, [])
+    assert first.outcome is SyncOutcome.SUPERSEDED
+    assert (await _doc(1))["calendar_event_id"] == "ev-1"
+
+    google.before_return = None
+    await db.linkedAccounts.update_one({"_id": ACCOUNT_ID}, {"$unset": {"sync_started_at": ""}})
+    second = await _run_alone(fetch, [])
+
+    assert second.outcome is SyncOutcome.SUCCEEDED
+    assert await _doc(1) is None
+    assert google.deleted == ["ev-1", "ev-1"]
+
+
+@pytest.mark.asyncio
+async def test_issue_203_sync_deletion_ac20_transaction_retry_does_not_call_platform_or_google_again(fetch, lookup, google, pausing_items, pausing_accounts):
+    """issue-203-sync-deletion AC20：交易寫入時衝突重跑 → 逐筆查詢、取使用者身分、刪 Google 事件各只被呼叫一次。"""
+    await link_github()
+    await _seed(9, "Y 舊")
+    await _seed(10, "要刪的")
+    await _seed(11, "要刪的已排程", **_scheduled("ev-11"))
+    reached, release = pausing_items.pause_before_bulk_write()
+    retried = asyncio.Event()
+    pausing_accounts.on_transaction_read(2, _set_event(retried))
+    _, gate = fetch.plan([item(9, "Y 新")])
+    gate.set()
+    task = asyncio.create_task(sync_account(GITHUB, USER))
+    await reached.wait()
+    await asyncio.wait_for(_set(9, {"priority": "High"}), timeout=2)
+    release.set()
+    result = await task
+
+    assert result.outcome is SyncOutcome.SUCCEEDED and retried.is_set()
+    assert lookup.user_calls == 1 and lookup.item_calls == [10, 11]
+    assert google.deleted == ["ev-11"]
+    assert await _doc(10) is None and await _doc(11) is None
+
+
+@pytest.mark.asyncio
+async def test_issue_203_sync_deletion_ac21_database_error_while_deleting_writes_nothing(fetch, lookup, google, monkeypatch):
+    """issue-203-sync-deletion AC21：交易裡刪除項目時資料庫出錯 → 要刪、要更新的項目都不變，沒有通知（包括 Google 刪除失敗的那一筆），同步結果不變。"""
+    await _link_with_sync_result()
+    await _seed(8, "Google 會失敗", **_scheduled("ev-8"))
+    await _seed(9, "Y 舊")
+    await _seed(10, "要刪的")
+    before_items = await _items_snapshot()
+    before = await account()
+    assert before is not None
+    google.error = ExternalServiceError("暫時失敗", error_code="UPSTREAM_ERROR")
+
+    async def failing_delete(*args, **kwargs):
+        raise PyMongoError("delete failed")
+
+    monkeypatch.setattr(linked_account_sync, "delete_item", failing_delete)
+
+    with pytest.raises(PyMongoError):
+        await _run_alone(fetch, [item(9, "Y 新"), item(12, "新增")])
+
+    assert await _items_snapshot() == before_items
+    assert 12 not in await items_by_id()
+    doc = await account()
+    assert doc is not None and _sync_fields(doc) == _sync_fields(before)

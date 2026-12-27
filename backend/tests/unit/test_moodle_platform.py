@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from unittest.mock import MagicMock
 
 import platforms.moodle as moodle_crud
-from platforms.platform_fetch_retry import NonRetryableError
+from platforms.platform_fetch_retry import NonRetryableError, UpstreamError
 
 
 @pytest.fixture(autouse=True)
@@ -115,158 +115,142 @@ def test_fetch_assignments_quits_driver_even_when_scraping_raises(monkeypatch):
     driver.quit.assert_called_once()
 
 
-def test_fetch_assignments_happy_path_returns_parsed_assignments(monkeypatch):
-    """正常流程：找到課程 → 進入課程頁 → 找出作業 → 回傳課程名稱、作業標題（不含尾巴多出的「作業」二字）和 UTC 截止時間，最後關掉瀏覽器。"""
-    driver = MagicMock()
-    monkeypatch.setattr(moodle_crud, "_login_to_moodle", lambda u, p: driver)
+COURSE_URL = "https://moodle.nccu.edu.tw/course/view.php?id=1"
+ASSIGN_URL = "https://moodle.nccu.edu.tw/mod/assign/view.php?id=10"
 
-    # 課程列表：一個課程連結
-    course_link = MagicMock()
-    course_link.text = "資料庫課程"
-    course_link.get_attribute.return_value = "https://moodle.nccu.edu.tw/course/view.php?id=1"
-    semester_div = MagicMock()
-    semester_div.find_elements.return_value = [course_link]
 
-    # 該課程頁面裡的作業區塊
-    assignment_block = MagicMock()
-    a_tag = MagicMock()
-    a_tag.text = "第一次作業\n作業"
-    a_tag.get_attribute.return_value = "https://moodle.nccu.edu.tw/mod/assign/view.php?id=10"
-    assignment_block.find_element.return_value = a_tag
+def _link(text, href):
+    link = MagicMock()
+    link.text = text
+    link.get_attribute.return_value = href
+    return link
 
-    due_block = MagicMock()
-    due_block.text = "開放： 2026年 09月 01日(週二) 00:00\n到期： 2026年 09月 30日(週三) 23:59"
 
-    def find_element_router(by, selector):
-        if selector == "SemesterItem_1":
-            return semester_div
-        raise AssertionError(f"unexpected find_element selector: {selector}")
+class _Site:
+    """假的 Moodle：driver.get 之後 current_url 變成那個網址；每個網址可以指定頁面有哪些區塊、或打開時丟例外。"""
 
-    driver.find_element.side_effect = find_element_router
+    def __init__(self, monkeypatch, courses, assignments_by_course=None, *, due_blocks=(), broken=None):
+        self.driver = MagicMock()
+        monkeypatch.setattr(moodle_crud, "_login_to_moodle", lambda u, p: self.driver)
+        self.url = "https://moodle.nccu.edu.tw/my/"
+        self.broken = broken or {}  # 網址 -> 例外，或 {"redirect": 網址}、{"no_content": True}
+        self.assignments_by_course = assignments_by_course or {}
+        self.due_blocks = due_blocks
+        semester_div = MagicMock()
+        semester_div.find_elements.return_value = courses
+        self.driver.find_element.return_value = semester_div
+        self.driver.get.side_effect = self._get
+        self.driver.find_elements.side_effect = self._find_elements
+        type(self.driver).current_url = property(lambda _: self.url)
 
-    def find_elements_router(by, selector):
+    def _get(self, url):
+        behaviour = self.broken.get(url)
+        if isinstance(behaviour, Exception):
+            raise behaviour
+        self.url = behaviour["redirect"] if behaviour and "redirect" in behaviour else url
+
+    def _find_elements(self, by, selector):
+        behaviour = self.broken.get(self.url) or {}
+        if selector in (moodle_crud.COURSE_CONTENT_SELECTOR, moodle_crud.ASSIGNMENT_CONTENT_SELECTOR):
+            return [] if behaviour.get("no_content") else [MagicMock()]
         if "modtype_assign" in selector:
-            return [assignment_block]
+            return self.assignments_by_course.get(self.url, [])
         if "activity-dates" in selector:
-            return [due_block]
+            return list(self.due_blocks)
         raise AssertionError(f"unexpected find_elements selector: {selector}")
 
-    driver.find_elements.side_effect = find_elements_router
+
+def _assignment_block(title, href):
+    a_tag = _link(title, href)
+    block = MagicMock()
+    block.find_element.return_value = a_tag
+    return block
+
+
+def _due_block(text):
+    block = MagicMock()
+    block.text = text
+    return block
+
+
+def test_fetch_assignments_happy_path_returns_parsed_assignments(monkeypatch):
+    """正常流程：找到課程 → 進入課程頁 → 找出作業 → 回傳課程名稱、作業標題（不含尾巴多出的「作業」二字）和 UTC 截止時間，最後關掉瀏覽器。"""
+    site = _Site(
+        monkeypatch, [_link("資料庫課程", COURSE_URL)], {COURSE_URL: [_assignment_block("第一次作業\n作業", ASSIGN_URL)]},
+        due_blocks=[_due_block("開放： 2026年 09月 01日(週二) 00:00\n到期： 2026年 09月 30日(週三) 23:59")],
+    )
 
     result = moodle_crud.fetch_moodle_assignments("stu123", "pw123")
 
     assert len(result) == 1
     assert result[0]["course_name"] == "資料庫課程"
     assert result[0]["platform_title"] == "第一次作業"  # 尾巴的「\n作業」被去掉
-    assert result[0]["platform_url"] == "https://moodle.nccu.edu.tw/mod/assign/view.php?id=10"
+    assert result[0]["platform_url"] == ASSIGN_URL
     assert result[0]["platform_due_date"] == datetime(2026, 9, 30, 15, 59, tzinfo=timezone.utc)
     assert set(result[0]) == {"id", "course_name", "platform_title", "platform_url", "platform_due_date"}
-    driver.quit.assert_called_once()
+    site.driver.quit.assert_called_once()
 
 
-def test_fetch_assignments_skips_bad_course_link_but_keeps_going(monkeypatch):
-    """單一課程連結壞掉不能讓整支爬蟲當掉：跳過它，繼續處理其他課程。"""
-    driver = MagicMock()
-    monkeypatch.setattr(moodle_crud, "_login_to_moodle", lambda u, p: driver)
-
+def _bad_course_link():
     bad_link = MagicMock()
     bad_link.text = "壞掉的課程"
     bad_link.get_attribute.side_effect = RuntimeError("讀不到連結")
-
-    good_link = MagicMock()
-    good_link.text = "正常的課程"
-    good_link.get_attribute.return_value = "https://moodle.nccu.edu.tw/course/view.php?id=3"
-
-    semester_div = MagicMock()
-    semester_div.find_elements.return_value = [bad_link, good_link]
-
-    driver.find_element.return_value = semester_div
-    driver.find_elements.return_value = []  # 正常課程沒有作業，測到這裡就夠了
-
-    result = moodle_crud.fetch_moodle_assignments("stu123", "pw123")
-
-    assert result == []  # 沒有整支炸掉，安全跳過壞的那個連結
-    driver.quit.assert_called_once()
+    return bad_link
 
 
-def test_fetch_assignments_skips_course_that_fails_to_open(monkeypatch):
-    """課程頁面打不開 → 跳過這個課程，繼續處理其他課程。"""
-    driver = MagicMock()
-    monkeypatch.setattr(moodle_crud, "_login_to_moodle", lambda u, p: driver)
-
-    course_link = MagicMock()
-    course_link.text = "打不開的課程"
-    course_link.get_attribute.return_value = "https://moodle.nccu.edu.tw/course/view.php?id=4"
-    semester_div = MagicMock()
-    semester_div.find_elements.return_value = [course_link]
-
-    driver.find_element.return_value = semester_div
-    driver.get.side_effect = RuntimeError("連線逾時")
-
-    result = moodle_crud.fetch_moodle_assignments("stu123", "pw123")
-
-    assert result == []
-    driver.quit.assert_called_once()
+def _bad_assignment_block():
+    block = MagicMock()
+    block.find_element.side_effect = RuntimeError("找不到 a.stretched-link")
+    return block
 
 
-def test_fetch_assignments_skips_assignment_that_fails_to_parse(monkeypatch):
-    """某個作業區塊解析失敗（例如缺 a.stretched-link）→ 跳過它，不影響其他作業。"""
-    driver = MagicMock()
-    monkeypatch.setattr(moodle_crud, "_login_to_moodle", lambda u, p: driver)
+# (情境, 課程連結, 課程頁的作業區塊, 各網址的異常)
+INCOMPLETE_CRAWL_CASES = [
+    pytest.param([_bad_course_link()], {}, {}, id="course-link-unreadable"),
+    pytest.param([_link("課", COURSE_URL)], {}, {COURSE_URL: RuntimeError("連線逾時")}, id="course-page-fails-to-open"),
+    pytest.param([_link("課", COURSE_URL)], {}, {COURSE_URL: {"redirect": "https://i.nccu.edu.tw/Login.aspx?ReturnUrl=%2fmy"}},
+                 id="course-page-redirected-to-sso-login"),
+    pytest.param([_link("課", COURSE_URL)], {}, {COURSE_URL: {"no_content": True}}, id="course-page-has-no-course-content"),
+    pytest.param([_link("課", COURSE_URL)], {COURSE_URL: [_bad_assignment_block()]}, {}, id="assignment-link-unreadable"),
+    pytest.param([_link("課", COURSE_URL)], {COURSE_URL: [_assignment_block("作業", ASSIGN_URL)]},
+                 {ASSIGN_URL: RuntimeError("連線逾時")}, id="assignment-page-fails-to-open"),
+    pytest.param([_link("課", COURSE_URL)], {COURSE_URL: [_assignment_block("作業", ASSIGN_URL)]},
+                 {ASSIGN_URL: {"redirect": "https://moodle.nccu.edu.tw/login/index.php"}},
+                 id="assignment-page-redirected-to-moodle-login"),
+    pytest.param([_link("課", COURSE_URL)], {COURSE_URL: [_assignment_block("作業", ASSIGN_URL)]},
+                 {ASSIGN_URL: {"no_content": True}}, id="assignment-page-has-no-main-content"),
+]
 
-    course_link = MagicMock()
-    course_link.text = "課程"
-    course_link.get_attribute.return_value = "https://moodle.nccu.edu.tw/course/view.php?id=5"
-    semester_div = MagicMock()
-    semester_div.find_elements.return_value = [course_link]
 
-    bad_assignment = MagicMock()
-    bad_assignment.find_element.side_effect = RuntimeError("找不到 a.stretched-link")
+@pytest.mark.parametrize("courses, assignments, broken", INCOMPLETE_CRAWL_CASES)
+def test_issue_203_sync_deletion_ac10_incomplete_crawl_raises_upstream_error(monkeypatch, courses, assignments, broken):
+    """issue-203-sync-deletion AC10：課程頁或作業頁打不開、被導回登入頁、沒有內容區塊（錯誤頁），或讀不到課程連結、作業連結 → 丟 UpstreamError，瀏覽器照樣關掉。"""
+    site = _Site(monkeypatch, courses, assignments, broken=broken)
 
-    driver.find_element.return_value = semester_div
-    driver.find_elements.return_value = [bad_assignment]
+    with pytest.raises(UpstreamError):
+        moodle_crud.fetch_moodle_assignments("stu123", "pw123")
 
-    result = moodle_crud.fetch_moodle_assignments("stu123", "pw123")
+    site.driver.quit.assert_called_once()
 
-    assert result == []
-    driver.quit.assert_called_once()
+
+def test_issue_203_sync_deletion_ac10_error_message_has_no_credentials(monkeypatch):
+    """issue-203-sync-deletion AC10：丟出的例外訊息只有網址與例外類別，不含帳號密碼。"""
+    _Site(monkeypatch, [_link("課", COURSE_URL)], broken={COURSE_URL: RuntimeError("連線逾時 stu123 pw123")})
+
+    with pytest.raises(UpstreamError) as caught:
+        moodle_crud.fetch_moodle_assignments("stu123", "pw123")
+
+    assert "stu123" not in str(caught.value) and "pw123" not in str(caught.value)
 
 
 def _scrape_one_assignment(monkeypatch, due_blocks):
     """爬一個作業；due_blocks 是作業頁上 div.activity-dates 的文字清單（空清單 = 沒有截止日區塊）。"""
-    driver = MagicMock()
-    monkeypatch.setattr(moodle_crud, "_login_to_moodle", lambda u, p: driver)
-
-    course_link = MagicMock()
-    course_link.text = "課程"
-    course_link.get_attribute.return_value = "https://moodle.nccu.edu.tw/course/view.php?id=6"
-    semester_div = MagicMock()
-    semester_div.find_elements.return_value = [course_link]
-
-    a_tag = MagicMock()
-    a_tag.text = "作業"
-    a_tag.get_attribute.return_value = "https://moodle.nccu.edu.tw/mod/assign/view.php?id=20"
-    assignment_block = MagicMock()
-    assignment_block.find_element.return_value = a_tag
-
-    blocks = []
-    for text in due_blocks:
-        block = MagicMock()
-        block.text = text
-        blocks.append(block)
-
-    def find_elements_router(by, selector):
-        if "modtype_assign" in selector:
-            return [assignment_block]
-        if "activity-dates" in selector:
-            return blocks
-        raise AssertionError(f"unexpected find_elements selector: {selector}")
-
-    driver.find_element.return_value = semester_div
-    driver.find_elements.side_effect = find_elements_router
-
+    site = _Site(
+        monkeypatch, [_link("課程", COURSE_URL)], {COURSE_URL: [_assignment_block("作業", ASSIGN_URL)]},
+        due_blocks=[_due_block(text) for text in due_blocks],
+    )
     result = moodle_crud.fetch_moodle_assignments("stu123", "pw123")
-    driver.quit.assert_called_once()
+    site.driver.quit.assert_called_once()
     return result
 
 
@@ -315,56 +299,18 @@ def test_fetch_assignments_unparsable_due_line_warns_with_url_but_not_account(mo
     warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
     assert len(warnings) == 1
     message = warnings[0].getMessage()
-    assert "https://moodle.nccu.edu.tw/mod/assign/view.php?id=20" in message
+    assert "https://moodle.nccu.edu.tw/mod/assign/view.php?id=10" in message
     assert "stu123" not in message
 
 
-def test_fetch_assignments_skips_assignment_page_that_fails_to_open(monkeypatch):
-    """課程頁面打得開、但個別作業的頁面打不開 → 跳過這筆作業，不影響其他作業。"""
-    driver = MagicMock()
-    monkeypatch.setattr(moodle_crud, "_login_to_moodle", lambda u, p: driver)
-
-    course_link = MagicMock()
-    course_link.text = "課程"
-    course_link.get_attribute.return_value = "https://moodle.nccu.edu.tw/course/view.php?id=7"
-    semester_div = MagicMock()
-    semester_div.find_elements.return_value = [course_link]
-
-    a_tag = MagicMock()
-    a_tag.text = "打不開的作業"
-    a_tag.get_attribute.return_value = "https://moodle.nccu.edu.tw/mod/assign/view.php?id=30"
-    assignment_block = MagicMock()
-    assignment_block.find_element.return_value = a_tag
-
-    driver.find_element.return_value = semester_div
-    driver.find_elements.return_value = [assignment_block]
-    # 第一次 driver.get 是打開課程頁（成功），第二次是打開作業頁（失敗）
-    driver.get.side_effect = [None, RuntimeError("作業頁面連線逾時")]
+def test_issue_203_sync_deletion_ac10_course_without_assignments_is_not_an_error(monkeypatch):
+    """issue-203-sync-deletion AC10：課程有內容區塊但沒有任何作業 → 回傳空清單，不是錯誤。"""
+    site = _Site(monkeypatch, [_link("沒有作業的課程", COURSE_URL)])
 
     result = moodle_crud.fetch_moodle_assignments("stu123", "pw123")
 
     assert result == []
-    driver.quit.assert_called_once()
-
-
-def test_fetch_assignments_skips_course_with_no_assignments(monkeypatch):
-    """課程裡沒有任何作業區塊 → 回傳空清單，不是錯誤。"""
-    driver = MagicMock()
-    monkeypatch.setattr(moodle_crud, "_login_to_moodle", lambda u, p: driver)
-
-    course_link = MagicMock()
-    course_link.text = "沒有作業的課程"
-    course_link.get_attribute.return_value = "https://moodle.nccu.edu.tw/course/view.php?id=2"
-    semester_div = MagicMock()
-    semester_div.find_elements.return_value = [course_link]
-
-    driver.find_element.return_value = semester_div
-    driver.find_elements.return_value = []  # 這個課程沒有 modtype_assign 區塊
-
-    result = moodle_crud.fetch_moodle_assignments("stu123", "pw123")
-
-    assert result == []
-    driver.quit.assert_called_once()
+    site.driver.quit.assert_called_once()
 
 
 @pytest.mark.asyncio

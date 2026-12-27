@@ -1,11 +1,14 @@
 """GitHub：使用者參與（involves:@me）的 issue 與 PR。用 Personal Access Token 驗證。"""
 import logging
+import re
+from typing import Any, Optional
+from urllib.parse import urljoin, urlparse
 
 import httpx
 from platforms.platform_api_errors import fetch_error, unparsable_verify_response, verify_error, verify_request_error
 from platforms.platform_fetch_retry import InvalidResponseError
 from core.datetimes import to_utc_datetime
-from platforms.base import PlatformAdapter, PlatformUserInfo
+from platforms.base import ItemLookup, LookupFailed, PlatformAdapter, PlatformUserInfo
 from schemas.github import GitHubIssue
 
 logger = logging.getLogger(__name__)
@@ -31,8 +34,8 @@ def _headers(token: str) -> dict:
 async def fetch_github_user_issues(token: str, per_page: int = 100) -> list:
     url = "https://api.github.com/search/issues"
     queries = [
-        "involves:@me is:issue",
-        "involves:@me is:pull-request"
+        "involves:@me is:issue is:open",
+        "involves:@me is:pull-request is:open",
     ]
 
     all_items = []
@@ -78,6 +81,92 @@ def transform_github_item(raw: dict) -> dict:
         "labels": [label["name"] for label in raw.get("labels", [])],
         "comments": raw.get("comments")
     }
+
+
+GITHUB_API_ORIGIN = "https://api.github.com"
+_ITEM_PATH = re.compile(r"^/([^/]+)/([^/]+)/(?:issues|pull)/(\d+)$")
+
+
+def _item_api_url(platform_url: Any) -> Optional[str]:
+    """html_url（issue 與 PR 都是）轉成查單一項目的 API 網址；解析不出回 None。"""
+    if not isinstance(platform_url, str):
+        return None
+    parsed = urlparse(platform_url)
+    match = _ITEM_PATH.match(parsed.path)
+    if parsed.hostname != "github.com" or match is None:
+        return None
+    owner, repo, number = match.groups()
+    return f"{GITHUB_API_ORIGIN}/repos/{owner}/{repo}/issues/{number}"
+
+
+async def fetch_github_current_user_id(token: str) -> int:
+    """目前使用者的數字 id（名稱可以改，id 不會變）；失敗丟 LookupFailed。"""
+    try:
+        async with httpx.AsyncClient(timeout=HTTP_TIMEOUT) as client:
+            response = await client.get(f"{GITHUB_API_ORIGIN}/user", headers=_headers(token))
+        if response.status_code != 200:
+            raise LookupFailed(f"GitHub /user 回 {response.status_code}")
+        return response.json()["id"]
+    except httpx.HTTPError as e:
+        raise LookupFailed(f"GitHub /user 連線失敗：{type(e).__name__}") from e
+    except (ValueError, KeyError, TypeError) as e:
+        raise LookupFailed("GitHub /user 回應讀不出 id") from e
+
+
+def _is_api_github_url(url: str) -> bool:
+    parsed = urlparse(url)
+    return parsed.scheme == "https" and parsed.hostname == "api.github.com" and parsed.port is None
+
+
+async def lookup_github_item(token: str, old: dict, user_id: int) -> "dict | ItemLookup":
+    """docs/specs/issue-203-sync-deletion.md 需求 4～6。log 只放狀態碼或例外類別，不放 token 與回應原文。"""
+    url = _item_api_url(old.get("platform_url"))
+    if url is None:
+        logger.warning("GitHub 項目網址解析不出要查的 issue，這次不查：id=%s", old.get("id"))
+        return ItemLookup.FAILED
+
+    redirected = False
+    try:
+        async with httpx.AsyncClient(timeout=HTTP_TIMEOUT) as client:
+            while True:
+                response = await client.get(url, headers=_headers(token))
+                if response.status_code != 301:
+                    break
+                location = urljoin(url, response.headers.get("location", ""))
+                # 不把 token 送到別的網域，也不用明文送出
+                if redirected or not _is_api_github_url(location):
+                    logger.warning("GitHub 項目轉址無法跟隨，這次不查：id=%s", old.get("id"))
+                    return ItemLookup.FAILED
+                redirected = True
+                url = location
+    except httpx.HTTPError as e:
+        logger.warning("GitHub 項目查詢連線失敗：id=%s %s", old.get("id"), type(e).__name__)
+        return ItemLookup.FAILED
+
+    if response.status_code in (404, 410):
+        return ItemLookup.DELETED
+    if response.status_code != 200:
+        logger.warning("GitHub 項目查詢失敗：id=%s status=%s", old.get("id"), response.status_code)
+        return ItemLookup.FAILED
+
+    try:
+        raw = response.json()
+        item = transform_github_item(raw)
+        author_id = raw["user"]["id"]
+        assignees = [a["id"] for a in raw.get("assignees") or []]
+        if raw.get("assignee"):
+            assignees.append(raw["assignee"]["id"])
+    except (ValueError, KeyError, TypeError, AttributeError):
+        logger.warning("GitHub 項目查詢回應讀不出需要的欄位：id=%s", old.get("id"))
+        return ItemLookup.FAILED
+
+    if redirected and item["id"] != old.get("id"):
+        return ItemLookup.DELETED  # issue 被轉到別的 repo，未完成的會以新 id 出現在清單裡
+    if item["platform_status"] == "closed":
+        return item
+    if user_id == author_id or user_id in assignees:
+        return item
+    return ItemLookup.DELETED
 
 
 # 連結帳號時驗證 token，並取得使用者名稱和頭像
@@ -127,6 +216,14 @@ class GithubPlatform(PlatformAdapter):
         if not account.get("apiKey"):
             return None
         return {"token": decrypt(account["apiKey"])}
+
+    supports_item_lookup = True
+
+    async def fetch_current_user_ref(self, credentials):
+        return await fetch_github_current_user_id(credentials["token"])
+
+    async def lookup_item(self, credentials, old, user_ref):
+        return await lookup_github_item(credentials["token"], old, user_ref)
 
     async def fetch_items(self, credentials):
         raw_items = await fetch_github_user_issues(token=credentials["token"])

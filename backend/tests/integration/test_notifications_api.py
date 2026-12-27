@@ -85,13 +85,13 @@ async def test_issue_242_sync_bell_ac14_an_item_keeps_only_the_latest_notice(log
 async def test_issue_242_sync_bell_ac17_deleting_an_item_removes_its_notice(logged_in_user):
     """issue-242-sync-bell AC17：有通知的手動任務被刪掉、有通知的平台項目在同步時平台上已不存在 → GET 不再有這兩筆。"""
     from platforms.jira import JIRA
-    from platforms.linked_account_sync import delete_missing_items
+    from platforms.linked_account_sync import delete_item
 
     await _manual("m1", notice=make_notice("released", False, T0))
     await _jira("j1", notice=make_notice("due_changed_released", False, T0))
 
     deleted = await _request("DELETE", "/manual-tasks/m1")
-    await delete_missing_items(JIRA.collection, USER, "id", [])
+    await delete_item(JIRA.collection, USER, "id", "j1", None)
 
     assert deleted.status_code in (200, 204)
     assert (await _request("GET", "/notifications")).json() == []

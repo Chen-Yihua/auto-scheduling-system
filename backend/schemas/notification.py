@@ -10,6 +10,7 @@ NoticeKind = Literal[
     "due_changed_failed",
     "platform_done_removed",
     "platform_done_failed",
+    "platform_deleted_failed",
 ]
 
 

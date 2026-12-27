@@ -8,7 +8,7 @@ import httpx
 from platforms.platform_api_errors import fetch_error, unparsable_verify_response, verify_error, verify_request_error
 from platforms.platform_fetch_retry import InvalidResponseError
 from core.datetimes import to_utc_datetime
-from platforms.base import PlatformAdapter, PlatformUserInfo
+from platforms.base import ItemLookup, LookupFailed, PlatformAdapter, PlatformUserInfo
 from schemas.jira import JiraIssue
 
 logger = logging.getLogger(__name__)
@@ -58,7 +58,7 @@ async def fetch_jira_user_issues(api_key: str, domain: str, max_results: int = 1
     async with httpx.AsyncClient(timeout=HTTP_TIMEOUT) as client:
         for _ in range(JIRA_MAX_PAGES):
             params = {
-                "jql": "assignee=currentUser() ORDER BY updated DESC",
+                "jql": "assignee=currentUser() AND statusCategory != Done ORDER BY updated DESC",
                 "maxResults": max_results,
                 "fields": JIRA_ISSUE_FIELDS,
             }
@@ -105,6 +105,54 @@ def transform_jira_item(raw: dict) -> dict:
         "type": issuetype.get("name") or "",
         "iconUrl": issuetype.get("iconUrl") or "",
     }
+
+
+async def fetch_jira_current_account_id(api_key: str, domain: str) -> str:
+    """目前使用者的 accountId（顯示名稱可以改，accountId 不會變）；失敗丟 LookupFailed。"""
+    try:
+        async with httpx.AsyncClient(timeout=HTTP_TIMEOUT) as client:
+            response = await client.get(f"{_base_url(domain)}/rest/api/3/myself", headers=_headers(api_key))
+        if response.status_code != 200:
+            raise LookupFailed(f"Jira /myself 回 {response.status_code}")
+        return response.json()["accountId"]
+    except httpx.HTTPError as e:
+        raise LookupFailed(f"Jira /myself 連線失敗：{type(e).__name__}") from e
+    except (ValueError, KeyError, TypeError) as e:
+        raise LookupFailed("Jira /myself 回應讀不出 accountId") from e
+
+
+async def lookup_jira_item(api_key: str, domain: str, old: dict, account_id: str) -> "dict | ItemLookup":
+    """docs/specs/issue-203-sync-deletion.md 需求 4、6。log 只放狀態碼或例外類別，不放 token 與回應原文。"""
+    url = f"{_base_url(domain)}/rest/api/3/issue/{old.get('id')}"
+    try:
+        async with httpx.AsyncClient(timeout=HTTP_TIMEOUT) as client:
+            response = await client.get(url, headers=_headers(api_key), params={"fields": JIRA_ISSUE_FIELDS})
+    except httpx.HTTPError as e:
+        logger.warning("Jira 項目查詢連線失敗：id=%s %s", old.get("id"), type(e).__name__)
+        return ItemLookup.FAILED
+
+    if response.status_code in (404, 410):
+        return ItemLookup.DELETED
+    if response.status_code != 200:
+        logger.warning("Jira 項目查詢失敗：id=%s status=%s", old.get("id"), response.status_code)
+        return ItemLookup.FAILED
+
+    try:
+        raw = response.json()
+        fields = raw["fields"]
+        # 沒有負責人時 assignee 是 null；欄位本身不見代表回應不完整
+        assignee = fields["assignee"]
+        item = transform_jira_item(raw)
+        if not fields["status"]["statusCategory"]["key"]:
+            raise KeyError("statusCategory")
+        assignee_id = assignee["accountId"] if assignee else None
+    except (ValueError, KeyError, TypeError, AttributeError):
+        logger.warning("Jira 項目查詢回應讀不出需要的欄位：id=%s", old.get("id"))
+        return ItemLookup.FAILED
+
+    if item["status_category"] == "done" or assignee_id == account_id:
+        return item
+    return ItemLookup.DELETED
 
 
 # 連結帳號時驗證 API Token 和網域，並取得使用者名稱和頭像
@@ -154,6 +202,14 @@ class JiraPlatform(PlatformAdapter):
         if not account.get("apiKey"):
             return None
         return {"api_key": decrypt(account["apiKey"]), "domain": account.get("domain")}
+
+    supports_item_lookup = True
+
+    async def fetch_current_user_ref(self, credentials):
+        return await fetch_jira_current_account_id(credentials["api_key"], credentials["domain"])
+
+    async def lookup_item(self, credentials, old, user_ref):
+        return await lookup_jira_item(credentials["api_key"], credentials["domain"], old, user_ref)
 
     async def fetch_items(self, credentials):
         raw_issues = await fetch_jira_user_issues(credentials["api_key"], credentials["domain"])

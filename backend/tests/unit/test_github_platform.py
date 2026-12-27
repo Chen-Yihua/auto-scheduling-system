@@ -1,7 +1,10 @@
+import logging
+
 import httpx
 import pytest
 from datetime import datetime, timezone
 import platforms.github as github_mod
+from platforms.base import ItemLookup, LookupFailed
 from platforms.platform_fetch_retry import InvalidResponseError, NonRetryableError, UpstreamError
 from core.errors import AppError
 from tests.http_mock import mock_http
@@ -13,7 +16,7 @@ def _search_page(items):
 
 @pytest.mark.asyncio
 async def test_fetch_github_user_issues(monkeypatch):
-    """使用者同時有 issue 和 PR → 回傳的清單兩種都要包含，每個請求都帶 token 與 X-GitHub-Api-Version。"""
+    """使用者同時有 issue 和 PR → 回傳的清單兩種都要包含，每個請求都帶 token 與 X-GitHub-Api-Version；issue-203-sync-deletion AC1：兩個查詢都只要求未完成的（is:open）。"""
     def handler(request):
         if "is:issue" in request.url.params["q"]:
             return _search_page([{"number": 1, "title": "Issue 1"}])
@@ -24,7 +27,7 @@ async def test_fetch_github_user_issues(monkeypatch):
     result = await github_mod.fetch_github_user_issues("fake_token")
 
     assert [item["title"] for item in result] == ["Issue 1", "PR 2"]
-    assert [r.url.params["q"] for r in requests] == ["involves:@me is:issue", "involves:@me is:pull-request"]
+    assert [r.url.params["q"] for r in requests] == ["involves:@me is:issue is:open", "involves:@me is:pull-request is:open"]
     assert all(r.url.host == "api.github.com" for r in requests)
     assert all(r.headers["Authorization"] == "Bearer fake_token" for r in requests)
     assert all(r.headers["X-GitHub-Api-Version"] == github_mod.GITHUB_API_VERSION for r in requests)
@@ -44,10 +47,10 @@ async def test_fetch_github_user_issues_paginates_full_pages(monkeypatch):
     result = await github_mod.fetch_github_user_issues("fake_token", per_page=2)
 
     assert [(r.url.params["q"], r.url.params["page"]) for r in requests] == [
-        ("involves:@me is:issue", "1"),
-        ("involves:@me is:issue", "2"),
-        ("involves:@me is:pull-request", "1"),
-        ("involves:@me is:pull-request", "2"),
+        ("involves:@me is:issue is:open", "1"),
+        ("involves:@me is:issue is:open", "2"),
+        ("involves:@me is:pull-request is:open", "1"),
+        ("involves:@me is:pull-request is:open", "2"),
     ]
     assert len(result) == 6  # 每個 query 3 筆 x 2 個 query
 
@@ -293,3 +296,178 @@ async def test_fetch_github_rate_limit_retries_only_when_wait_is_short(monkeypat
     assert exc_info.value.error_code == "RATE_LIMITED"
     if retried:
         assert exc_info.value.retry_after == int(retry_after)
+
+
+# ---------- issue-203-sync-deletion：逐筆查詢不在清單裡的項目 ----------
+
+ME = 100
+OLD_ISSUE = {"id": 555, "platform_url": "https://github.com/o/r/issues/7"}
+OLD_PR = {"id": 556, "platform_url": "https://github.com/o/r/pull/8"}
+
+
+def _raw_issue(**overrides):
+    raw = {
+        "id": 555, "number": 7, "title": "標題", "state": "open", "closed_at": None,
+        "html_url": "https://github.com/o/r/issues/7", "user": {"login": "me", "id": ME, "avatar_url": ""},
+        "assignees": [], "labels": [], "comments": 0,
+    }
+    raw.update(overrides)
+    return raw
+
+
+async def _lookup(monkeypatch, answer, old=OLD_ISSUE):
+    requests = mock_http(monkeypatch, answer)
+    result = await github_mod.lookup_github_item("secret-token", old, ME)
+    return result, requests
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [404, 410])
+async def test_issue_203_sync_deletion_ac4_gone_status_means_deleted(monkeypatch, status):
+    """issue-203-sync-deletion AC4：查詢回 404、410 → 刪除。"""
+    result, _ = await _lookup(monkeypatch, httpx.Response(status))
+
+    assert result is ItemLookup.DELETED
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", ["open", "closed"])
+async def test_issue_203_sync_deletion_ac4_moved_to_another_repo_means_deleted(monkeypatch, state):
+    """issue-203-sync-deletion AC4：301 轉到 api.github.com，轉址後查到的 issue id 不同（未完成、已關閉都一樣）→ 刪除。"""
+    def answer(request):
+        if request.url.path == "/repos/o/r/issues/7":
+            return httpx.Response(301, headers={"Location": "https://api.github.com/repositories/9/issues/3"})
+        return httpx.Response(200, json=_raw_issue(id=999, state=state))
+
+    result, requests = await _lookup(monkeypatch, answer)
+
+    assert result is ItemLookup.DELETED
+    assert len(requests) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("old, path", [
+    (OLD_ISSUE, "/repos/o/r/issues/7"), (OLD_PR, "/repos/o/r/issues/8"),
+], ids=["issue", "pull-request"])
+async def test_issue_203_sync_deletion_ac4_queries_the_issues_endpoint_for_issue_and_pr(monkeypatch, old, path):
+    """issue-203-sync-deletion AC4：issue 與 PR 的 platform_url 都查 /repos/<owner>/<repo>/issues/<number>，帶 token。"""
+    _, requests = await _lookup(monkeypatch, httpx.Response(404), old)
+
+    assert requests[0].url.path == path and requests[0].url.host == "api.github.com"
+    assert requests[0].headers["Authorization"] == "Bearer secret-token"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("raw", [
+    _raw_issue(state="closed", closed_at="2026-05-01T00:00:00Z", user={"login": "x", "id": 1}),
+    _raw_issue(id=556, number=8, state="closed", closed_at="2026-05-02T00:00:00Z", pull_request={"merged_at": "x"},
+               html_url="https://github.com/o/r/pull/8", user={"login": "x", "id": 1}),
+], ids=["closed-issue", "merged-pr"])
+async def test_issue_203_sync_deletion_ac5_completed_item_is_returned_with_completed_at(monkeypatch, raw):
+    """issue-203-sync-deletion AC5：回 closed 的 issue、合併的 PR（作者與負責人都不是使用者也一樣）→ 結果是項目，狀態 closed，完成時間是 closed_at。"""
+    result, _ = await _lookup(monkeypatch, httpx.Response(200, json=raw))
+
+    assert isinstance(result, dict)
+    assert result["platform_status"] == "closed"
+    assert result["platform_completed_at"] == datetime.fromisoformat(raw["closed_at"].replace("Z", "+00:00"))
+
+
+@pytest.mark.asyncio
+async def test_issue_203_sync_deletion_ac6_open_item_of_someone_else_is_deleted(monkeypatch):
+    """issue-203-sync-deletion AC6：未完成、作者與負責人的 id 都不是使用者 → 刪除。"""
+    raw = _raw_issue(user={"login": "other", "id": 1}, assignees=[{"id": 2}])
+
+    result, _ = await _lookup(monkeypatch, httpx.Response(200, json=raw))
+
+    assert result is ItemLookup.DELETED
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("raw", [
+    _raw_issue(user={"login": "renamed-me", "id": ME}),
+    _raw_issue(user={"login": "other", "id": 1}, assignees=[{"id": 2}, {"id": ME}]),
+    _raw_issue(user={"login": "other", "id": 1}, assignee={"id": ME}),
+], ids=["author-renamed", "assignee-is-me", "single-assignee-is-me"])
+async def test_issue_203_sync_deletion_ac7_open_item_of_the_user_is_updated(monkeypatch, raw):
+    """issue-203-sync-deletion AC7：未完成，作者或負責人之一是使用者（比對數字 id，改名也算）→ 結果是項目。"""
+    result, _ = await _lookup(monkeypatch, httpx.Response(200, json=raw))
+
+    assert isinstance(result, dict) and result["id"] == 555
+
+
+@pytest.mark.asyncio
+async def test_issue_203_sync_deletion_ac7_repo_renamed_redirect_to_same_issue_is_updated(monkeypatch):
+    """issue-203-sync-deletion AC7：repo 改名回 301，跟隨後查到同一個 issue id → 結果是項目，不是刪除。"""
+    def answer(request):
+        if request.url.path == "/repos/o/r/issues/7":
+            return httpx.Response(301, headers={"Location": "https://api.github.com/repos/o/renamed/issues/7"})
+        return httpx.Response(200, json=_raw_issue(title="新標題"))
+
+    result, requests = await _lookup(monkeypatch, answer)
+
+    assert isinstance(result, dict) and result["platform_title"] == "新標題"
+    assert requests[1].url.path == "/repos/o/renamed/issues/7"
+    assert requests[1].headers["Authorization"] == "Bearer secret-token"
+
+
+def _redirect(location):
+    return httpx.Response(301, headers={"Location": location})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer, old", [
+    pytest.param(httpx.Response(401), OLD_ISSUE, id="401"),
+    pytest.param(httpx.Response(403), OLD_ISSUE, id="403"),
+    pytest.param(httpx.Response(429), OLD_ISSUE, id="429"),
+    pytest.param(httpx.Response(500), OLD_ISSUE, id="500"),
+    pytest.param(httpx.Response(400), OLD_ISSUE, id="400"),
+    pytest.param(httpx.ConnectError("connection refused"), OLD_ISSUE, id="connect-error"),
+    pytest.param(httpx.Response(200, json={"id": 555, "number": 7}), OLD_ISSUE, id="missing-fields"),
+    pytest.param(httpx.Response(200, content=b"not json"), OLD_ISSUE, id="not-json"),
+    pytest.param(httpx.Response(404), {"id": 555, "platform_url": "https://example.com/not-an-issue"}, id="url-unparsable"),
+    pytest.param(_redirect("https://evil.example.com/steal"), OLD_ISSUE, id="redirect-to-other-domain"),
+    pytest.param(_redirect("http://api.github.com/repos/o/r/issues/7"), OLD_ISSUE, id="redirect-to-http"),
+])
+async def test_issue_203_sync_deletion_ac8_failures_leave_the_item_unchanged(monkeypatch, caplog, answer, old):
+    """issue-203-sync-deletion AC8：查詢失敗（401、403、429、5xx、400、連不上、缺欄位、讀不出 JSON、網址解析不出、301 轉到其他網域或明文）→ 結果是「失敗」；log 有 warning、不含 token；不對其他網域發請求。"""
+    with caplog.at_level(logging.WARNING, logger="platforms.github"):
+        result, requests = await _lookup(monkeypatch, answer, old)
+
+    assert result is ItemLookup.FAILED
+    assert [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert "secret-token" not in caplog.text
+    assert all(r.url.host == "api.github.com" and r.url.scheme == "https" for r in requests)
+
+
+@pytest.mark.asyncio
+async def test_issue_203_sync_deletion_ac8_redirect_after_redirect_is_not_followed(monkeypatch):
+    """issue-203-sync-deletion AC8：301 轉址後又回 301 → 結果是「失敗」，只跟隨一次。"""
+    requests = mock_http(monkeypatch, _redirect("https://api.github.com/repos/o/r/issues/7"))
+
+    result = await github_mod.lookup_github_item("secret-token", OLD_ISSUE, ME)
+
+    assert result is ItemLookup.FAILED
+    assert len(requests) == 2
+
+
+@pytest.mark.asyncio
+async def test_issue_203_sync_deletion_current_user_id_is_the_numeric_id(monkeypatch):
+    """issue-203-sync-deletion 需求 6：取目前使用者的身分，回的是 GET /user 的數字 id，不是名稱。"""
+    requests = mock_http(monkeypatch, httpx.Response(200, json={"id": 42, "login": "me"}))
+
+    assert await github_mod.fetch_github_current_user_id("secret-token") == 42
+    assert requests[0].url.path == "/user"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", [
+    httpx.Response(401), httpx.Response(500), httpx.ConnectError("refused"), httpx.Response(200, json={"login": "me"}),
+], ids=["401", "500", "connect-error", "no-id"])
+async def test_issue_203_sync_deletion_ac8_current_user_failure_raises_lookup_failed(monkeypatch, answer):
+    """issue-203-sync-deletion AC8：取目前使用者的身分回 401、500、連不上或讀不出 id → 丟 LookupFailed，訊息不含 token。"""
+    mock_http(monkeypatch, answer)
+
+    with pytest.raises(LookupFailed) as caught:
+        await github_mod.fetch_github_current_user_id("secret-token")
+
+    assert "secret-token" not in str(caught.value)

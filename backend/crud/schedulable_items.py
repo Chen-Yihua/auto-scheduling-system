@@ -35,6 +35,7 @@ NOTICE_DUE_CHANGED_RELEASED = "due_changed_released"
 NOTICE_DUE_CHANGED_FAILED = "due_changed_failed"
 NOTICE_PLATFORM_DONE_REMOVED = "platform_done_removed"
 NOTICE_PLATFORM_DONE_FAILED = "platform_done_failed"
+NOTICE_PLATFORM_DELETED_FAILED = "platform_deleted_failed"
 
 
 class EventIdWrite(Enum):

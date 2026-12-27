@@ -33,6 +33,7 @@ import {
 } from '@/utils/rescheduleToasts';
 import { useGoogleCalendar } from '@/composables/useGoogleCalendar';
 import { useSchedulableTasks } from '@/composables/useSchedulableTasks';
+import { useNotifications } from '@/composables/useNotifications';
 
 // 和後端 MAX_SUBTASKS 一致
 const MAX_SUBTASKS = 10;
@@ -65,6 +66,7 @@ function useTaskFormImpl() {
   const toast = useToast();
   const { reauthToast } = useGoogleCalendarAuth();
   const { fetchSchedulableTasks } = useSchedulableTasks();
+  const { refresh: refreshNotifications } = useNotifications();
   const { triggerCalendarReload } = useGoogleCalendar();
 
   const config = useRuntimeConfig();
@@ -538,6 +540,7 @@ function useTaskFormImpl() {
           triggerCalendarReload();
         }
       }
+      await refreshNotifications();
       await delay(300);
       await fetchTasks();
       resetAndClose();
@@ -576,6 +579,7 @@ function useTaskFormImpl() {
         ui: MULTILINE_TOAST_UI,
       });
       await afterStagesReleased(result.released_stages);
+      await refreshNotifications();
       cancelAddSubtask();
       await fetchTasks();
       // 一般任務新增第 1 個子任務後變成主任務，表單要換成主任務的樣子

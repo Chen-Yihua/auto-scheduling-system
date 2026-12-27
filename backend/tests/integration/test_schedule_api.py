@@ -1782,3 +1782,39 @@ async def test_issue_242_edit_scheduled_r7_fields_without_an_event_never_call_go
     assert google.deleted == []
     doc = await edit.doc(item_id) if composite.startswith("manual") else await db.github_issues.find_one({"id": item_id})
     assert doc["duration"] == 120 and doc["due_date"] is not None
+
+
+# ---------- issue-242-sync-bell：使用者的操作也記進鈴鐺 ----------
+
+@pytest.mark.asyncio
+async def test_issue_242_sync_bell_ac10_fields_on_a_scheduled_external_item_records_a_released_notice(google, logged_in_user):
+    """issue-242-sync-bell AC10：已排程的外部項目 PATCH /schedule/tasks/fields 改截止日期 → 項目的通知是改回未排程。"""
+    await edit.seed_external(db.github_issues, 1)
+
+    res = await _patch_fields("github:1", due_date="2031-01-01T00:00:00Z")
+
+    assert res.status_code == status.HTTP_200_OK, res.text
+    notice = (await db.github_issues.find_one({"id": 1}))["notice"]
+    assert notice["kind"] == "released" and notice["with_released_stages"] is False
+
+
+@pytest.mark.asyncio
+async def test_issue_242_sync_bell_ac10_unmarking_done_on_a_manual_task_with_an_event_records_a_released_notice(google, logged_in_user):
+    """issue-242-sync-bell AC10：有事件編號、已完成的手動任務 PATCH /schedule/tasks/done 取消完成 → 任務的通知是改回未排程。"""
+    await edit.seed_task("x", status="Done")
+
+    res = await _patch_done_composite("manual:x", False)
+
+    assert res.status_code == status.HTTP_200_OK, res.text
+    assert (await edit.doc("x"))["notice"]["kind"] == "released"
+
+
+@pytest.mark.asyncio
+async def test_issue_242_sync_bell_ac12_marking_done_before_the_event_starts_records_nothing(google, logged_in_user):
+    """issue-242-sync-bell AC12：scheduled_start 在明天的任務 PATCH /schedule/tasks/done 標成完成 → 沒有通知。"""
+    await edit.seed_task("x")
+
+    res = await _patch_done_composite("manual:x", True)
+
+    assert res.status_code == status.HTTP_200_OK, res.text
+    assert "notice" not in await edit.doc("x")

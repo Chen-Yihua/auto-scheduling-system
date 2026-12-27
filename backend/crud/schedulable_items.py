@@ -28,6 +28,14 @@ from platforms import PLATFORMS
 SOURCE_MANUAL = "manual"
 INVALID_TASK_ID_DETAIL = "任務 id 格式錯誤"
 
+# 項目上的通知（notice 欄位）的情況代碼；通知文字由前端依代碼組出
+NOTICE_RELEASED = "released"  # 使用者修改、取消完成，任務改回未排程
+NOTICE_STAGES_RELEASED = "stages_released"  # 後面的階段改回未排程，這個項目自己沒有改回
+NOTICE_DUE_CHANGED_RELEASED = "due_changed_released"
+NOTICE_DUE_CHANGED_FAILED = "due_changed_failed"
+NOTICE_PLATFORM_DONE_REMOVED = "platform_done_removed"
+NOTICE_PLATFORM_DONE_FAILED = "platform_done_failed"
+
 
 class EventIdWrite(Enum):
     """確認排程寫回事件編號的結果。"""
@@ -321,3 +329,70 @@ async def set_calendar_event_id_for_composite(
         return EventIdWrite.WRITTEN
     exists = await platform.collection.find_one(query, {"_id": 1}) is not None
     return EventIdWrite.ALREADY_SCHEDULED if exists else EventIdWrite.TASK_MISSING
+
+
+def make_notice(kind: str, with_released_stages: bool = False, now: datetime | None = None) -> dict:
+    """項目上的通知。時間截到毫秒：MongoDB 只存到毫秒，關閉通知時要拿讀出來的時間比對。"""
+    now = now or datetime.now(timezone.utc)
+    return {
+        "kind": kind,
+        "with_released_stages": with_released_stages,
+        "created_at": now.replace(microsecond=now.microsecond // 1000 * 1000),
+    }
+
+
+async def set_notice_for_composite(
+    user_id: str, composite_id: str, kind: str, with_released_stages: bool = False,
+    session: AsyncClientSession | None = None,
+) -> None:
+    """在項目上記一筆通知，取代原本的；項目不存在或不屬於自己時什麼都不改。"""
+    source, raw_id = parse_composite_id(composite_id)
+    notice = make_notice(kind, with_released_stages)
+    if source == SOURCE_MANUAL:
+        await database.get_db().manual_tasks.update_one(
+            {"_id": raw_id, "user_id": user_id}, {"$set": {"notice": notice}}, session=session,
+        )
+        return
+    await _update_external(source, raw_id, user_id, {"notice": notice}, session)
+
+
+async def list_notices(user_id: str) -> list[dict]:
+    """使用者所有有通知的項目（手動任務與各平台），新的在前面。"""
+    notices = []
+    docs = await database.get_db().manual_tasks.find({"user_id": user_id, "notice": {"$ne": None}}).to_list(length=None)
+    for doc in docs:
+        notices.append((SOURCE_MANUAL, doc["_id"], doc.get("title") or "", doc["notice"]))
+    for source, platform in PLATFORMS.items():
+        docs = await platform.collection.find({"user_id": user_id, "notice": {"$ne": None}}).to_list(length=None)
+        for doc in docs:
+            notices.append((source, doc["id"], doc.get("platform_title") or "", doc["notice"]))
+    result = [
+        {
+            "item_id": make_composite_id(source, item_id),
+            "title": title,
+            "kind": notice["kind"],
+            "with_released_stages": bool(notice.get("with_released_stages")),
+            "created_at": notice["created_at"],
+        }
+        for source, item_id, title, notice in notices
+    ]
+    return sorted(result, key=lambda n: n["created_at"], reverse=True)
+
+
+async def dismiss_notice(user_id: str, composite_id: str, created_at: datetime) -> None:
+    """
+    清掉項目上的通知，只在通知的時間和 created_at 相同時才清：
+    使用者看到通知之後同步又記了新的，新的不能被一起清掉。
+    項目不存在、不屬於自己、時間不同都什麼都不改；來源前綴或 id 格式錯誤是 400。
+    """
+    source, raw_id = parse_composite_id(composite_id)
+    if source == SOURCE_MANUAL:
+        await database.get_db().manual_tasks.update_one(
+            {"_id": raw_id, "user_id": user_id, "notice.created_at": created_at}, {"$unset": {"notice": ""}},
+        )
+        return
+    platform = _external_platform(source)
+    await platform.collection.update_one(
+        {"id": _external_id(platform, raw_id), "user_id": user_id, "notice.created_at": created_at},
+        {"$unset": {"notice": ""}},
+    )

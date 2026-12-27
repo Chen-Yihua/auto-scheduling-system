@@ -13,10 +13,13 @@ from core.datetimes import to_utc_datetime
 from core.errors import ConflictError
 from crud import manual_task as manual_task_crud
 from crud.schedulable_items import (
+    NOTICE_RELEASED,
+    NOTICE_STAGES_RELEASED,
     SOURCE_MANUAL,
     clear_calendar_event_id_for_composite,
     get_external_item_with_platform_done,
     parse_composite_id,
+    set_notice_for_composite,
 )
 from services.google.calendar_service import update_calendar_event_title
 from services.stage_release import run_with_release
@@ -154,10 +157,19 @@ async def apply_change(
                 raise ConflictError(EVENT_ID_CHANGED_DETAIL, error_code="REQUEST_IN_PROGRESS")
         return await apply(current, session)
 
+    async def notice(with_released_stages: bool, session: AsyncClientSession) -> None:
+        if action != Action.RELEASE:
+            return
+        if own_event_id is not None:
+            await set_notice_for_composite(user_id, composite_id, NOTICE_RELEASED, with_released_stages, session)
+        elif with_released_stages:
+            await set_notice_for_composite(user_id, composite_id, NOTICE_STAGES_RELEASED, False, session)
+
     parent_id = before.get("parent_id") if source == SOURCE_MANUAL else None
     result, released_stages = await run_with_release(
         user_id, parent_id, lambda stages: manual_task_crud.stages_after(stages, raw_id), write,
         release=action == Action.RELEASE, id_prefix=id_prefix, own_event_id=own_event_id,
+        notice=notice,
     )
 
     title_updated = None

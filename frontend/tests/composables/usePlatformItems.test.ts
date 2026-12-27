@@ -17,6 +17,11 @@ vi.mock('@clerk/vue', async () => {
   };
 });
 
+const refreshNotificationsSpy = vi.hoisted(() => vi.fn());
+vi.mock('@/composables/useNotifications', () => ({
+  useNotifications: () => ({ refresh: refreshNotificationsSpy }),
+}));
+
 const toastSpy = { add: vi.fn() };
 const fetchKeysSpy = vi.fn().mockResolvedValue(undefined);
 // value 是遮罩過的金鑰／密碼——有值代表「已連結」，這是要不要打 API 的依據
@@ -58,6 +63,7 @@ describe.each([
   beforeEach(() => {
     fetchRawSpy = vi.fn();
     toastSpy.add.mockClear();
+    refreshNotificationsSpy.mockClear();
     fetchKeysSpy.mockClear();
     linkedKeys.value = [{ platform, value: 'KEY****', domain: 'team.atlassian.net' }];
   });
@@ -287,6 +293,19 @@ describe('usePlatformItems：依 error_code 判斷與最近一次已知的結果
 
     expect(items.value).toEqual([]);
     expect(unavailable.value).toBe(true);
+  });
+
+  it('issue-242-sync-bell AC16：立即同步成功後重新讀取鈴鐺且不跳 toast；失敗時不讀', async () => {
+    fetchRawSpy.mockResolvedValueOnce(ok([{ id: '1' }]));
+    const { syncNow } = usePlatformItems('github');
+    await syncNow();
+
+    expect(refreshNotificationsSpy).toHaveBeenCalledTimes(1);
+    expect(toastSpy.add).not.toHaveBeenCalled();
+
+    fetchRawSpy.mockRejectedValueOnce(new Error('boom'));
+    await syncNow();
+    expect(refreshNotificationsSpy).toHaveBeenCalledTimes(1);
   });
 
   it('issue #80 AC1：先由立即同步得到授權已失效（沒有舊資料），之後帳號檢查失敗 → 維持授權已失效', async () => {

@@ -19,6 +19,11 @@ vi.mock('@clerk/vue', () => ({
   }),
 }));
 
+const refreshNotificationsSpy = vi.hoisted(() => vi.fn());
+vi.mock('@/composables/useNotifications', () => ({
+  useNotifications: () => ({ refresh: refreshNotificationsSpy }),
+}));
+
 /* ---------- $fetch / toast ---------- */
 let fetchSpy = vi.fn();
 vi.stubGlobal('$fetch', (...a: unknown[]) => fetchSpy(...a));
@@ -39,6 +44,7 @@ describe('useLinkedAccount', () => {
   beforeEach(() => {
     fetchSpy = vi.fn();
     toastSpy.add.mockClear();
+    refreshNotificationsSpy.mockClear();
   });
 
   it('fetchKeys 會把伺服器資料寫入對應 key', async () => {
@@ -122,6 +128,32 @@ describe('useLinkedAccount', () => {
     expect(toastSpy.add).toHaveBeenCalledWith(
       expect.objectContaining({ title: 'GitHub Key 儲存成功', color: 'success' }),
     );
+  });
+
+  it('issue-242-sync-bell AC16：連結帳號（POST）與更新憑證（PATCH）成功後重新讀取鈴鐺，失敗時不讀', async () => {
+    const { keys, openEdit, saveKey } = (await load())();
+    const git = keys.value.find((k) => k.platform === 'github')!;
+    openEdit(git);
+    git.inputValue = 'NEWKEY';
+    fetchSpy.mockResolvedValueOnce({
+      platform: 'github',
+      username: 'octocat',
+      avatar_url: 'a.png',
+    });
+    await saveKey(git);
+    expect(refreshNotificationsSpy).toHaveBeenCalledTimes(1);
+
+    openEdit(git);
+    git.inputValue = 'NEWKEY2';
+    fetchSpy.mockResolvedValueOnce({});
+    await saveKey(git);
+    expect(refreshNotificationsSpy).toHaveBeenCalledTimes(2);
+
+    openEdit(git);
+    git.inputValue = 'NEWKEY3';
+    fetchSpy.mockRejectedValueOnce(new Error('boom'));
+    await saveKey(git);
+    expect(refreshNotificationsSpy).toHaveBeenCalledTimes(2);
   });
 
   it('saveKey (Jira 只改 domain) 不會送出 apiKey，並顯示「Jira Domain 已更新」', async () => {

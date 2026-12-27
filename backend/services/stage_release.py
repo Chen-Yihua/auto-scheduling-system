@@ -53,6 +53,7 @@ async def run_with_release(
     id_prefix: str = "",
     already_done: Callable[[], Awaitable[T | None]] | None = None,
     own_event_id: str | None = None,
+    notice: Callable[[bool, AsyncClientSession], Awaitable[None]] | None = None,
 ) -> tuple[T, list[dict]]:
     """
     執行 write（在資料庫交易裡），並把後面已排程、還沒完成的階段改回未排程。回傳 (write 的結果, 改回未排程的階段)。
@@ -66,6 +67,7 @@ async def run_with_release(
     - id_prefix：回傳的 task_id 前面加的字（組合 id 的來源前綴）。
     - already_done：拿到鎖之後先呼叫；回傳有值時直接當結果（重送的請求），不處理後面的階段。
     - own_event_id：這個任務自己要一起刪的 Google 事件；刪在後面階段的事件之後。清掉自己的編號由 write 負責。
+    - notice：在同一個交易裡、寫入與清編號之後呼叫，參數是「有沒有後面的階段一起改回未排程」；記通知用，和修改一起成功或一起不寫入。
 
     後面沒有還沒完成的階段時，不拿鎖，只刪自己的事件（有的話）。否則照順序：拿排程鎖 → 重新讀、決定要改的階段
     → 刪 Google 事件 → 交易裡比對、寫入、清編號。刪 Google 失敗時不寫入資料庫。
@@ -75,7 +77,14 @@ async def run_with_release(
     ):
         if own_event_id:
             await delete_calendar_events(user_id, [own_event_id])
-        return await database.run_transaction(write), []
+
+        async def write_and_notice(session: AsyncClientSession) -> T:
+            result = await write(session)
+            if notice is not None:
+                await notice(False, session)
+            return result
+
+        return await database.run_transaction(write_and_notice), []
 
     async with schedule_lock(user_id):
         if already_done is not None and (existing := await already_done()) is not None:
@@ -101,6 +110,8 @@ async def run_with_release(
                 {"task_id": f"{id_prefix}{s['id']}", "stage": s["stage"] + stage_shift, "title": s["title"]}
                 for s in to_clear
             ]
+            if notice is not None:
+                await notice(bool(to_clear), session)
             return result, released
 
         return await database.run_transaction(write_and_clear)

@@ -9,6 +9,7 @@ import {
   logApiError,
 } from '@/utils/errorMessages';
 import type { LinkedAccountRecord } from '@/types/linkedAccount';
+import { useNotifications } from '@/composables/useNotifications';
 
 // 各平台共用的形狀，欄位依平台使用
 export interface LinkedAccountKey {
@@ -50,6 +51,7 @@ export const useLinkedAccount = () => {
   const { isLoaded, getToken } = useAuth();
   const { user } = useUser();
   const toast = useToast();
+  const { refresh: refreshNotifications } = useNotifications();
 
   const currentUserName = computed(() => user.value?.username ?? '');
 
@@ -250,6 +252,7 @@ export const useLinkedAccount = () => {
         icon: 'i-lucide-check',
         ...(avatarUrl ? { avatar: { src: avatarUrl } } : {}),
       });
+      await refreshNotifications();
     } catch (err) {
       logApiError(`${keyItem.label} 儲存失敗`, err);
       const alreadyLinked = isNew && isAlreadyLinkedError(err);

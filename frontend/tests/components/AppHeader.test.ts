@@ -59,6 +59,7 @@ const stubs = {
   UIcon: true,
   UButton: UButtonStub,
   AccountSettings: true,
+  NotificationBell: { template: '<div data-testid="bell" />' },
   SignedIn: {
     setup(_props: unknown, { slots }: SetupContext) {
       return () => (isSignedInRef.value ? slots.default?.() : null);
@@ -137,6 +138,16 @@ describe('header/AppHeader.vue', () => {
 
     const current = wrapper.findAll('nav a').filter((a) => a.attributes('aria-current') === 'page');
     expect(current.map((a) => a.text())).toEqual([label]);
+  });
+
+  it('issue-242-sync-bell AC18：沒有登入時頁首沒有鈴鐺，登入後有', () => {
+    wrapper = mount(AppHeader, { global: { stubs } });
+    expect(wrapper.find('[data-testid="bell"]').exists()).toBe(false);
+    wrapper.unmount();
+
+    isSignedInRef.value = true;
+    wrapper = mount(AppHeader, { global: { stubs } });
+    expect(wrapper.find('[data-testid="bell"]').exists()).toBe(true);
   });
 
   it('issue-178 AC3：不再有「工作效率」圖示按鈕', () => {

@@ -40,3 +40,4 @@
 | [0007](0007-single-instance-schedule-lock.md) | 排程的鎖存在快取，後端只跑一個 instance | 已採用 |
 | [0008](0008-multi-document-transactions.md) | 需要多筆文件一起成功的寫入用 MongoDB 交易 | 已採用 |
 | [0009](0009-suggestion-outdated-error-code.md) | 新增 error_code SUGGESTION_OUTDATED：排程建議產生後任務或行事曆有變更 | 已採用 |
+| [0010](0010-platforms-use-calendar.md) | 外部平台同步可以呼叫 Google Calendar 服務 | 已採用 |

@@ -45,6 +45,11 @@
   - 失敗時有舊資料就退回舊資料，並帶 `X-Data-Stale: true`；憑證失效另外帶 `X-Auth-Error: true`。
   - 失敗時沒有舊資料，照失敗的原因回錯誤，例如尚未連結 409 `NOT_LINKED`、憑證失效或無法解密 409 `REAUTH_REQUIRED`、平台故障 502、限流 429、逾時 504。
   - 被比較晚開始的同步取代時，回資料庫目前的項目。
+- 同步（立即同步、定時同步、連結帳號或更新憑證後的同步）會更新已排程、有事件編號、未完成的項目（規格 `specs/issue-242-sync-bell.md` 需求 1～6、[ADR 0010](decisions/0010-platforms-use-calendar.md)）：
+  - 沒有自訂截止日期的項目，平台截止日期改成另一個時間點（或原本沒有、現在有了，而且排程結束時間晚於它），改回未排程：刪 Google 事件、清事件編號與排程時段。
+  - 平台回報完成而且排程開始時間還沒到，刪 Google 事件、清事件編號與排程時段。
+  - 刪 Google 事件在寫入資料庫之前完成；任何錯誤都不讓同步失敗：平台資料照樣寫入，這個項目的事件編號不變。
+  - 以上的結果都記成項目的通知，見「通知」。
 - 這三個 header 跨來源也讀得到。
 - 回應的每筆項目只含平台來的欄位（`platform_` 開頭，或沒有對應系統欄位的平台原名），不含使用者設定的 `priority`、`duration`、`due_date`、`sort_order`、`calendar_event_id`、`done`、`completed_at`、`scheduled_start`、`scheduled_end`；使用者設定的值由 `/schedule/tasks` 提供（[ADR 0006](decisions/0006-platform-field-prefix.md)）。立即同步成功時，回應的值和這次寫進資料庫的相同。
 
@@ -56,6 +61,15 @@
 | POST | `/github/sync` | ✅ | `list[GitHubIssue]` | 10/時 |
 | POST | `/jira/sync` | ✅ | `list[JiraIssue]` | 10/時 |
 | POST | `/moodle/sync` | ✅ | `list[MoodleAssignment]` | 10/時 |
+
+## 通知
+
+頁首鈴鐺的通知，存在項目文件的 `notice` 欄位，同一個項目只留最新一筆。
+
+| 方法 | 路徑 | 登入 | Request | Response | 說明 |
+|---|---|---|---|---|---|
+| GET | `/notifications` | ✅ | — | `list[NotificationOut]` | 使用者所有有通知的項目（手動任務與各平台），新的在前面；沒有時回空陣列 |
+| POST | `/notifications/dismiss` | ✅ | `{item_id, created_at}`（`item_id` 是組合 id，也就是帶來源前綴的 id，例如 `jira:10001`；放 body：Moodle 的 id 是網址） | 204 | 只在項目的通知時間等於 `created_at` 時才清掉（關閉前又有新通知時，新的不清）；項目不存在、不屬於自己、時間不同都回 204、什麼都不改；`item_id` 格式錯誤回 400 `INVALID_REQUEST` |
 
 ## 手動任務
 

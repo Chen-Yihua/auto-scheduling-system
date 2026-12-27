@@ -8,7 +8,7 @@ from core.errors import ConflictError, InvalidRequestError
 from services.google.calendar_service import delete_calendar_events
 from services.scheduled_edit import apply_change
 from services.stage_release import run_with_release
-from crud.schedulable_items import SOURCE_MANUAL, make_composite_id
+from crud.schedulable_items import NOTICE_STAGES_RELEASED, SOURCE_MANUAL, make_composite_id, set_notice_for_composite
 from services.task_inference import infer_missing_subtask_fields, infer_missing_task_fields
 from schemas.manual_task import (
     MAX_SUBTASKS,
@@ -229,6 +229,8 @@ async def add_subtask(
     manual_task_crud.adjust_inferred_priorities(precheck, {position - 1} if inferred_priority else set())
     manual_task_crud.validate_stage_priorities(precheck)
 
+    new_stage_id: dict[str, str] = {}
+
     async def add(session: AsyncClientSession) -> dict:
         if idempotency_key:
             existing = await _subtask_result_for_key(task_id, user_id, idempotency_key, session, delete_residue=True)
@@ -247,6 +249,7 @@ async def add_subtask(
         manual_task_crud.validate_stage_priorities(current_chain)
 
         subtask_doc = _subtask_doc(candidate, user_id, datetime.now(timezone.utc))
+        new_stage_id["value"] = subtask_doc["_id"]
         if idempotency_key:
             subtask_doc["idempotency_key"] = idempotency_key
         adjustments = _adjustments_with_ids(
@@ -263,6 +266,13 @@ async def add_subtask(
     def stages_after_insert_position(current_stages: list[dict]) -> list[dict]:
         return current_stages[_insert_position(subtaskInput.position, current_stages) - 1:]
 
+    async def notice(with_released_stages: bool, session: AsyncClientSession) -> None:
+        # 這次交易沒有新增階段（同一個 key 的請求已經完成）時沒有 value
+        if with_released_stages and "value" in new_stage_id:
+            await set_notice_for_composite(
+                user_id, make_composite_id(SOURCE_MANUAL, new_stage_id["value"]), NOTICE_STAGES_RELEASED, False, session,
+            )
+
     async def result_for_key() -> dict | None:
         return await _subtask_result_for_key(task_id, user_id, idempotency_key) if idempotency_key else None
 
@@ -270,6 +280,7 @@ async def add_subtask(
         result, released = await run_with_release(
             user_id, task_id if task.get("is_parent") else None, stages_after_insert_position, add,
             release=new_subtask.get("status") != StatusEnum.done, stage_shift=1, already_done=result_for_key,
+            notice=notice,
         )
         return {**result, "released_stages": released}
     except DuplicateKeyError:

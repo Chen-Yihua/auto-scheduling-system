@@ -16,6 +16,11 @@ vi.mock('@/composables/useGoogleCalendar', () => ({
   useGoogleCalendar: () => ({ triggerCalendarReload: triggerCalendarReloadSpy }),
 }));
 
+const refreshNotificationsSpy = vi.hoisted(() => vi.fn());
+vi.mock('@/composables/useNotifications', () => ({
+  useNotifications: () => ({ refresh: refreshNotificationsSpy }),
+}));
+
 const toastSpy = { add: vi.fn() };
 vi.stubGlobal('useToast', () => toastSpy);
 vi.stubGlobal('useRuntimeConfig', () => ({
@@ -199,6 +204,23 @@ describe('useSchedulableTasks composable', () => {
     expect(toastSpy.add).toHaveBeenCalledWith(
       expect.objectContaining({ title: '任務列表載入失敗', color: 'error' }),
     );
+  });
+
+  it('issue-242-sync-bell AC16：toggleDone、saveTaskFields 成功後重新讀取鈴鐺，失敗時不讀', async () => {
+    refreshNotificationsSpy.mockClear();
+    const ctx = useSchedulableTasks();
+    fetchSpy.mockResolvedValueOnce({ task_id: 'manual:1', done: true });
+    await ctx.toggleDone(fakeTask());
+    expect(refreshNotificationsSpy).toHaveBeenCalledTimes(1);
+
+    fetchSpy.mockResolvedValueOnce({ task_id: 'github:1', updated: true, released: false });
+    fetchSpy.mockResolvedValueOnce([]);
+    await ctx.saveTaskFields('github:1', '外部項目', { duration: 45 });
+    expect(refreshNotificationsSpy).toHaveBeenCalledTimes(2);
+
+    fetchSpy.mockRejectedValueOnce(new Error('boom'));
+    await ctx.saveTaskFields('github:1', '外部項目', { duration: 45 });
+    expect(refreshNotificationsSpy).toHaveBeenCalledTimes(2);
   });
 
   it('toggleDone 成功：樂觀更新狀態，並呼叫 PATCH /schedule/tasks/done', async () => {

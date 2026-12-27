@@ -7,6 +7,7 @@ import {
   isNotLinkedError,
   logApiError,
 } from '@/utils/errorMessages';
+import { useNotifications } from '@/composables/useNotifications';
 import type { GitHubIssue } from '@/types/github';
 import type { JiraIssue } from '@/types/jira';
 import type { MoodleAssignment } from '@/types/moodle';
@@ -60,6 +61,7 @@ export const usePlatformItems = <P extends PlatformName>(platform: P) => {
   const BASE_URL = config.public.apiBaseUrl;
   const { getToken, userId } = useAuth();
   const { keys, fetchKeys } = useLinkedAccount();
+  const { refresh: refreshNotifications } = useNotifications();
 
   const items = ref<PlatformItemTypes[P][]>([]);
   const isStale = ref(false);
@@ -199,6 +201,7 @@ export const usePlatformItems = <P extends PlatformName>(platform: P) => {
         resendSafe: true,
       });
       applyResponse(res);
+      await refreshNotifications();
     } catch (err) {
       handleRequestError(err, '同步失敗');
     } finally {

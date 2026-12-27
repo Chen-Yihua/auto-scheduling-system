@@ -1516,3 +1516,130 @@ async def test_issue_242_edit_scheduled_r1_changing_an_unscheduled_task_does_not
     assert res.json()["released"] is False and res.json()["calendar_title_updated"] is None
     assert google.deleted == [] and google_title_http[1] == []
     assert (await edit.doc())["duration"] == 180
+
+
+# ---------- issue-242-sync-bell：使用者的操作也記進鈴鐺 ----------
+
+async def _notice(task_id):
+    return (await db.manual_tasks.find_one({"_id": task_id})).get("notice")
+
+
+@pytest.mark.asyncio
+async def test_issue_242_sync_bell_ac10_changing_a_scheduled_task_records_a_released_notice(google, logged_in_user):
+    """issue-242-sync-bell AC10：PUT 改已排程任務的時長 → 任務的通知是改回未排程，沒有後面的階段。"""
+    await edit.seed_task()
+
+    res = await _put("t1", duration=180)
+
+    assert res.status_code == 200, res.text
+    notice = await _notice("t1")
+    assert notice["kind"] == "released" and notice["with_released_stages"] is False
+
+
+@pytest.mark.asyncio
+async def test_issue_242_sync_bell_ac10_changing_a_stage_marks_that_later_stages_were_released(google, logged_in_user):
+    """issue-242-sync-bell AC10：階段 2 改時長（階段 3 已排程）→ 階段 2 的通知是改回未排程，with_released_stages 是 true。"""
+    await fakes.seed_stages(("todo", "ev-1"), ("todo", "ev-2"), ("todo", "ev-3"))
+
+    res = await _put("s2", duration=90)
+
+    assert res.status_code == 200, res.text
+    notice = await _notice("s2")
+    assert notice["kind"] == "released" and notice["with_released_stages"] is True
+    assert await _notice("s3") is None and await _notice("s1") is None
+
+
+@pytest.mark.asyncio
+async def test_issue_242_sync_bell_ac10_uncompleting_a_task_with_an_event_records_a_released_notice(google, logged_in_user):
+    """issue-242-sync-bell AC10：取消完成有事件編號的任務 → 通知是改回未排程，沒有後面的階段。"""
+    await edit.seed_task(status="Done")
+
+    res = await _put("t1", status="In Progress")
+
+    assert res.status_code == 200, res.text
+    notice = await _notice("t1")
+    assert notice["kind"] == "released" and notice["with_released_stages"] is False
+
+
+@pytest.mark.asyncio
+async def test_issue_242_sync_bell_ac11_uncompleting_a_stage_without_event_notes_the_later_stages(google, logged_in_user):
+    """issue-242-sync-bell AC11：取消完成沒有事件編號的階段 1（階段 2 已排程）→ 階段 1 的通知是後面的階段改回未排程。"""
+    await fakes.seed_stages(("done", None), ("todo", "ev-2"))
+
+    res = await _put("s1", status="To Do")
+
+    assert res.status_code == 200, res.text
+    notice = await _notice("s1")
+    assert notice["kind"] == "stages_released" and notice["with_released_stages"] is False
+
+
+@pytest.mark.asyncio
+async def test_issue_242_sync_bell_ac11_inserting_a_stage_before_scheduled_stages_notes_it_on_the_new_stage(google, logged_in_user):
+    """issue-242-sync-bell AC11：在已排程的階段 1 前面插入新階段 → 新階段的通知是後面的階段改回未排程；原本的階段沒有通知。"""
+    await fakes.seed_stages(("todo", "ev-1"), ("todo", "ev-2"))
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        res = await _insert(ac, position=1)
+
+    assert res.status_code == 201, res.text
+    new_stage = await db.manual_tasks.find_one({"title": "新階段"})
+    assert new_stage["notice"]["kind"] == "stages_released"
+    assert await _notice("s1") is None and await _notice("s2") is None
+
+
+@pytest.mark.asyncio
+async def test_issue_242_sync_bell_ac12_marking_done_or_description_or_title_only_record_nothing(google, google_title_http, logged_in_user):
+    """issue-242-sync-bell AC12：改成完成並移除事件、只改描述、只改標題（Google 更新成功或回 401）→ 都沒有通知。"""
+    await edit.seed_task("done-task")
+    await edit.seed_task("desc-task")
+    await edit.seed_task("title-ok")
+    await edit.seed_task("title-401")
+
+    assert (await _put("done-task", status="Done")).status_code == 200
+    assert (await _put("desc-task", description="新描述")).status_code == 200
+    assert (await _put("title-ok", title="新標題")).status_code == 200
+    google_title_http[0](httpx.Response(401))
+    assert (await _put("title-401", title="新標題")).status_code == 200
+
+    for task_id in ("done-task", "desc-task", "title-ok", "title-401"):
+        assert await _notice(task_id) is None
+
+
+@pytest.mark.asyncio
+async def test_issue_242_sync_bell_ac13_failed_changes_record_nothing(google, logged_in_user):
+    """issue-242-sync-bell AC13：刪 Google 事件回授權失效、或階段限制不合法 → 修改沒有寫入，沒有通知。"""
+    await edit.seed_task()
+    google.error = ReauthRequiredError("授權失效")
+
+    res = await _put("t1", duration=180)
+
+    assert res.status_code == 409
+    assert await _notice("t1") is None
+
+
+@pytest.mark.asyncio
+async def test_issue_242_sync_bell_ac13_stage_rule_violation_records_nothing(google, logged_in_user):
+    """issue-242-sync-bell AC13：階段 2 的截止日期違反階段限制 → 400，沒有通知。"""
+    await fakes.seed_stages(("todo", "ev-1"), ("todo", "ev-2"))
+    await db.manual_tasks.update_one({"_id": "s1"}, {"$set": {"due_date": datetime(2030, 2, 1, tzinfo=timezone.utc)}})
+
+    res = await _put("s2", due_date="2030-01-10T00:00:00Z")
+
+    assert res.status_code == 400
+    assert await _notice("s2") is None and await _notice("s1") is None
+
+
+@pytest.mark.asyncio
+async def test_issue_242_sync_bell_ac22_conflict_in_transaction_records_nothing(google, logged_in_user):
+    """issue-242-sync-bell AC22：刪 Google 事件之後、交易之前任務被改成 Done，交易裡重新判斷回 409 → 沒有通知。"""
+    await edit.seed_task()
+
+    async def mark_done():
+        await db.manual_tasks.update_one({"_id": "t1"}, {"$set": {"status": "Done"}})
+
+    google.after_delete = mark_done
+
+    res = await _put("t1", duration=180)
+
+    assert res.status_code == 409
+    assert await _notice("t1") is None

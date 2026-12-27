@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { watch } from 'vue';
 import AccountSettings from './AccountSettings.vue';
+import NotificationBell from './NotificationBell.vue';
 import { useUser } from '@clerk/vue';
 import { useUserSync } from '~/composables/useUserSync';
 
@@ -57,6 +58,7 @@ watch(user, (newUser) => {
       </SignInButton>
     </SignedOut>
     <SignedIn>
+      <NotificationBell />
       <AccountSettings />
     </SignedIn>
   </header>

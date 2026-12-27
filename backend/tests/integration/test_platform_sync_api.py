@@ -464,3 +464,304 @@ async def test_ac5_ac6_ac7_synced_document_has_exactly_the_platform_fields(monke
 def test_platform_cases_cover_every_registered_platform():
     """PLATFORMS 裡的每個平台都要列進 PLATFORM_CASES，否則新平台不會跑到這裡的共用流程測試。"""
     assert {case.values[0].name for case in PLATFORM_CASES} == set(PLATFORMS)
+
+
+# ---------- issue-242-sync-bell：同步時更新已排程的項目 ----------
+
+DUE_A = datetime(2030, 3, 1, 15, 59, tzinfo=timezone.utc)
+DUE_B = datetime(2030, 3, 5, 15, 59, tzinfo=timezone.utc)
+TOMORROW = datetime.now(timezone.utc) + timedelta(days=1)
+
+
+class _SyncGoogle:
+    """同步時刪 Google 事件的假函式：記錄要求刪的事件；errors 依事件編號指定要丟的例外；before_return 在刪除成功後執行。"""
+
+    def __init__(self):
+        self.deleted: list[list[str]] = []
+        self.errors: dict[str, Exception] = {}
+        self.default_error: Exception | None = None
+        self.before_return = None
+
+    async def delete(self, user_id, event_ids):
+        self.deleted.append(list(event_ids))
+        error = self.default_error or next((self.errors[e] for e in event_ids if e in self.errors), None)
+        if error is not None:
+            raise error
+        if self.before_return is not None:
+            await self.before_return()
+
+
+@pytest.fixture
+def sync_google(monkeypatch):
+    import platforms.linked_account_sync as sync_module
+
+    fake = _SyncGoogle()
+    monkeypatch.setattr(sync_module, "delete_calendar_events", fake.delete)
+    return fake
+
+
+async def _seed_scheduled(platform, item_id, *, event_id="ev-1", due=DUE_A, start=TOMORROW, end=None, **extra):
+    doc = {
+        "id": item_id, "user_id": USER_ID, "platform_title": "標題", "platform_status": "open",
+        "platform_due_date": due, "calendar_event_id": event_id, "scheduled_start": start,
+        "scheduled_end": end if end is not None else (start + timedelta(hours=1) if start else None), **extra,
+    }
+    await platform.collection.insert_one(doc)
+
+
+def _fetched(platform, item_id, *, due=DUE_B, done=False):
+    if platform is GITHUB:
+        item = _github_item(item_id, "標題")
+        item["platform_status"] = "closed" if done else "open"
+        return item
+    if platform is JIRA:
+        item = _jira_item(item_id, "標題")
+        item.update(platform_due_date=due, status_category="done" if done else "indeterminate")
+        return item
+    return {**_moodle_item(item_id, "標題"), "platform_due_date": due}
+
+
+async def _item(platform, item_id):
+    return await platform.collection.find_one({"id": item_id, "user_id": USER_ID})
+
+
+async def _sync(platform, monkeypatch, items):
+    await link_account(platform.name, {"apiKey": "k", "domain": "t.atlassian.net"} if platform is JIRA else (
+        {"username": "u", "password": "p"} if platform is MOODLE else {"apiKey": "k"}))
+    _fetch_returns(monkeypatch, platform, items)
+    return await _request("POST", platform.sync_route_path)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("platform", [JIRA, MOODLE], ids=["jira", "moodle"])
+async def test_issue_242_sync_bell_ac1_due_changed_releases_scheduled_item(monkeypatch, logged_in_user, sync_google, platform):
+    """issue-242-sync-bell AC1：已排程、沒有自訂截止日期的項目，平台截止日期改成另一個時間點 → 事件刪除、編號與時段清掉、截止日期更新、記通知。"""
+    await _seed_scheduled(platform, "i1")
+
+    res = await _sync(platform, monkeypatch, [_fetched(platform, "i1")])
+
+    assert res.status_code == 200
+    assert sync_google.deleted == [["ev-1"]]
+    doc = await _item(platform, "i1")
+    assert doc["calendar_event_id"] is None and doc["scheduled_start"] is None and doc["scheduled_end"] is None
+    assert doc["platform_due_date"] == DUE_B
+    assert doc["notice"]["kind"] == "due_changed_released" and doc["notice"]["with_released_stages"] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("end", [DUE_B + timedelta(hours=1), "none"], ids=["end-after-due", "no-end"])
+async def test_issue_242_sync_bell_ac1_new_due_before_scheduled_end_releases(monkeypatch, logged_in_user, sync_google, end):
+    """issue-242-sync-bell AC1：原本沒有平台截止日期、這次有了，排程結束時間晚於新截止日期或沒有結束時間 → 改回未排程。"""
+    await _seed_scheduled(JIRA, "i1", due=None, end=end if end != "none" else None)
+    if end == "none":
+        await JIRA.collection.update_one({"id": "i1"}, {"$set": {"scheduled_end": None}})
+
+    res = await _sync(JIRA, monkeypatch, [_fetched(JIRA, "i1")])
+
+    assert res.status_code == 200 and sync_google.deleted == [["ev-1"]]
+    doc = await _item(JIRA, "i1")
+    assert doc["calendar_event_id"] is None and doc["notice"]["kind"] == "due_changed_released"
+
+
+@pytest.mark.asyncio
+async def test_issue_242_sync_bell_ac1_scheduled_sync_also_releases(monkeypatch, sync_google):
+    """issue-242-sync-bell AC1：定時同步（POST /internal/scheduled-sync）也一樣。"""
+    import routers.scheduled_sync as scheduled_sync_router
+
+    monkeypatch.setattr(scheduled_sync_router, "SCHEDULED_SYNC_SECRET", "s3cret")
+    await _seed_scheduled(JIRA, "i1")
+    await link_account("jira", {"apiKey": "k", "domain": "t.atlassian.net"})
+    _fetch_returns(monkeypatch, JIRA, [_fetched(JIRA, "i1")])
+
+    res = await _request("POST", "/internal/scheduled-sync", headers={"Authorization": "Bearer s3cret"})
+
+    assert res.status_code == 200 and res.json()["succeeded"] == 1
+    doc = await _item(JIRA, "i1")
+    assert sync_google.deleted == [["ev-1"]] and doc["calendar_event_id"] is None
+    assert doc["notice"]["kind"] == "due_changed_released"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["cleared", "user-due", "same", "new-after-end", "new-equals-end"])
+async def test_issue_242_sync_bell_ac2_other_cases_leave_event_alone(monkeypatch, logged_in_user, sync_google, case):
+    """issue-242-sync-bell AC2：平台截止日期被清掉、使用者自訂過、沒變、新加的截止日期不早於排程結束 → 不呼叫 Google、不動編號、不記通知。"""
+    start = TOMORROW
+    end = start + timedelta(hours=1)
+    extra = {}
+    due, new_due = DUE_A, DUE_B
+    if case == "cleared":
+        new_due = None
+    elif case == "user-due":
+        extra = {"due_date": DUE_A}
+    elif case == "same":
+        new_due = DUE_A
+    elif case == "new-after-end":
+        due, new_due = None, end + timedelta(days=1)
+    elif case == "new-equals-end":
+        due, new_due = None, end
+    await _seed_scheduled(JIRA, "i1", due=due, start=start, end=end, **extra)
+
+    res = await _sync(JIRA, monkeypatch, [_fetched(JIRA, "i1", due=new_due)])
+
+    assert res.status_code == 200 and sync_google.deleted == []
+    doc = await _item(JIRA, "i1")
+    assert doc["calendar_event_id"] == "ev-1" and doc["scheduled_end"] is not None and "notice" not in doc
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["no-event", "done"])
+async def test_issue_242_sync_bell_ac3_no_event_or_done_is_untouched(monkeypatch, logged_in_user, sync_google, case):
+    """issue-242-sync-bell AC3：截止日期改了，但項目沒有事件編號、或使用者標記完成 → 不呼叫 Google、不記通知。"""
+    await _seed_scheduled(
+        JIRA, "i1", event_id=None if case == "no-event" else "ev-1", **({"done": True} if case == "done" else {}),
+    )
+
+    res = await _sync(JIRA, monkeypatch, [_fetched(JIRA, "i1")])
+
+    assert res.status_code == 200 and sync_google.deleted == []
+    assert "notice" not in await _item(JIRA, "i1")
+
+
+def _errors():
+    from core.errors import AppError, ExternalServiceError, ReauthRequiredError
+
+    return [
+        pytest.param(ReauthRequiredError("沒有連接"), id="not-connected"),
+        pytest.param(ReauthRequiredError("授權失效"), id="401"),
+        pytest.param(AppError("Google 拒絕", error_code="UPSTREAM_ERROR"), id="403"),
+        pytest.param(ExternalServiceError("暫時失敗", error_code="UPSTREAM_ERROR"), id="503"),
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", _errors())
+async def test_issue_242_sync_bell_ac4_delete_failure_still_syncs_and_notifies(monkeypatch, logged_in_user, sync_google, error):
+    """issue-242-sync-bell AC4：刪 Google 事件發生任何錯誤 → 同步成功、截止日期已更新、編號與時段不變、記「Google 日曆沒有更新」的通知。"""
+    await _seed_scheduled(JIRA, "i1")
+    sync_google.default_error = error
+
+    res = await _sync(JIRA, monkeypatch, [_fetched(JIRA, "i1")])
+
+    assert res.status_code == 200
+    doc = await _item(JIRA, "i1")
+    assert doc["platform_due_date"] == DUE_B
+    assert doc["calendar_event_id"] == "ev-1" and doc["scheduled_start"] is not None
+    assert doc["notice"]["kind"] == "due_changed_failed"
+
+
+@pytest.mark.asyncio
+async def test_issue_242_sync_bell_ac5_one_failure_does_not_stop_the_other(monkeypatch, logged_in_user, sync_google):
+    """issue-242-sync-bell AC5：兩個項目要改回未排程，第一個刪除失敗 → 第二個照常改回，各有自己的通知。"""
+    from core.errors import ReauthRequiredError
+
+    await _seed_scheduled(JIRA, "i1", event_id="ev-1")
+    await _seed_scheduled(JIRA, "i2", event_id="ev-2")
+    sync_google.errors["ev-1"] = ReauthRequiredError("授權失效")
+
+    res = await _sync(JIRA, monkeypatch, [_fetched(JIRA, "i1"), _fetched(JIRA, "i2")])
+
+    assert res.status_code == 200
+    first, second = await _item(JIRA, "i1"), await _item(JIRA, "i2")
+    assert first["calendar_event_id"] == "ev-1" and first["notice"]["kind"] == "due_changed_failed"
+    assert second["calendar_event_id"] is None and second["notice"]["kind"] == "due_changed_released"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("platform", [GITHUB, JIRA], ids=["github", "jira"])
+async def test_issue_242_sync_bell_ac6_platform_done_removes_future_event(monkeypatch, logged_in_user, sync_google, platform):
+    """issue-242-sync-bell AC6：已排程、時段在未來的項目，平台回報完成 → 事件刪除、編號與時段清掉、項目是已完成、記「已從 Google 日曆移除」。"""
+    iid = 1 if platform is GITHUB else "i1"
+    await _seed_scheduled(platform, iid)
+
+    res = await _sync(platform, monkeypatch, [_fetched(platform, iid, done=True)])
+
+    assert res.status_code == 200 and sync_google.deleted == [["ev-1"]]
+    doc = await _item(platform, iid)
+    assert doc["calendar_event_id"] is None and doc["scheduled_start"] is None and doc["scheduled_end"] is None
+    assert platform.is_done(doc)
+    assert doc["notice"]["kind"] == "platform_done_removed"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("start", [datetime.now(timezone.utc) - timedelta(hours=1), None], ids=["past", "none"])
+async def test_issue_242_sync_bell_ac7_started_or_unknown_start_is_untouched(monkeypatch, logged_in_user, sync_google, start):
+    """issue-242-sync-bell AC7：平台回報完成，但時段已經開始或沒有開始時間 → 不呼叫 Google、項目是已完成、編號不變、不記通知。"""
+    iid = 1
+    await _seed_scheduled(GITHUB, iid, start=start, end=start)
+    if start is None:
+        await GITHUB.collection.update_one({"id": iid}, {"$set": {"scheduled_start": None}})
+
+    res = await _sync(GITHUB, monkeypatch, [_fetched(GITHUB, iid, done=True)])
+
+    assert res.status_code == 200 and sync_google.deleted == []
+    doc = await _item(GITHUB, iid)
+    assert GITHUB.is_done(doc) and doc["calendar_event_id"] == "ev-1" and "notice" not in doc
+
+
+@pytest.mark.asyncio
+async def test_issue_242_sync_bell_ac8_done_wins_over_due_change(monkeypatch, logged_in_user, sync_google):
+    """issue-242-sync-bell AC8：平台同時回報完成、也改了截止日期 → 照完成處理，通知是「在平台上已完成」。"""
+    await _seed_scheduled(JIRA, "i1")
+
+    await _sync(JIRA, monkeypatch, [_fetched(JIRA, "i1", done=True)])
+
+    assert sync_google.deleted == [["ev-1"]]
+    assert (await _item(JIRA, "i1"))["notice"]["kind"] == "platform_done_removed"
+
+
+@pytest.mark.asyncio
+async def test_issue_242_sync_bell_ac9_platform_done_delete_failure(monkeypatch, logged_in_user, sync_google):
+    """issue-242-sync-bell AC9：平台回報完成但刪 Google 事件失敗 → 項目是已完成、編號與時段不變、記「Google 日曆沒有更新」。"""
+    from core.errors import ReauthRequiredError
+
+    await _seed_scheduled(JIRA, "i1")
+    sync_google.default_error = ReauthRequiredError("授權失效")
+
+    await _sync(JIRA, monkeypatch, [_fetched(JIRA, "i1", done=True)])
+
+    doc = await _item(JIRA, "i1")
+    assert JIRA.is_done(doc) and doc["calendar_event_id"] == "ev-1" and doc["scheduled_start"] is not None
+    assert doc["notice"]["kind"] == "platform_done_failed"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("replacement", [None, "ev-other"], ids=["cleared", "replaced"])
+async def test_issue_242_sync_bell_ac19_event_id_changed_after_delete_is_kept(monkeypatch, logged_in_user, sync_google, replacement):
+    """issue-242-sync-bell AC19：刪 Google 之後、交易之前，項目的事件編號被清掉或換成另一個 → 平台資料照樣寫入，編號維持另一個操作寫的值，不記通知。"""
+    await _seed_scheduled(JIRA, "i1")
+
+    async def change_event_id():
+        await JIRA.collection.update_one({"id": "i1"}, {"$set": {"calendar_event_id": replacement}})
+
+    sync_google.before_return = change_event_id
+
+    res = await _sync(JIRA, monkeypatch, [_fetched(JIRA, "i1")])
+
+    assert res.status_code == 200
+    doc = await _item(JIRA, "i1")
+    assert doc["platform_due_date"] == DUE_B and doc["calendar_event_id"] == replacement and "notice" not in doc
+
+
+@pytest.mark.asyncio
+async def test_issue_242_sync_bell_ac20_superseded_sync_is_redone_next_time(monkeypatch, logged_in_user, sync_google):
+    """issue-242-sync-bell AC20：刪 Google 之後同步被取代、沒有寫入 → 下一次同步（事件已不存在）改回未排程並記通知。"""
+    await _seed_scheduled(JIRA, "i1")
+
+    async def newer_sync_started():
+        await db.linkedAccounts.update_one(
+            {"_id": f"{USER_ID}_jira"}, {"$set": {"sync_started_at": datetime.now(timezone.utc) + timedelta(hours=1)}},
+        )
+
+    sync_google.before_return = newer_sync_started
+    await _sync(JIRA, monkeypatch, [_fetched(JIRA, "i1")])
+
+    assert (await _item(JIRA, "i1"))["calendar_event_id"] == "ev-1"
+
+    sync_google.before_return = None
+    await db.linkedAccounts.update_one({"_id": f"{USER_ID}_jira"}, {"$unset": {"sync_started_at": ""}})
+    res = await _request("POST", JIRA.sync_route_path)
+
+    assert res.status_code == 200
+    doc = await _item(JIRA, "i1")
+    assert sync_google.deleted == [["ev-1"], ["ev-1"]]
+    assert doc["calendar_event_id"] is None and doc["notice"]["kind"] == "due_changed_released"

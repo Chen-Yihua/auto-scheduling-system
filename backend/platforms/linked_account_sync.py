@@ -2,6 +2,9 @@
 同步一個使用者在一個連結帳號（GitHub、Jira、Moodle）的項目，並記下同步結果；也負責平台項目在資料庫的讀寫。
 定時同步、立即同步、連結帳號後的同步都呼叫 sync_account。
 
+已排程的項目在平台上改了截止日期、或在平台上已完成時，同步會刪掉它的 Google 事件並清掉事件編號，並記通知
+（docs/specs/issue-242-sync-bell.md、ADR 0010）。刪 Google 事件在交易之前完成：交易可能重跑（ADR 0008）。
+
 抓完資料後，寫入項目、刪除平台上已不存在的項目、寫入開始時間與同步結果在同一個交易裡完成（ADR 0008）。
 同一個帳號同時有兩次同步時，以比較晚開始抓資料的那次為準：交易裡先比對已存的開始時間，
 比較早開始的那次放棄；兩次交易最後都寫同一份帳號文件，一定會互相衝突，由驅動程式重跑。
@@ -18,6 +21,15 @@ from pymongo.asynchronous.client_session import AsyncClientSession
 
 from core.credential_crypto import SecretDecryptError, decrypt_secret
 from core import database
+from core.datetimes import to_utc_datetime
+from crud.schedulable_items import (
+    NOTICE_DUE_CHANGED_FAILED,
+    NOTICE_DUE_CHANGED_RELEASED,
+    NOTICE_PLATFORM_DONE_FAILED,
+    NOTICE_PLATFORM_DONE_REMOVED,
+    make_notice,
+)
+from services.google.calendar_service import delete_calendar_events
 from platforms.base import PlatformAdapter
 from platforms.platform_fetch_retry import fetch_error_code, fetch_with_retry
 
@@ -42,6 +54,74 @@ class SyncResult:
     synced_at: Optional[datetime] = None             # 只有 SUCCEEDED 有
     error: Optional[Exception] = None                # FAILED 時抓取的例外
     error_code: Optional[str] = None                 # FAILED 時的原因
+
+
+@dataclass
+class _ReleaseCandidate:
+    """同步時要改回未排程的項目。event_id 是刪除前讀到的事件編號。"""
+    item_id: object
+    event_id: str
+    due_changed: bool  # False 表示平台回報完成
+    deleted: bool = False
+
+
+def _plain_due_changed(old: dict, new: dict) -> bool:
+    """需求 1.2、1.3：沒有自訂截止日期時，平台截止日期改成另一個時間點，或從沒有變成有而且排程時段結束得比它晚。"""
+    if old.get("due_date"):
+        return False
+    old_due = to_utc_datetime(old.get("platform_due_date"))
+    new_due = to_utc_datetime(new.get("platform_due_date"))
+    if new_due is None:
+        return False
+    if old_due is not None:
+        return old_due != new_due
+    scheduled_end = to_utc_datetime(old.get("scheduled_end"))
+    return scheduled_end is None or scheduled_end > new_due
+
+
+def _release_candidates(platform: PlatformAdapter, old_docs: dict, items: list[dict], now: datetime) -> list[_ReleaseCandidate]:
+    candidates = []
+    for item in {i[ID_FIELD]: i for i in items}.values():
+        old = old_docs.get(item[ID_FIELD])
+        if old is None or not old.get("calendar_event_id") or old.get("done") or platform.is_done(old):
+            continue
+        if platform.is_done(item):
+            start = to_utc_datetime(old.get("scheduled_start"))
+            if start is not None and start > now:
+                candidates.append(_ReleaseCandidate(item[ID_FIELD], old["calendar_event_id"], due_changed=False))
+        elif _plain_due_changed(old, item):
+            candidates.append(_ReleaseCandidate(item[ID_FIELD], old["calendar_event_id"], due_changed=True))
+    return candidates
+
+
+async def _delete_events(user_id: str, candidates: list[_ReleaseCandidate]) -> None:
+    """每個項目分開刪；任何錯誤都不往外丟：Google 失敗不能讓平台同步失敗。"""
+    for candidate in candidates:
+        try:
+            await delete_calendar_events(user_id, [candidate.event_id])
+            candidate.deleted = True
+        except Exception as exc:
+            logger.warning("同步時刪除 Google 日曆事件失敗：%s", type(exc).__name__)
+
+
+async def _apply_release_results(
+    platform: PlatformAdapter, user_id: str, candidates: list[_ReleaseCandidate], now: datetime,
+    session: AsyncClientSession,
+) -> None:
+    """事件編號還是刪除前那一個才寫入（需求 5）；已被清掉或換掉的不清、不記通知。"""
+    for c in candidates:
+        if c.deleted:
+            kind = NOTICE_DUE_CHANGED_RELEASED if c.due_changed else NOTICE_PLATFORM_DONE_REMOVED
+            fields = {
+                "calendar_event_id": None, "scheduled_start": None, "scheduled_end": None,
+                "notice": make_notice(kind, False, now),
+            }
+        else:
+            kind = NOTICE_DUE_CHANGED_FAILED if c.due_changed else NOTICE_PLATFORM_DONE_FAILED
+            fields = {"notice": make_notice(kind, False, now)}
+        await platform.collection.update_one(
+            {"user_id": user_id, ID_FIELD: c.item_id, "calendar_event_id": c.event_id}, {"$set": fields}, session=session,
+        )
 
 
 class _AccountChanged(Exception):
@@ -71,6 +151,7 @@ async def _write_in_transaction(
     started_at: datetime,
     items: Optional[list[dict]],
     fetch_error: Optional[Exception],
+    candidates: list[_ReleaseCandidate],
 ) -> SyncResult:
     accounts = database.get_db().linkedAccounts
 
@@ -90,6 +171,7 @@ async def _write_in_transaction(
             await delete_missing_items(
                 platform.collection, user_id, ID_FIELD, [i[ID_FIELD] for i in written], session,
             )
+            await _apply_release_results(platform, user_id, candidates, now, session)
             sync_result = {"last_sync_error_code": None, "last_synced_at": now}
         else:
             assert fetch_error is not None
@@ -120,7 +202,7 @@ async def _write_in_transaction(
 async def sync_account(platform: PlatformAdapter, user_id: str) -> SyncResult:
     """
     即時抓資料並寫進資料庫，回傳這次同步的結果。抓取失敗時不動項目，只記下 error_code；
-    要不要退回舊資料由呼叫端決定。資料庫的例外與憑證解密以外的例外會往外丟。
+    要不要退回舊資料由呼叫端決定。資料庫的例外與憑證解密以外的例外會往外丟；刪 Google 事件的錯誤不往外丟。
     """
     started_at = _now()
     account_id = f"{user_id}_{platform.name}"
@@ -144,7 +226,17 @@ async def sync_account(platform: PlatformAdapter, user_id: str) -> SyncResult:
     except Exception as exc:
         fetch_error = exc
 
-    return await _write_in_transaction(platform, user_id, account_id, link_id, started_at, items, fetch_error)
+    candidates: list[_ReleaseCandidate] = []
+    if items is not None:
+        old_docs = {
+            doc[ID_FIELD]: doc for doc in await platform.collection.find({"user_id": user_id}).to_list(length=None)
+        }
+        candidates = _release_candidates(platform, old_docs, items, datetime.now(timezone.utc))
+        await _delete_events(user_id, candidates)
+
+    return await _write_in_transaction(
+        platform, user_id, account_id, link_id, started_at, items, fetch_error, candidates,
+    )
 
 
 async def upsert_items(

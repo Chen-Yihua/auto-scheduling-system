@@ -26,6 +26,11 @@ vi.stubGlobal('$fetch', fetchSpy);
 // useGoogleCalendarAuth 用到 Nuxt 的 useState
 vi.stubGlobal('useState', (_key: string, init: () => unknown) => ref(init()));
 
+const refreshNotificationsSpy = vi.hoisted(() => vi.fn());
+vi.mock('@/composables/useNotifications', () => ({
+  useNotifications: () => ({ refresh: refreshNotificationsSpy }),
+}));
+
 const fetchSchedulableTasksSpy = vi.fn();
 vi.mock('~/composables/useSchedulableTasks', () => ({
   useSchedulableTasks: () => ({ fetchSchedulableTasks: fetchSchedulableTasksSpy }),
@@ -372,6 +377,19 @@ describe('useTaskForm', () => {
   });
 
   // ---------- 編輯任務 ----------
+  it('issue-242-sync-bell AC16：onEdit 成功後重新讀取鈴鐺，失敗時不讀', async () => {
+    refreshNotificationsSpy.mockClear();
+    const ctx = useTaskForm();
+    ctx.startEditTask(fakeTask('t2'));
+    await submitAndFlushTimers(() => ctx.onEdit(submitEvent(ctx.state)));
+    expect(refreshNotificationsSpy).toHaveBeenCalledTimes(1);
+
+    ctx.startEditTask(fakeTask('t3'));
+    fetchSpy.mockRejectedValueOnce(new Error('boom'));
+    await submitAndFlushTimers(() => ctx.onEdit(submitEvent(ctx.state)));
+    expect(refreshNotificationsSpy).toHaveBeenCalledTimes(1);
+  });
+
   it('onEdit 會 PUT 任務並刷新列表', async () => {
     const ctx = useTaskForm();
     const t = fakeTask('t2');
@@ -938,6 +956,12 @@ describe('useTaskForm', () => {
     }),
     stage('b', '階段二'),
   ];
+
+  it('issue-242-sync-bell AC16：插入新階段成功後重新讀取鈴鐺', async () => {
+    refreshNotificationsSpy.mockClear();
+    await addStageAt2({ subtasks: [stage('a', '階段一'), stage('new', '插入的階段')] });
+    expect(refreshNotificationsSpy).toHaveBeenCalledTimes(1);
+  });
 
   it('issue-117 AC12、AC13：新增單一階段、新階段有補值時，只列新階段，用 AI 樣式顯示 10 秒', async () => {
     const toast = await addStageAt2({ subtasks: addedSubtasks() });

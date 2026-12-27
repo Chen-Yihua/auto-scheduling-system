@@ -19,6 +19,7 @@ import {
 import { parentStatusFromStages } from '@/utils/parentStatus';
 import { useGoogleCalendar } from '@/composables/useGoogleCalendar';
 import { useGoogleCalendarAuth } from '@/composables/useGoogleCalendarAuth';
+import { useNotifications } from '@/composables/useNotifications';
 
 // 共用狀態：任務列表和排程精靈要看到同一份清單
 function useSchedulableTasksImpl() {
@@ -29,6 +30,7 @@ function useSchedulableTasksImpl() {
 
   const { triggerCalendarReload } = useGoogleCalendar();
   const { reauthToast } = useGoogleCalendarAuth();
+  const { refresh: refreshNotifications } = useNotifications();
 
   const loading = ref(true);
   // 最近一次載入失敗；今日卡片用它和「沒有任務」分開顯示
@@ -108,6 +110,7 @@ function useSchedulableTasksImpl() {
         await fetchSchedulableTasks();
         triggerCalendarReload();
       }
+      await refreshNotifications();
     } catch (error) {
       task.status = previousStatus;
       if (task.parent_id) recalcParent(task.parent_id);
@@ -160,6 +163,7 @@ function useSchedulableTasksImpl() {
       toast.add(changeToast ?? { title: '儲存成功', color: 'success', icon: 'i-lucide-check' });
       await fetchSchedulableTasks();
       if (res && changedSchedule(res)) triggerCalendarReload();
+      await refreshNotifications();
       return true;
     } catch (error) {
       showSaveError(error, '儲存失敗');

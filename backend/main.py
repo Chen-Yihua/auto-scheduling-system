@@ -9,7 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from core.logging_config import setup_logging
 setup_logging()
 
-from routers import user, linked_account, pr_review_webhook, manual_task, google_calendar, schedule, analytics, scheduled_sync
+from routers import notifications, user, linked_account, pr_review_webhook, manual_task, google_calendar, schedule, analytics, scheduled_sync
 from platforms.router import platform_routers
 from core.database import open_database, close_database, ensure_indexes
 from core.cache import open_cache, close_cache
@@ -94,6 +94,7 @@ app.include_router(manual_task.router)
 app.include_router(schedule.router)
 app.include_router(analytics.router)
 app.include_router(scheduled_sync.router)
+app.include_router(notifications.router)
 # 外部平台的路由依 PLATFORMS 自動產生
 for platform_router in platform_routers:
     app.include_router(platform_router)

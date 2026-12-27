@@ -8,6 +8,8 @@ import type { AppNotification } from '~/types/notification';
 vi.mock('@clerk/vue', () => ({
   useAuth: () => ({ getToken: { value: vi.fn().mockResolvedValue('jwt') } }),
 }));
+const toastAdd = vi.fn();
+vi.stubGlobal('useToast', () => ({ add: toastAdd }));
 vi.stubGlobal('useRuntimeConfig', () => ({ public: { apiBaseUrl: 'http://api' } }));
 const routePath = ref('/');
 vi.stubGlobal('useRoute', () => ({
@@ -64,6 +66,7 @@ describe('header/NotificationBell.vue', () => {
 
   beforeEach(() => {
     fetchSpy = vi.fn();
+    toastAdd.mockClear();
     routePath.value = '/';
   });
   afterEach(() => {
@@ -143,7 +146,7 @@ describe('header/NotificationBell.vue', () => {
     expect(wrapper.text()).toContain('沒有通知');
   });
 
-  it('issue-242-sync-bell AC12：換頁時重新讀取一次 GET /notifications', async () => {
+  it('issue-242-sync-bell 需求 12：換頁時重新讀取一次 GET /notifications', async () => {
     fetchSpy.mockResolvedValue([]);
     wrapper = mountBell();
     await flushPromises();
@@ -154,5 +157,30 @@ describe('header/NotificationBell.vue', () => {
 
     expect(fetchSpy).toHaveBeenCalledTimes(2);
     expect(fetchSpy).toHaveBeenLastCalledWith('http://api/notifications', expect.anything());
+  });
+
+  it('issue-242-sync-bell AC24：關閉失敗跳錯誤 toast「關閉通知失敗」，那一筆還在、數量不變；再按一次成功就清掉', async () => {
+    fetchSpy
+      .mockResolvedValueOnce(THREE)
+      .mockRejectedValueOnce(new Error('500'))
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(THREE.slice(0, 2));
+    wrapper = mountBell();
+    await flushPromises();
+    await wrapper.find('[aria-label="通知"]').trigger('click');
+
+    await wrapper.findAll('[aria-label="關閉通知"]')[2]!.trigger('click');
+    await flushPromises();
+
+    expect(toastAdd).toHaveBeenCalledWith(
+      expect.objectContaining({ title: '關閉通知失敗', color: 'error' }),
+    );
+    expect(wrapper.find('[data-testid="notification-count"]').text()).toBe('3');
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+
+    await wrapper.findAll('[aria-label="關閉通知"]')[2]!.trigger('click');
+    await flushPromises();
+    expect(toastAdd).toHaveBeenCalledTimes(1);
+    expect(wrapper.find('[data-testid="notification-count"]').text()).toBe('2');
   });
 });

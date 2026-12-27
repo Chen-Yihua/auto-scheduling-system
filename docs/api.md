@@ -69,7 +69,7 @@
 | 方法 | 路徑 | 登入 | Request | Response | 說明 |
 |---|---|---|---|---|---|
 | GET | `/notifications` | ✅ | — | `list[NotificationOut]` | 使用者所有有通知的項目（手動任務與各平台），新的在前面；沒有時回空陣列 |
-| POST | `/notifications/dismiss` | ✅ | `{item_id, created_at}`（組合 id 放 body：Moodle 的 id 是網址） | 204 | 只在項目的通知時間等於 `created_at` 時才清掉（關閉前又有新通知時，新的不清）；項目不存在、不屬於自己、時間不同都回 204、什麼都不改；`item_id` 格式錯誤回 400 `INVALID_REQUEST` |
+| POST | `/notifications/dismiss` | ✅ | `{item_id, created_at}`（`item_id` 是組合 id，也就是帶來源前綴的 id，例如 `jira:10001`；放 body：Moodle 的 id 是網址） | 204 | 只在項目的通知時間等於 `created_at` 時才清掉（關閉前又有新通知時，新的不清）；項目不存在、不屬於自己、時間不同都回 204、什麼都不改；`item_id` 格式錯誤回 400 `INVALID_REQUEST` |
 
 ## 手動任務
 

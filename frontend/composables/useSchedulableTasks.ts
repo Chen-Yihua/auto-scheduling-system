@@ -2,7 +2,7 @@ import { ref } from 'vue';
 import { useAuth } from '@clerk/vue';
 import { createSharedComposable } from '@vueuse/core';
 import type { SchedulableTask } from '@/types/schedulableTask';
-import type { RescheduleTasksResult } from '@/types/schedule';
+import type { RescheduleTasksResult, ScheduledChangeResult } from '@/types/schedule';
 import {
   describeError,
   getFriendlyErrorTitle,
@@ -10,10 +10,15 @@ import {
   isAuthError,
   logApiError,
 } from '@/utils/errorMessages';
-import type { ReleasedStage } from '@/types/manualTask';
-import { releasedStagesToast, type RescheduleOutcome } from '@/utils/rescheduleToasts';
+import {
+  changedSchedule,
+  releasedStagesToast,
+  scheduledChangeToast,
+  type RescheduleOutcome,
+} from '@/utils/rescheduleToasts';
 import { parentStatusFromStages } from '@/utils/parentStatus';
 import { useGoogleCalendar } from '@/composables/useGoogleCalendar';
+import { useGoogleCalendarAuth } from '@/composables/useGoogleCalendarAuth';
 
 // 共用狀態：任務列表和排程精靈要看到同一份清單
 function useSchedulableTasksImpl() {
@@ -23,6 +28,7 @@ function useSchedulableTasksImpl() {
   const BASE_URL = config.public.apiBaseUrl;
 
   const { triggerCalendarReload } = useGoogleCalendar();
+  const { reauthToast } = useGoogleCalendarAuth();
 
   const loading = ref(true);
   // 最近一次載入失敗；今日卡片用它和「沒有任務」分開顯示
@@ -62,6 +68,21 @@ function useSchedulableTasksImpl() {
     parent.status = parentStatusFromStages(stages.map((s) => s.status));
   };
 
+  // 授權失效要給重新連接的按鈕，其他錯誤照一般的錯誤通知
+  const showSaveError = (error: unknown, fallbackTitle: string) => {
+    logApiError(fallbackTitle, error);
+    if (isAuthError(error)) {
+      toast.add(reauthToast());
+      return;
+    }
+    toast.add({
+      title: getFriendlyErrorTitle(error, fallbackTitle),
+      description: describeError(error),
+      color: 'error',
+      icon: 'i-lucide-x',
+    });
+  };
+
   // 樂觀更新，失敗時把這一筆改回原狀；階段失敗時主任務依還原後的各階段重算，
   // 不存按下前的主任務狀態：同一主任務的其他階段可能已在這段時間改變
   const toggleDone = async (task: SchedulableTask) => {
@@ -73,29 +94,23 @@ function useSchedulableTasksImpl() {
       const token = await getToken.value();
       if (!token) throw new Error('找不到 JWT');
 
-      const res = await $fetch<{ released_stages?: ReleasedStage[] }>(
-        `${BASE_URL}/schedule/tasks/done`,
-        {
-          method: 'PATCH',
-          body: { task_id: task.id, done: nextDone },
-          headers: { Authorization: `Bearer ${token}` },
-        },
-      );
-      // 取消完成讓後面已排程的階段改回未排程：清單和日曆都要重新載入
-      if (res?.released_stages?.length) {
-        toast.add(releasedStagesToast(res.released_stages));
+      const res = await $fetch<ScheduledChangeResult>(`${BASE_URL}/schedule/tasks/done`, {
+        method: 'PATCH',
+        body: { task_id: task.id, done: nextDone },
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      // 改回未排程、移除了 Google 事件，或後面已排程的階段改回未排程：清單和日曆都要重新載入
+      const changeToast = res && scheduledChangeToast(task.title, res);
+      if (changeToast) toast.add(changeToast);
+      else if (res?.released_stages?.length) toast.add(releasedStagesToast(res.released_stages));
+      if (res && (changedSchedule(res) || res.released_stages?.length)) {
         await fetchSchedulableTasks();
         triggerCalendarReload();
       }
     } catch (error) {
       task.status = previousStatus;
       if (task.parent_id) recalcParent(task.parent_id);
-      toast.add({
-        title: getFriendlyErrorTitle(error, '更新完成狀態失敗'),
-        description: describeError(error),
-        color: 'error',
-        icon: 'i-lucide-x',
-      });
+      showSaveError(error, '更新完成狀態失敗');
     }
   };
 
@@ -122,9 +137,10 @@ function useSchedulableTasksImpl() {
     }
   };
 
-  // 外部平台任務的小表單用：儲存截止日期與時長。失敗時跳通知並回傳 false
+  // 外部平台任務的小表單用：儲存截止日期與時長，成功與失敗都在這裡跳通知。成功回傳 true，失敗回傳 false
   const saveTaskFields = async (
     taskId: string,
+    title: string,
     fields: { due_date?: string | null; duration: number | null },
   ) => {
     try {
@@ -134,20 +150,18 @@ function useSchedulableTasksImpl() {
       const body: Record<string, unknown> = { task_id: taskId };
       if (fields.due_date) body.due_date = fields.due_date;
       if (fields.duration != null) body.duration = fields.duration;
-      await $fetch(`${BASE_URL}/schedule/tasks/fields`, {
+      const res = await $fetch<ScheduledChangeResult>(`${BASE_URL}/schedule/tasks/fields`, {
         method: 'PATCH',
         body,
         headers: { Authorization: `Bearer ${token}` },
       });
+      const changeToast = res && scheduledChangeToast(title, res);
+      toast.add(changeToast ?? { title: '儲存成功', color: 'success', icon: 'i-lucide-check' });
+      await fetchSchedulableTasks();
+      if (res && changedSchedule(res)) triggerCalendarReload();
       return true;
     } catch (error) {
-      logApiError('儲存失敗', error);
-      toast.add({
-        title: getFriendlyErrorTitle(error, '儲存失敗'),
-        description: describeError(error),
-        color: 'error',
-        icon: 'i-lucide-x',
-      });
+      showSaveError(error, '儲存失敗');
       return false;
     }
   };

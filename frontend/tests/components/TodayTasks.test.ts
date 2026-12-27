@@ -202,17 +202,14 @@ describe('TodayTasks.vue', () => {
     expect(buttons(rows[2]!)).toEqual([]);
   });
 
-  it('AC25：手動任務按「修改」，用原始 id（去掉 manual: 前綴）對應的任務呼叫 startEditTask，並帶今日卡片的標記', async () => {
+  it('AC25：手動任務按「修改」，用原始 id（去掉 manual: 前綴）對應的任務呼叫 startEditTask', async () => {
     tasksRef.value = [task({ id: 'manual:t1', ...OVERDUE })];
     allTasksRef.value = [{ id: 't1', title: '完整的 t1' }];
 
     const wrapper = render();
     await byTestId(wrapper, 'today-edit')[0]!.trigger('click');
 
-    expect(startEditTaskSpy).toHaveBeenCalledWith(
-      { id: 't1', title: '完整的 t1' },
-      { fromToday: true },
-    );
+    expect(startEditTaskSpy).toHaveBeenCalledWith({ id: 't1', title: '完整的 t1' });
   });
 
   it('AC26：外部平台任務按「修改」，打開只有截止日期與時長的表單', async () => {
@@ -233,19 +230,30 @@ describe('TodayTasks.vue', () => {
     expect(startEditTaskSpy).not.toHaveBeenCalled();
   });
 
-  it('AC27：外部平台任務有 calendar_event_id 時，表單上方顯示會移除時段的說明；沒有時不顯示', async () => {
-    tasksRef.value = [
-      task({ id: 'github:1', source: 'github', calendar_event_id: 'e', ...OVERDUE }),
-      task({ id: 'github:2', source: 'github', ...OVERDUE }),
-    ];
+  const NOTE = '[data-testid="reschedule-note"]';
 
+  it('issue-242-edit-scheduled AC17：打開已排程的外部項目表單，一開始沒有提示；改了時長後出現，改回後消失；清空截止日期時沒有；沒有事件編號的項目改了也不顯示', async () => {
+    tasksRef.value = [
+      task({ id: 'github:1', source: 'github', calendar_event_id: 'e', duration: 45, ...OVERDUE }),
+      task({ id: 'github:2', source: 'github', duration: 45, ...OVERDUE }),
+    ];
     const wrapper = render();
+
     await byTestId(wrapper, 'today-edit')[0]!.trigger('click');
-    expect(wrapper.find('[data-testid="reschedule-note"]').text()).toContain('任務回到排程清單');
+    expect(wrapper.find(NOTE).exists()).toBe(false);
+
+    await wrapper.find('[data-testid="external-duration"]').setValue('90');
+    expect(wrapper.find(NOTE).text()).toContain('任務回到排程清單');
+    await wrapper.find('[data-testid="external-duration"]').setValue('45');
+    expect(wrapper.find(NOTE).exists()).toBe(false);
+
+    await wrapper.find('[data-testid="external-due"]').setValue('');
+    expect(wrapper.find(NOTE).exists()).toBe(false);
 
     await wrapper.find('[data-testid="external-form"] button').trigger('click');
     await byTestId(wrapper, 'today-edit')[1]!.trigger('click');
-    expect(wrapper.find('[data-testid="reschedule-note"]').exists()).toBe(false);
+    await wrapper.find('[data-testid="external-duration"]').setValue('90');
+    expect(wrapper.find(NOTE).exists()).toBe(false);
   });
 
   async function saveExternalForm(wrapper: ReturnType<typeof render>) {
@@ -255,29 +263,23 @@ describe('TodayTasks.vue', () => {
     await flushPromises();
   }
 
-  it('AC29：外部平台任務表單儲存成功 → 先呼叫儲存欄位，再呼叫重新排程；通知只有「儲存成功」', async () => {
+  it('issue-242-edit-scheduled AC1：外部項目表單儲存成功 → 只呼叫一次儲存欄位（帶任務標題給通知用），不呼叫重新排程；表單關閉', async () => {
     tasksRef.value = [
       task({ id: 'github:1', source: 'github', calendar_event_id: 'e', ...OVERDUE }),
     ];
-    const order: string[] = [];
-    saveTaskFieldsSpy.mockImplementation(async () => {
-      order.push('save');
-      return true;
-    });
-    rescheduleTasksSpy.mockImplementation(async () => {
-      order.push('reschedule');
-      return { kind: 'success', failed: [] };
-    });
+    saveTaskFieldsSpy.mockResolvedValue(true);
 
-    await saveExternalForm(render());
+    const wrapper = render();
+    await saveExternalForm(wrapper);
 
-    expect(order).toEqual(['save', 'reschedule']);
+    expect(saveTaskFieldsSpy).toHaveBeenCalledTimes(1);
     expect(saveTaskFieldsSpy).toHaveBeenCalledWith(
+      'github:1',
       'github:1',
       expect.objectContaining({ duration: 90 }),
     );
-    expect(rescheduleTasksSpy).toHaveBeenCalledWith(['github:1']);
-    expect(toasts().map((t) => t.title)).toEqual(['儲存成功']);
+    expect(rescheduleTasksSpy).not.toHaveBeenCalled();
+    expect(wrapper.find('[data-testid="external-form"]').exists()).toBe(false);
   });
 
   it('AC30a：外部平台任務只改時長儲存 → 送出的內容不含 due_date；改了截止日才送', async () => {
@@ -286,7 +288,7 @@ describe('TodayTasks.vue', () => {
 
     await saveExternalForm(render());
 
-    const body = saveTaskFieldsSpy.mock.calls[0]![1] as Record<string, unknown>;
+    const body = saveTaskFieldsSpy.mock.calls[0]![2] as Record<string, unknown>;
     expect(body).not.toHaveProperty('due_date');
     expect(body.duration).toBe(90);
 
@@ -299,63 +301,22 @@ describe('TodayTasks.vue', () => {
 
     expect(saveTaskFieldsSpy).toHaveBeenCalledWith(
       'jira:1',
+      'jira:1',
       expect.objectContaining({ due_date: new Date('2026-11-25T12:00+08:00').toISOString() }),
     );
   });
 
-  it('外部平台任務沒有 calendar_event_id：儲存成功後不重新排程', async () => {
-    tasksRef.value = [task({ id: 'github:1', source: 'github', ...OVERDUE })];
-    saveTaskFieldsSpy.mockResolvedValue(true);
-
-    await saveExternalForm(render());
-
-    expect(rescheduleTasksSpy).not.toHaveBeenCalled();
-    expect(toasts().map((t) => t.title)).toEqual(['儲存成功']);
-  });
-
-  it('AC31：外部平台任務表單儲存失敗 → 不呼叫重新排程', async () => {
+  it('issue-242-edit-scheduled AC15：外部項目表單儲存失敗（授權失效等，通知由儲存欄位那邊跳）→ 表單不關閉，不呼叫重新排程', async () => {
     tasksRef.value = [
       task({ id: 'github:1', source: 'github', calendar_event_id: 'e', ...OVERDUE }),
     ];
     saveTaskFieldsSpy.mockResolvedValue(false);
 
-    await saveExternalForm(render());
+    const wrapper = render();
+    await saveExternalForm(wrapper);
 
     expect(rescheduleTasksSpy).not.toHaveBeenCalled();
-  });
-
-  it('AC32b：外部平台任務表單儲存成功、重新排程回 500 → 只有一個通知，寫「已儲存，但重新排程失敗」與錯誤訊息', async () => {
-    tasksRef.value = [
-      task({ id: 'github:1', source: 'github', calendar_event_id: 'e', ...OVERDUE }),
-    ];
-    saveTaskFieldsSpy.mockResolvedValue(true);
-    rescheduleTasksSpy.mockResolvedValue({
-      kind: 'error',
-      message: '伺服器暫時發生錯誤',
-      failed: [],
-    });
-
-    await saveExternalForm(render());
-
-    expect(toasts()).toHaveLength(1);
-    expect(toasts()[0]).toMatchObject({
-      title: '已儲存，但重新排程失敗',
-      description: '伺服器暫時發生錯誤',
-    });
-  });
-
-  it('AC30：外部平台任務表單儲存成功、重新排程因授權失效失敗 → 一個通知，附重新連接按鈕', async () => {
-    tasksRef.value = [
-      task({ id: 'github:1', source: 'github', calendar_event_id: 'e', ...OVERDUE }),
-    ];
-    saveTaskFieldsSpy.mockResolvedValue(true);
-    rescheduleTasksSpy.mockResolvedValue({ kind: 'reauth', failed: [] });
-
-    await saveExternalForm(render());
-
-    expect(toasts()).toHaveLength(1);
-    expect(toasts()[0]!.title).toBe('已儲存，但需要重新連接 Google Calendar 才能重新排程');
-    expect(toasts()[0]!.actions).toHaveLength(1);
+    expect(wrapper.find('[data-testid="external-form"]').exists()).toBe(true);
   });
 
   it('AC34：按手動任務的「刪除」→ 呼叫既有的刪除流程（確認與連同 Google 日曆事件一起刪除由它負責），完成後重新抓清單', async () => {

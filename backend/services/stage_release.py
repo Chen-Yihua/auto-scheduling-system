@@ -1,5 +1,6 @@
 """
-在階段前面插入、或把前面的階段取消完成時，讓後面已排程、還沒完成的階段一起改回未排程。
+在階段前面插入、或把前面的階段取消完成時，讓後面已排程、還沒完成的階段一起改回未排程；
+要刪這個任務自己的 Google 事件時（docs/specs/issue-242-edit-scheduled.md）也走同一個順序。
 順序見 docs/specs/issue-256-stage-order.md 需求 4～9。
 """
 from typing import Awaitable, Callable, TypeVar
@@ -51,6 +52,7 @@ async def run_with_release(
     stage_shift: int = 0,
     id_prefix: str = "",
     already_done: Callable[[], Awaitable[T | None]] | None = None,
+    own_event_id: str | None = None,
 ) -> tuple[T, list[dict]]:
     """
     執行 write（在資料庫交易裡），並把後面已排程、還沒完成的階段改回未排程。回傳 (write 的結果, 改回未排程的階段)。
@@ -63,13 +65,16 @@ async def run_with_release(
     - stage_shift：write 寫入後後面階段的編號會加上的值（插入階段是 1）。
     - id_prefix：回傳的 task_id 前面加的字（組合 id 的來源前綴）。
     - already_done：拿到鎖之後先呼叫；回傳有值時直接當結果（重送的請求），不處理後面的階段。
+    - own_event_id：這個任務自己要一起刪的 Google 事件；刪在後面階段的事件之後。清掉自己的編號由 write 負責。
 
-    後面沒有還沒完成的階段時，不拿鎖、不呼叫 Google。否則照順序：拿排程鎖 → 重新讀、決定要改的階段
+    後面沒有還沒完成的階段時，不拿鎖，只刪自己的事件（有的話）。否則照順序：拿排程鎖 → 重新讀、決定要改的階段
     → 刪 Google 事件 → 交易裡比對、寫入、清編號。刪 Google 失敗時不寫入資料庫。
     """
     if not release or parent_id is None or not any(
         _is_open(s) for s in later_of(await manual_task_crud.get_subtasks(parent_id, user_id))
     ):
+        if own_event_id:
+            await delete_calendar_events(user_id, [own_event_id])
         return await database.run_transaction(write), []
 
     async with schedule_lock(user_id):
@@ -79,8 +84,9 @@ async def run_with_release(
             s for s in later_of(await manual_task_crud.get_subtasks(parent_id, user_id))
             if _is_open(s) and s.get("calendar_event_id")
         ]
-        if before:
-            await delete_calendar_events(user_id, [s["calendar_event_id"] for s in before])
+        to_delete = [s["calendar_event_id"] for s in before] + ([own_event_id] if own_event_id else [])
+        if to_delete:
+            await delete_calendar_events(user_id, to_delete)
 
         async def write_and_clear(session: AsyncClientSession) -> tuple[T, list[dict]]:
             current = later_of(await manual_task_crud.get_subtasks(parent_id, user_id, session))

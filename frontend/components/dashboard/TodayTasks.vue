@@ -6,7 +6,7 @@ import { useTaskForm } from '~/composables/useTaskForm';
 import { useGoogleCalendarAuth } from '~/composables/useGoogleCalendarAuth';
 import { toDatetimeLocal } from '~/utils/datetimeLocal';
 import { buildTodayView, type TodayLabel, type TodayRow } from '~/utils/todayTasks';
-import { afterSaveRescheduleToast, batchRescheduleToast } from '~/utils/rescheduleToasts';
+import { batchRescheduleToast } from '~/utils/rescheduleToasts';
 import type { SchedulableTask } from '~/types/schedulableTask';
 
 const toast = useToast();
@@ -64,7 +64,7 @@ function rawManualTask(task: SchedulableTask) {
 function onEdit(task: SchedulableTask) {
   if (task.source === 'manual') {
     const manual = rawManualTask(task);
-    if (manual) startEditTask(manual, { fromToday: true });
+    if (manual) startEditTask(manual);
     return;
   }
   externalTask.value = task;
@@ -72,6 +72,18 @@ function onEdit(task: SchedulableTask) {
   initialExternalDue.value = externalDue.value;
   externalDuration.value = task.duration ?? '';
 }
+
+// 已排程的外部項目改了截止日期或時長：儲存後會改回未排程（需求 15）。清空欄位不算改了
+const externalWillReschedule = computed(() => {
+  const task = externalTask.value;
+  if (!task?.calendar_event_id) return false;
+  const toTime = (v: string) => (v ? new Date(v).getTime() : null);
+  const dueChanged =
+    externalDue.value !== '' && toTime(externalDue.value) !== toTime(initialExternalDue.value);
+  const durationChanged =
+    externalDuration.value !== '' && Number(externalDuration.value) !== (task.duration ?? null);
+  return dueChanged || durationChanged;
+});
 
 function closeExternal() {
   externalTask.value = null;
@@ -90,16 +102,8 @@ async function saveExternal() {
     if (toTime(externalDue.value) !== toTime(initialExternalDue.value)) {
       body.due_date = externalDue.value ? new Date(externalDue.value).toISOString() : null;
     }
-    const saved = await saveTaskFields(task.id, body);
-    if (!saved) return;
-    // 儲存成功才重新排程：儲存失敗時 Google 日曆上的事件不會先被刪掉
-    if (task.calendar_event_id) {
-      toast.add(afterSaveRescheduleToast(task.id, await rescheduleTasks([task.id]), reauthToast));
-    } else {
-      toast.add({ title: '儲存成功', color: 'success', icon: 'i-lucide-check' });
-      await fetchSchedulableTasks();
-    }
-    closeExternal();
+    // 通知與重新載入清單由 saveTaskFields 負責；失敗時表單不關閉
+    if (await saveTaskFields(task.id, task.title, body)) closeExternal();
   } finally {
     externalSaving.value = false;
   }
@@ -144,7 +148,7 @@ async function batchReschedule() {
           <h2 class="text-xl font-semibold text-highlighted">修改任務</h2>
           <p class="text-sm text-toned">{{ externalTask.title }}</p>
           <div
-            v-if="externalTask.calendar_event_id"
+            v-if="externalWillReschedule"
             data-testid="reschedule-note"
             class="flex items-start gap-2 rounded-lg bg-warning/10 text-warning text-sm px-4 py-3"
           >

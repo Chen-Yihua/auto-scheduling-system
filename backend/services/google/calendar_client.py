@@ -134,6 +134,16 @@ async def get_calendar_event(access_token: str, calendar_id: str, event_id: str)
     return res.json()
 
 
+async def patch_calendar_event_summary(
+    access_token: str, calendar_id: str, event_id: str, summary: str, *, budget: RetryBudget | None = None
+) -> None:
+    """只更新事件的標題，時段與其他欄位不變。重試規則同其他呼叫。"""
+    res, _ = await _send(
+        "PATCH", api_urls.event_url(calendar_id, event_id), access_token, json={"summary": summary}, budget=budget
+    )
+    res.raise_for_status()
+
+
 async def delete_calendar_event(
     access_token: str, calendar_id: str, event_id: str, *, budget: RetryBudget | None = None
 ) -> None:

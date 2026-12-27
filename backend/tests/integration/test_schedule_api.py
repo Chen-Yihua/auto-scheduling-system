@@ -220,44 +220,32 @@ async def test_reorder_schedule_tasks_success(monkeypatch, logged_in_user):
 
 
 @pytest.mark.asyncio
-async def test_update_schedule_task_fields_success(monkeypatch, logged_in_user):
-    """PATCH /schedule/tasks/fields：含斜線和問號的 Moodle id 放在 body 也能正確處理。"""
-    captured = {}
-
-    async def mock_update(user_id, task_id, data):
-        captured["task_id"] = task_id
-        captured["data"] = data
-
-    monkeypatch.setattr(schedule_router, "update_scheduling_fields", mock_update)
+async def test_update_schedule_task_fields_success(logged_in_user):
+    """PATCH /schedule/tasks/fields：含斜線和問號的 Moodle id 放在 body 也能正確處理；項目還沒排程時 released 是 false（issue-242-edit-scheduled R7）。"""
+    moodle_id = "https://moodle.nccu.edu.tw/mod/assign/view.php?id=1"
+    await db.moodle_assignments.insert_one({"id": moodle_id, "user_id": USER, "platform_title": "作業"})
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
-        res = await ac.patch(
-            "/schedule/tasks/fields",
-            json={"task_id": "moodle:https://moodle.nccu.edu.tw/mod/assign/view.php?id=1", "duration": 60},
-        )
+        res = await ac.patch("/schedule/tasks/fields", json={"task_id": f"moodle:{moodle_id}", "duration": 60})
 
     assert res.status_code == status.HTTP_200_OK
-    assert captured["task_id"] == "moodle:https://moodle.nccu.edu.tw/mod/assign/view.php?id=1"
-    assert captured["data"] == {"duration": 60}
+    assert res.json()["task_id"] == f"moodle:{moodle_id}" and res.json()["released"] is False
+    assert (await db.moodle_assignments.find_one({"id": moodle_id}))["duration"] == 60
 
 
 @pytest.mark.asyncio
-async def test_update_schedule_task_done_success(monkeypatch, logged_in_user):
-    """PATCH /schedule/tasks/done：使用者手動標記完成／取消完成。"""
-    captured = {}
-
-    async def mock_set_done(user_id, task_id, done):
-        captured["task_id"] = task_id
-        captured["done"] = done
-
-    monkeypatch.setattr(schedule_router, "set_done", mock_set_done)
+async def test_update_schedule_task_done_success(logged_in_user):
+    """PATCH /schedule/tasks/done：使用者手動標記完成／取消完成；項目沒有事件編號時 released、event_removed 都是 false（issue-242-edit-scheduled R5）。"""
+    await db.github_issues.insert_one({"id": 42, "user_id": USER, "platform_title": "G", "platform_status": "open"})
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
         res = await ac.patch("/schedule/tasks/done", json={"task_id": "github:42", "done": True})
 
     assert res.status_code == status.HTTP_200_OK
-    assert captured == {"task_id": "github:42", "done": True}
-    assert res.json() == {"task_id": "github:42", "done": True, "released_stages": []}
+    assert res.json() == {
+        "task_id": "github:42", "done": True, "released": False, "event_removed": False, "released_stages": [],
+    }
+    assert (await db.github_issues.find_one({"id": 42}))["done"] is True
 
 
 # ---------- 外部 id 不存在、格式錯誤（AC8）----------
@@ -1570,20 +1558,6 @@ async def test_issue_256_stage_order_ac4_unmarking_done_leaves_done_and_unschedu
 
 
 @pytest.mark.asyncio
-async def test_issue_256_stage_order_ac5_unmarking_done_releases_nothing_when_the_stage_has_an_event_or_nothing_is_scheduled_after(google, logged_in_user):
-    """issue-256-stage-order AC5：取消完成的階段還有事件編號 → 成功，不呼叫 Google，其他階段不變，released_stages 是空的；標記完成也一樣。"""
-    await stage_fakes.seed_stages(("done", "ev-1"), ("todo", "ev-2"))
-
-    with_event = await _patch_done("s1", False)
-    marked_done = await _patch_done("s2", True)
-
-    assert with_event.json()["released_stages"] == [] and marked_done.json()["released_stages"] == []
-    assert google.deleted == []
-    assert await stage_fakes.event_ids("s1") == ["ev-1"]
-    assert (await stage_fakes.stage_doc("s2"))["status"] == "Done"
-
-
-@pytest.mark.asyncio
 async def test_issue_256_stage_order_ac7_unmarking_done_fails_without_writing_when_google_keeps_returning_503(google_http_503, logged_in_user):
     """issue-256-stage-order AC7：Google 刪除每次都回 503（含自動重試）→ PATCH 回 Google 的錯誤（502），階段仍是 Done，後面的階段保留事件編號。"""
     await stage_fakes.seed_stages(("done", None), ("todo", "ev-2"))
@@ -1609,3 +1583,202 @@ async def test_issue_256_stage_order_ac8_unmarking_done_is_rejected_while_the_sc
     assert (await stage_fakes.stage_doc("s1"))["status"] == "Done"
     assert only_done_after.status_code == status.HTTP_200_OK
     assert google.deleted == []
+
+
+# ---------- issue-242-edit-scheduled：用 fields、done 修改已排程的項目，Google 日曆與排程跟著更新 ----------
+
+from core.errors import ReauthRequiredError
+from crud.schedulable_items import get_all_schedulable_items
+from tests.integration import scheduled_edit_fakes as edit
+
+
+async def _patch_fields(task_id, **fields):
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        return await ac.patch("/schedule/tasks/fields", json={"task_id": task_id, **fields})
+
+
+def _unscheduled(doc):
+    return doc["calendar_event_id"] is None and doc["scheduled_start"] is None and doc["scheduled_end"] is None
+
+
+@pytest.mark.asyncio
+async def test_issue_242_edit_scheduled_ac1_fields_on_a_scheduled_external_item_due_date_unschedules_it(google, logged_in_user):
+    """issue-242-edit-scheduled AC1：已排程的外部項目，PATCH /schedule/tasks/fields 改 due_date → 200，released 是 true；事件刪除；欄位更新；事件編號與排程時段是 null。"""
+    await edit.seed_external(db.github_issues, 1)
+
+    res = await _patch_fields("github:1", due_date="2031-01-01T00:00:00Z")
+
+    assert res.status_code == status.HTTP_200_OK, res.text
+    assert res.json()["released"] is True
+    assert google.deleted == [["ev-1"]]
+    doc = await db.github_issues.find_one({"id": 1})
+    assert doc["due_date"] is not None and _unscheduled(doc)
+
+
+@pytest.mark.asyncio
+async def test_issue_242_edit_scheduled_ac1_fields_on_a_scheduled_external_item_duration_unschedules_it(google, logged_in_user):
+    """issue-242-edit-scheduled AC1：已排程的外部項目，PATCH /schedule/tasks/fields 改 duration → 200，released 是 true；事件刪除；時長更新；事件編號是 null。"""
+    await edit.seed_external(db.jira_issues, "100")
+
+    res = await _patch_fields("jira:100", duration=120)
+
+    assert res.status_code == status.HTTP_200_OK and res.json()["released"] is True
+    assert google.deleted == [["ev-1"]]
+    doc = await db.jira_issues.find_one({"id": "100"})
+    assert doc["duration"] == 120 and _unscheduled(doc)
+
+
+@pytest.mark.asyncio
+async def test_issue_242_edit_scheduled_ac1_fields_on_a_scheduled_manual_task_unschedules_it(google, logged_in_user):
+    """issue-242-edit-scheduled AC1：已排程的手動任務，PATCH /schedule/tasks/fields 改 duration → 200，released 是 true；事件刪除；事件編號與排程時段是 null。"""
+    await edit.seed_task("x")
+
+    res = await _patch_fields("manual:x", duration=180)
+
+    assert res.status_code == status.HTTP_200_OK and res.json()["released"] is True
+    assert google.deleted == [["ev-1"]]
+    doc = await edit.doc("x")
+    assert doc["duration"] == 180 and _unscheduled(doc)
+
+
+@pytest.mark.asyncio
+async def test_issue_242_edit_scheduled_ac2_fields_with_the_platform_due_date_do_not_count_as_a_change(google, logged_in_user):
+    """issue-242-edit-scheduled AC2：外部項目沒有 due_date，送和 platform_due_date 同一個時間點的 due_date → released 是 false；沒有呼叫 Google；事件編號不變。"""
+    platform_due = datetime(2031, 1, 1, 8, 0, tzinfo=timezone.utc)
+    await edit.seed_external(db.github_issues, 1, platform_due_date=platform_due)
+
+    res = await _patch_fields("github:1", due_date="2031-01-01T16:00:00+08:00")
+
+    assert res.status_code == status.HTTP_200_OK, res.text
+    assert res.json()["released"] is False
+    assert google.deleted == []
+    assert (await db.github_issues.find_one({"id": 1}))["calendar_event_id"] == "ev-1"
+
+
+@pytest.mark.parametrize("collection, item_id, composite", [
+    ("manual", "x", "manual:x"), ("github", 1, "github:1"),
+], ids=["manual", "external"])
+@pytest.mark.asyncio
+async def test_issue_242_edit_scheduled_ac8_marking_done_before_the_event_starts_removes_the_event(google, logged_in_user, collection, item_id, composite):
+    """issue-242-edit-scheduled AC8：已排程、scheduled_start 在明天的手動任務與外部項目，PATCH /schedule/tasks/done 標成完成 → 事件刪除；event_removed 是 true；事件編號是 null。"""
+    if collection == "manual":
+        await edit.seed_task(item_id)
+    else:
+        await edit.seed_external(db.github_issues, item_id)
+
+    res = await _patch_done_composite(composite, True)
+
+    assert res.status_code == status.HTTP_200_OK, res.text
+    assert res.json()["event_removed"] is True and res.json()["released"] is False
+    assert google.deleted == [["ev-1"]]
+    doc = await edit.doc(item_id) if collection == "manual" else await db.github_issues.find_one({"id": item_id})
+    assert _unscheduled(doc)
+
+
+async def _patch_done_composite(composite_id, done):
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        return await ac.patch("/schedule/tasks/done", json={"task_id": composite_id, "done": done})
+
+
+@pytest.mark.asyncio
+async def test_issue_242_edit_scheduled_ac9_marking_done_after_the_event_started_keeps_the_event(google, logged_in_user):
+    """issue-242-edit-scheduled AC9：scheduled_start 在昨天的手動任務，PATCH /schedule/tasks/done 標成完成 → 不呼叫 Google；event_removed 是 false；事件編號不變。"""
+    await edit.seed_task("x", start=datetime.now(timezone.utc) - timedelta(days=1))
+
+    res = await _patch_done_composite("manual:x", True)
+
+    assert res.status_code == status.HTTP_200_OK and res.json()["event_removed"] is False
+    assert google.deleted == []
+    doc = await edit.doc("x")
+    assert doc["status"] == "Done" and doc["calendar_event_id"] == "ev-1"
+
+
+@pytest.mark.parametrize("collection, item_id, composite", [
+    ("manual", "x", "manual:x"), ("github", 1, "github:1"),
+], ids=["manual", "external-user-marked"])
+@pytest.mark.asyncio
+async def test_issue_242_edit_scheduled_ac12_unmarking_done_on_an_item_that_still_has_an_event_unschedules_it(google, logged_in_user, collection, item_id, composite):
+    """issue-242-edit-scheduled AC12：已完成、有事件編號的手動任務與外部項目（只有使用者標記完成），各自取消完成 → 事件刪除；released 是 true；事件編號是 null；項目是未完成。"""
+    if collection == "manual":
+        await edit.seed_task(item_id, status="Done")
+    else:
+        await edit.seed_external(db.github_issues, item_id, done=True)
+
+    res = await _patch_done_composite(composite, False)
+
+    assert res.status_code == status.HTTP_200_OK, res.text
+    assert res.json()["released"] is True
+    assert google.deleted == [["ev-1"]]
+    if collection == "manual":
+        doc = await edit.doc(item_id)
+        assert doc["status"] == "To Do"
+    else:
+        doc = await db.github_issues.find_one({"id": item_id})
+        assert doc["done"] is False
+    assert _unscheduled(doc)
+
+
+@pytest.mark.asyncio
+async def test_issue_242_edit_scheduled_ac13_unmarking_done_while_the_platform_reports_done_keeps_everything(google, logged_in_user):
+    """issue-242-edit-scheduled AC13：外部項目平台回報完成、使用者也標記完成、有事件編號，取消完成 → 200；不呼叫 Google；released 是 false；事件編號不變；項目仍是已完成。"""
+    await edit.seed_external(db.github_issues, 1, done=True, platform_status="closed")
+
+    res = await _patch_done_composite("github:1", False)
+
+    assert res.status_code == status.HTTP_200_OK, res.text
+    assert res.json()["released"] is False
+    assert google.deleted == []
+    assert (await db.github_issues.find_one({"id": 1}))["calendar_event_id"] == "ev-1"
+    items = {item["id"]: item for item in await get_all_schedulable_items(USER)}
+    assert items["github:1"]["status"] == "Done"
+
+
+@pytest.mark.asyncio
+async def test_issue_242_edit_scheduled_ac15_marking_done_with_google_reauth_required_leaves_the_item_unchanged(google, logged_in_user):
+    """issue-242-edit-scheduled AC15：PATCH /schedule/tasks/done 標成完成（scheduled_start 在明天），Google 刪除回 401 → 409 REAUTH_REQUIRED；項目仍未完成，事件編號不變。"""
+    google.error = ReauthRequiredError("請重新連接")
+    await edit.seed_task("x")
+
+    res = await _patch_done_composite("manual:x", True)
+
+    assert res.status_code == 409 and res.json()["error_code"] == "REAUTH_REQUIRED"
+    doc = await edit.doc("x")
+    assert doc["status"] == "To Do" and doc["calendar_event_id"] == "ev-1"
+
+
+@pytest.mark.parametrize("collection, item_id, composite", [
+    ("manual", "x", "manual:x"), ("github", 1, "github:1"),
+], ids=["manual", "external"])
+@pytest.mark.asyncio
+async def test_issue_242_edit_scheduled_r5_done_and_undone_without_an_event_never_call_google(google, logged_in_user, collection, item_id, composite):
+    """issue-242-edit-scheduled R5：沒有事件編號的手動任務與外部項目，PATCH /schedule/tasks/done 標記完成、再取消完成 → 都回 200；沒有呼叫 Google；released、event_removed 都是 false。"""
+    if collection == "manual":
+        await edit.seed_task(item_id, event_id=None)
+    else:
+        await edit.seed_external(db.github_issues, item_id, event_id=None)
+
+    marked = await _patch_done_composite(composite, True)
+    unmarked = await _patch_done_composite(composite, False)
+
+    for res in (marked, unmarked):
+        assert res.status_code == status.HTTP_200_OK, res.text
+        assert res.json()["released"] is False and res.json()["event_removed"] is False
+    assert google.deleted == []
+
+
+@pytest.mark.parametrize("composite, item_id", [("manual:x", "x"), ("github:1", 1)], ids=["manual", "external"])
+@pytest.mark.asyncio
+async def test_issue_242_edit_scheduled_r7_fields_without_an_event_never_call_google(google, logged_in_user, composite, item_id):
+    """issue-242-edit-scheduled R7：沒有事件編號的手動任務與外部項目，PATCH /schedule/tasks/fields 改時長與截止日期 → 200；欄位已更新；沒有呼叫 Google；released 是 false。"""
+    if composite.startswith("manual"):
+        await edit.seed_task(item_id, event_id=None)
+    else:
+        await edit.seed_external(db.github_issues, item_id, event_id=None)
+
+    res = await _patch_fields(composite, duration=120, due_date="2031-01-01T00:00:00Z")
+
+    assert res.status_code == status.HTTP_200_OK, res.text
+    assert res.json()["released"] is False
+    assert google.deleted == []
+    doc = await edit.doc(item_id) if composite.startswith("manual") else await db.github_issues.find_one({"id": item_id})
+    assert doc["duration"] == 120 and doc["due_date"] is not None

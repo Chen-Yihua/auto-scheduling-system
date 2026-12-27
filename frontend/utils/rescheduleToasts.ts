@@ -7,36 +7,53 @@ export type RescheduleOutcome =
   | { kind: 'reauth'; failed: [] }
   | { kind: 'error'; message?: string; failed: [] };
 
-type ReauthToast = { actions: { label: string; onClick: () => void }[] };
-
 // 多行說明要搭配 whitespace-pre-line 才會分行
 export const MULTILINE_TOAST_UI = { description: 'whitespace-pre-line' };
 
-// 儲存表單之後重新排程這一個任務：只跳一個通知
-export function afterSaveRescheduleToast(
-  taskId: string,
-  outcome: RescheduleOutcome,
-  reauth: () => ReauthToast,
+// 儲存、按完成按鈕後，依後端回應決定要跳的通知；回傳 undefined 代表沒有特別的事，由呼叫端用現有的通知
+export function scheduledChangeToast(
+  title: string,
+  res: {
+    released?: boolean;
+    event_removed?: boolean;
+    released_stages?: ReleasedStage[];
+    calendar_title_updated?: boolean | null;
+  },
 ) {
-  if (outcome.kind === 'reauth') {
+  if (res.released) {
+    const stages = res.released_stages ?? [];
     return {
-      title: '已儲存，但需要重新連接 Google Calendar 才能重新排程',
+      title: `「${title}」已改回未排程，請重新產生排程建議`,
+      description: stages.length
+        ? ['後面的階段也已改回未排程', ...stages.map((s) => `階段 ${s.stage}：${s.title}`)].join(
+            '\n',
+          )
+        : undefined,
       color: 'warning' as const,
       icon: 'i-lucide-alert-triangle',
-      actions: reauth().actions,
+      ui: MULTILINE_TOAST_UI,
     };
   }
-  const failure = outcome.failed.find((f) => f.task_id === taskId);
-  if (outcome.kind === 'error' || failure) {
+  if (res.event_removed) {
     return {
-      title: '已儲存，但重新排程失敗',
-      description: outcome.kind === 'error' ? outcome.message : failure?.reason,
+      title: `「${title}」已完成，已從 Google 日曆移除`,
+      color: 'success' as const,
+      icon: 'i-lucide-check',
+    };
+  }
+  if (res.calendar_title_updated === false) {
+    return {
+      title: '已儲存，但 Google 日曆上的標題沒有更新成功',
       color: 'warning' as const,
       icon: 'i-lucide-alert-triangle',
     };
   }
-  return { title: '儲存成功', color: 'success' as const, icon: 'i-lucide-check' };
+  return undefined;
 }
+
+// 改回未排程或移除了 Google 事件：清單與日曆都要重新載入
+export const changedSchedule = (res: { released?: boolean; event_removed?: boolean }) =>
+  !!res.released || !!res.event_removed;
 
 // 批次重新排程結束後的通知。reauth 是既有的重新連接提示；titleOf 用任務 id 找名稱
 export function batchRescheduleToast(

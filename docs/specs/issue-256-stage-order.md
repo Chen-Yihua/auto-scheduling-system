@@ -1,7 +1,7 @@
 # 前面的階段改回未排程時，後面已排程的階段一起改回未排程
 
 - issue：[#256](https://github.com/Chen-Yihua/auto-scheduling-system/issues/256)
-- 狀態：已核准
+- 狀態：部分被 [修改已排程的任務後，Google 日曆與排程跟著更新](issue-242-edit-scheduled.md) 取代（AC5、AC8 裡「取消完成的階段還有事件編號」的情況、R6）
 - 等級：高風險（要刪 Google 日曆事件、清事件編號，屬於和外部系統同步的一致性）
 - 規格審查：有
 - PR：#259

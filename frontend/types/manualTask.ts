@@ -16,6 +16,8 @@ export interface Task {
   sort_order?: number | null;
   // 有值代表已寫入行事曆，不再參與排程
   calendar_event_id?: string | null;
+  // 確認排程時存下的事件開始時間；使用者在 Google 上拖動事件不會更新，這個欄位上線前排進日曆的任務沒有值
+  scheduled_start?: string | null;
   // 變成 Done 的時間，由後端寫入
   completed_at?: string | null;
   // 階段任務：子任務有 parent_id、stage（從 1 開始），主任務有 is_parent 和 progress
@@ -57,4 +59,10 @@ export interface ReleasedStage {
 // 對應後端 ManualTaskUpdatedOut：修改任務的回應
 export interface TaskUpdated extends Task {
   released_stages?: ReleasedStage[];
+  // 這個任務的 Google 事件已刪除、改回未排程
+  released?: boolean;
+  // 改成完成時移除了 Google 事件
+  event_removed?: boolean;
+  // 只改標題時，Google 事件的標題是否更新成功；沒有更新標題時是 null
+  calendar_title_updated?: boolean | null;
 }

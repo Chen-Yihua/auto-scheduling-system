@@ -6,6 +6,7 @@ import type { Component } from 'vue';
 
 import TaskEditModal from '~/components/tasks/TaskEditModal.vue';
 import TodayTasks from '~/components/dashboard/TodayTasks.vue';
+import { fromDate, getLocalTimeZone } from '@internationalized/date';
 import { useTaskForm } from '~/composables/useTaskForm';
 
 enableAutoUnmount(afterEach);
@@ -124,25 +125,114 @@ describe('TaskEditModal.vue', () => {
     onCancel();
   });
 
-  it('schedule-wizard-empty AC27：從今日卡片打開有 calendar_event_id 的任務，表單上方顯示會移除時段的說明；沒有編號、或從別處打開時不顯示', async () => {
+  // ---------- issue-242-edit-scheduled 需求 15：表單上方的提示 ----------
+  const NOTE = '[data-testid="reschedule-note"]';
+  const RELEASE_NOTE = '任務回到排程清單';
+  const REMOVE_NOTE = '儲存後會從 Google 日曆移除這個任務的時段';
+  const scheduled = (extra: Record<string, unknown> = {}) => ({
+    ...fullTask('ev-1'),
+    duration: 60,
+    due_date: '2030-01-10T04:00:00Z',
+    scheduled_start: new Date(Date.now() + 86_400_000).toISOString(),
+    ...extra,
+  });
+
+  async function openEdit(task: Record<string, unknown>) {
     const wrapper = shallowMount(TaskEditModal, { global: { stubs: uiStubs } });
     await flushPromises();
-    const { startEditTask } = useTaskForm();
-
-    startEditTask(fullTask('ev-1'), { fromToday: true });
+    const ctx = useTaskForm();
+    ctx.startEditTask(task as never);
     await flushPromises();
-    expect(wrapper.find('[data-testid="reschedule-note"]').text()).toContain(
-      '儲存後會從 Google 日曆移除這個任務的時段',
+    return { wrapper, ctx };
+  }
+
+  it('issue-242-edit-scheduled AC17：打開未完成、已排程的任務，一開始沒有提示；改了時長、截止日期、優先序、To Do → In Progress 任一個才出現，改回原值消失；只改標題或描述、清空截止日期時沒有', async () => {
+    const { wrapper, ctx } = await openEdit(scheduled());
+    const noteText = () => (wrapper.find(NOTE).exists() ? wrapper.find(NOTE).text() : null);
+    expect(noteText()).toBeNull();
+
+    ctx.state.duration = 90;
+    await flushPromises();
+    expect(noteText()).toContain(RELEASE_NOTE);
+    ctx.state.duration = 60;
+    await flushPromises();
+    expect(noteText()).toBeNull();
+
+    ctx.modelValue.value = fromDate(new Date('2030-02-01T04:00:00Z'), getLocalTimeZone());
+    await flushPromises();
+    expect(noteText()).toContain(RELEASE_NOTE);
+    ctx.modelValue.value = fromDate(new Date('2030-01-10T04:00:00Z'), getLocalTimeZone());
+    await flushPromises();
+    expect(noteText()).toBeNull();
+
+    ctx.state.priority = 'High';
+    await flushPromises();
+    expect(noteText()).toContain(RELEASE_NOTE);
+    ctx.state.priority = 'Low';
+    await flushPromises();
+    expect(noteText()).toBeNull();
+
+    ctx.state.status = 'In Progress';
+    await flushPromises();
+    expect(noteText()).toContain(RELEASE_NOTE);
+    ctx.state.status = 'To Do';
+    await flushPromises();
+    expect(noteText()).toBeNull();
+
+    ctx.state.title = '新標題';
+    ctx.state.description = '新描述';
+    ctx.modelValue.value = null;
+    await flushPromises();
+    expect(noteText()).toBeNull();
+    ctx.onCancel();
+  });
+
+  it('issue-242-edit-scheduled AC18：未完成、已排程的任務把狀態改成 Done：scheduled_start 在明天時顯示「儲存後會從 Google 日曆移除這個任務的時段」；已經過了、沒有這個值時不顯示，同時改了時長也一樣不顯示', async () => {
+    const cases = [
+      { start: new Date(Date.now() + 86_400_000).toISOString(), shows: true },
+      { start: new Date(Date.now() - 3_600_000).toISOString(), shows: false },
+      { start: null, shows: false },
+    ];
+    for (const { start, shows } of cases) {
+      const { wrapper, ctx } = await openEdit(scheduled({ scheduled_start: start }));
+      ctx.state.status = 'Done';
+      await flushPromises();
+      if (shows) expect(wrapper.find(NOTE).text()).toBe(REMOVE_NOTE);
+      else expect(wrapper.find(NOTE).exists()).toBe(false);
+      ctx.onCancel();
+    }
+
+    const { wrapper, ctx } = await openEdit(
+      scheduled({ scheduled_start: new Date(Date.now() - 3_600_000).toISOString() }),
     );
-    expect(wrapper.find('[data-testid="reschedule-note"]').text()).toContain('任務回到排程清單');
-
-    startEditTask(fullTask(null), { fromToday: true });
+    ctx.state.status = 'Done';
+    ctx.state.duration = 90;
     await flushPromises();
-    expect(wrapper.find('[data-testid="reschedule-note"]').exists()).toBe(false);
+    expect(wrapper.find(NOTE).exists()).toBe(false);
+    ctx.onCancel();
+  });
 
-    startEditTask(fullTask('ev-1'));
+  it('issue-242-edit-scheduled AC19：打開已完成、還有事件編號的任務：只改標題不顯示；把狀態改成 To Do 顯示「…任務回到排程清單。」', async () => {
+    const { wrapper, ctx } = await openEdit(scheduled({ status: 'Done' }));
+
+    ctx.state.title = '新標題';
     await flushPromises();
-    expect(wrapper.find('[data-testid="reschedule-note"]').exists()).toBe(false);
+    expect(wrapper.find(NOTE).exists()).toBe(false);
+
+    ctx.state.status = 'To Do';
+    await flushPromises();
+    expect(wrapper.find(NOTE).text()).toContain(RELEASE_NOTE);
+    ctx.onCancel();
+  });
+
+  it('issue-242-edit-scheduled AC17：沒有事件編號的任務改了時長也不顯示提示', async () => {
+    const { wrapper, ctx } = await openEdit(scheduled({ calendar_event_id: null }));
+
+    ctx.state.duration = 90;
+    await flushPromises();
+
+    expect(wrapper.find(NOTE).exists()).toBe(false);
+    ctx.onCancel();
   });
 
   it('issue-178 AC8：視窗掛載後讀取 all_tasks，今日卡片按手動任務的「修改」，視窗打開並帶入那筆任務的資料', async () => {

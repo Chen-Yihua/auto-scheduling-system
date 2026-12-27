@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { ref } from 'vue';
 
 import { useSchedulableTasks } from '~/composables/useSchedulableTasks';
 import type { SchedulableTask } from '~/types/schedulableTask';
@@ -20,6 +21,9 @@ vi.stubGlobal('useToast', () => toastSpy);
 vi.stubGlobal('useRuntimeConfig', () => ({
   public: { apiBaseUrl: 'http://api' },
 }));
+
+// useGoogleCalendarAuth 用到 Nuxt 的 useState
+vi.stubGlobal('useState', (_key: string, init: () => unknown) => ref(init()));
 
 let fetchSpy = vi.fn();
 vi.stubGlobal('$fetch', (...args: unknown[]) => fetchSpy(...args));
@@ -112,25 +116,63 @@ describe('useSchedulableTasks composable', () => {
     expect(outcome.kind).toBe('reauth');
   });
 
-  it('saveTaskFields 呼叫 PATCH /schedule/tasks/fields；失敗時跳通知並回傳 false', async () => {
+  it('saveTaskFields 呼叫 PATCH /schedule/tasks/fields；成功跳「儲存成功」並重新抓清單，失敗時跳通知並回傳 false', async () => {
     const ctx = useSchedulableTasks();
-    fetchSpy.mockResolvedValueOnce(undefined);
+    fetchSpy.mockResolvedValueOnce({ task_id: 'github:1', updated: true, released: false });
+    fetchSpy.mockResolvedValueOnce([]);
     expect(
-      await ctx.saveTaskFields('github:1', { due_date: '2026-11-30T00:00:00Z', duration: 45 }),
+      await ctx.saveTaskFields('github:1', '外部項目', {
+        due_date: '2026-11-30T00:00:00Z',
+        duration: 45,
+      }),
     ).toBe(true);
-    expect(fetchSpy).toHaveBeenCalledWith(
+    expect(fetchSpy).toHaveBeenNthCalledWith(
+      1,
       'http://api/schedule/tasks/fields',
       expect.objectContaining({
         method: 'PATCH',
         body: { task_id: 'github:1', due_date: '2026-11-30T00:00:00Z', duration: 45 },
       }),
     );
+    expect(toastSpy.add).toHaveBeenCalledWith(expect.objectContaining({ title: '儲存成功' }));
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
 
     fetchSpy.mockRejectedValueOnce(new Error('boom'));
-    expect(await ctx.saveTaskFields('github:1', { due_date: null, duration: 45 })).toBe(false);
+    expect(await ctx.saveTaskFields('github:1', '外部項目', { due_date: null, duration: 45 })).toBe(
+      false,
+    );
     expect(toastSpy.add).toHaveBeenCalledWith(
       expect.objectContaining({ title: '儲存失敗', color: 'error' }),
     );
+  });
+
+  it('issue-242-edit-scheduled AC1：saveTaskFields 回 released: true → 只跳「〈標題〉已改回未排程」一個通知，只送一次儲存請求，重新抓清單並重新載入首頁日曆', async () => {
+    fetchSpy
+      .mockResolvedValueOnce({ task_id: 'github:1', updated: true, released: true })
+      .mockResolvedValueOnce([]);
+    const ctx = useSchedulableTasks();
+
+    expect(await ctx.saveTaskFields('github:1', '外部項目', { duration: 90 })).toBe(true);
+
+    expect(toastSpy.add).toHaveBeenCalledTimes(1);
+    expect(toastSpy.add).toHaveBeenCalledWith(
+      expect.objectContaining({ title: '「外部項目」已改回未排程，請重新產生排程建議' }),
+    );
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect(fetchSpy.mock.calls.map((c) => c[0])).not.toContain(
+      'http://api/schedule/tasks/reschedule',
+    );
+    expect(triggerCalendarReloadSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('issue-242-edit-scheduled AC15：saveTaskFields 回 409 REAUTH_REQUIRED → 跳附重新連接按鈕的通知，回傳 false（表單不關閉）', async () => {
+    fetchSpy.mockRejectedValueOnce(apiError('REAUTH_REQUIRED', '請重新連接'));
+    const ctx = useSchedulableTasks();
+
+    expect(await ctx.saveTaskFields('github:1', '外部項目', { duration: 90 })).toBe(false);
+
+    expect(toastSpy.add).toHaveBeenCalledTimes(1);
+    expect(toastSpy.add.mock.calls[0]![0].actions).toHaveLength(1);
   });
 
   it('fetchSchedulableTasks 呼叫 GET /schedule/tasks 並存進 state', async () => {
@@ -227,6 +269,53 @@ describe('useSchedulableTasks composable', () => {
     expect(toastSpy.add).not.toHaveBeenCalled();
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     expect(triggerCalendarReloadSpy).not.toHaveBeenCalled();
+  });
+
+  it('issue-242-edit-scheduled AC8：toggleDone 標成完成，回應 event_removed: true → 通知「〈標題〉已完成，已從 Google 日曆移除」，重新載入清單與日曆', async () => {
+    fetchSpy
+      .mockResolvedValueOnce({ task_id: 'manual:t1', done: true, event_removed: true })
+      .mockResolvedValueOnce([]);
+    const ctx = useSchedulableTasks();
+
+    await ctx.toggleDone(fakeTask({ id: 'manual:t1', title: '寫報告', status: 'To Do' }));
+
+    expect(toastSpy.add).toHaveBeenCalledTimes(1);
+    expect(toastSpy.add).toHaveBeenCalledWith(
+      expect.objectContaining({ title: '「寫報告」已完成，已從 Google 日曆移除' }),
+    );
+    expect(fetchSpy).toHaveBeenNthCalledWith(
+      2,
+      'http://api/schedule/tasks',
+      expect.objectContaining({ method: 'GET' }),
+    );
+    expect(triggerCalendarReloadSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('issue-242-edit-scheduled AC12：toggleDone 取消完成，回應 released: true → 通知「〈標題〉已改回未排程，請重新產生排程建議」，重新載入清單與日曆', async () => {
+    fetchSpy
+      .mockResolvedValueOnce({ task_id: 'manual:t1', done: false, released: true })
+      .mockResolvedValueOnce([]);
+    const ctx = useSchedulableTasks();
+
+    await ctx.toggleDone(fakeTask({ id: 'manual:t1', title: '寫報告', status: 'Done' }));
+
+    expect(toastSpy.add).toHaveBeenCalledTimes(1);
+    expect(toastSpy.add).toHaveBeenCalledWith(
+      expect.objectContaining({ title: '「寫報告」已改回未排程，請重新產生排程建議' }),
+    );
+    expect(triggerCalendarReloadSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('issue-242-edit-scheduled AC15：toggleDone 回 409 REAUTH_REQUIRED → 狀態還原，跳附重新連接按鈕的通知', async () => {
+    fetchSpy.mockRejectedValueOnce(apiError('REAUTH_REQUIRED', '請重新連接'));
+    const ctx = useSchedulableTasks();
+    const task = fakeTask({ id: 'manual:t1', status: 'To Do' });
+
+    await ctx.toggleDone(task);
+
+    expect(task.status).toBe('To Do');
+    expect(toastSpy.add).toHaveBeenCalledTimes(1);
+    expect(toastSpy.add.mock.calls[0]![0].actions).toHaveLength(1);
   });
 
   it('toggleDone 失敗時復原本地狀態並跳出錯誤 toast', async () => {

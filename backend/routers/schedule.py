@@ -4,10 +4,10 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, Request
 from core.errors import AppError, ConflictError, InvalidRequestError, NotFoundError
 from core.user_login import get_current_clerk_user
-from crud.manual_task import get_manual_task_by_id, get_subtasks, is_uncompleted_without_event, stages_after
+from crud.manual_task import get_manual_task_by_id, get_subtasks
 from platforms import PLATFORMS
 from routers.manual_task import _calendar_events_to_delete, _delete_task_records
-from services.stage_release import run_with_release
+from services.scheduled_edit import apply_change
 from services.google.calendar_service import (
     get_free_slots_for_user,
     create_calendar_events_for_scheduled_tasks,
@@ -31,6 +31,7 @@ from core.schedule_lock import schedule_lock as _schedule_lock
 from crud.schedulable_items import (
     INVALID_TASK_ID_DETAIL,
     SOURCE_MANUAL,
+    check_scheduling_fields,
     clear_calendar_event_id_for_composite,
     get_all_schedulable_items,
     get_external_calendar_event_id,
@@ -92,10 +93,32 @@ async def update_schedule_task_fields(
     body: ScheduleTaskFieldsUpdate,
     clerk_user: dict = Depends(get_current_clerk_user),
 ):
-    """調整單一項目的截止日期和所需時長。"""
+    """
+    調整單一項目的截止日期和所需時長。
+    項目已排程時，改了截止日期或所需時長會改回未排程（刪 Google 事件、清編號），階段的話後面已排程的階段一起改回未排程；
+    順序與規則見 services/scheduled_edit.py。
+    """
+    user_id = clerk_user["sub"]
     data = body.model_dump(exclude={"task_id"}, exclude_none=True)
-    await update_scheduling_fields(clerk_user["sub"], body.task_id, data)
-    return {"task_id": body.task_id, "updated": True}
+    if not data:
+        await update_scheduling_fields(user_id, body.task_id, data)
+        return {
+            "task_id": body.task_id, "updated": True, "released": False, "released_stages": [],
+            "calendar_title_updated": None,
+        }
+
+    async def check(task: dict, session):
+        if parse_composite_id(body.task_id)[0] == SOURCE_MANUAL:
+            await check_scheduling_fields(task, data, session)
+
+    async def apply(task: dict, session):
+        await update_scheduling_fields(user_id, body.task_id, data, session)
+
+    outcome = await apply_change(user_id, body.task_id, data, apply, check, id_prefix=f"{SOURCE_MANUAL}:")
+    return {
+        "task_id": body.task_id, "updated": True, "released": outcome.released,
+        "released_stages": outcome.released_stages, "calendar_title_updated": outcome.calendar_title_updated,
+    }
 
 
 @router.patch("/tasks/done")
@@ -104,26 +127,25 @@ async def update_schedule_task_done(
     clerk_user: dict = Depends(get_current_clerk_user),
 ):
     """
-    手動標記完成或取消完成。階段從已完成改成未完成、而且沒有事件編號時，後面已排程、還沒完成的階段
-    一起改回未排程（順序見 services/stage_release.py），released_stages 列出它們。
+    手動標記完成或取消完成。已排程的項目取消完成時改回未排程（刪 Google 事件、清編號），
+    階段的話後面已排程、還沒完成的階段一起改回未排程，released_stages 列出它們；
+    標記完成而且時段還沒開始時移除 Google 事件（event_removed）。順序與規則見 services/scheduled_edit.py。
     """
     user_id = clerk_user["sub"]
-    source, raw_id = parse_composite_id(body.task_id)
-    if source != SOURCE_MANUAL:
-        await set_done(user_id, body.task_id, body.done)
-        return {"task_id": body.task_id, "done": body.done, "released_stages": []}
+    source, _ = parse_composite_id(body.task_id)
+    if source == SOURCE_MANUAL:
+        changes = {"status": "Done" if body.done else "To Do"}
+    else:
+        changes = {"done": body.done}
 
-    task = await get_manual_task_by_id(raw_id, user_id)
-
-    async def write(session):
+    async def apply(task: dict, session):
         await set_done(user_id, body.task_id, body.done, session)
 
-    _, released = await run_with_release(
-        user_id, task.get("parent_id"), lambda stages: stages_after(stages, raw_id), write,
-        release=is_uncompleted_without_event(task, None if body.done else "To Do"),
-        id_prefix=f"{SOURCE_MANUAL}:",
-    )
-    return {"task_id": body.task_id, "done": body.done, "released_stages": released}
+    outcome = await apply_change(user_id, body.task_id, changes, apply, id_prefix=f"{SOURCE_MANUAL}:")
+    return {
+        "task_id": body.task_id, "done": body.done, "released": outcome.released,
+        "event_removed": outcome.event_removed, "released_stages": outcome.released_stages,
+    }
 
 
 def _previous_stage_event_ids(tasks: list[dict]) -> list[str]:

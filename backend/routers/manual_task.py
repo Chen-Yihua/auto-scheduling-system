@@ -6,7 +6,9 @@ from core import database
 from crud import manual_task as manual_task_crud
 from core.errors import ConflictError, InvalidRequestError
 from services.google.calendar_service import delete_calendar_events
+from services.scheduled_edit import apply_change
 from services.stage_release import run_with_release
+from crud.schedulable_items import SOURCE_MANUAL, make_composite_id
 from services.task_inference import infer_missing_subtask_fields, infer_missing_task_fields
 from schemas.manual_task import (
     MAX_SUBTASKS,
@@ -351,25 +353,22 @@ async def update_manual_task(
     """
     更新指定的任務，只能改自己的。主任務只能改標題、描述、截止日；
     主任務和子任務的修改都要符合階段之間的優先序與截止日限制。
-    階段從已完成改成未完成、而且沒有事件編號時，後面已排程、還沒完成的階段一起改回未排程
-    （順序見 services/stage_release.py），回應的 released_stages 列出它們。
+    已排程的任務改了所需時長、截止日期、優先序、To Do 與 In Progress 之間的狀態，或從已完成改成未完成時，
+    改回未排程（刪 Google 事件、清編號），階段的話後面已排程、還沒完成的階段一起改回未排程，
+    回應的 released_stages 列出它們；改成完成而且時段還沒開始時移除事件；只改標題時更新事件的標題。
+    規則與順序見 services/scheduled_edit.py、services/stage_release.py。
     """
     user_id = clerk_user["sub"]
     # exclude_none：沒帶的欄位保留原值，不被 None 覆蓋
     changes = taskInput.model_dump(exclude_none=True)
 
-    # 檢查要在刪 Google 事件前先做完；update 裡在交易內會再檢查一次
-    task = await manual_task_crud.get_manual_task_by_id(task_id, user_id)
-    if task.get("is_parent") and any(field in changes for field in manual_task_crud.PARENT_ONLY_FROM_SUBTASKS):
-        raise InvalidRequestError(manual_task_crud.PARENT_FIELDS_REJECTED)
-    await manual_task_crud.validate_task_change(task, changes)
-
-    async def update(session: AsyncClientSession):
-        task = await manual_task_crud.get_manual_task_by_id(task_id, user_id, session)
+    # 檢查刪 Google 事件前先做完；交易裡讀到新的內容時會再檢查一次
+    async def check(task: dict, session: AsyncClientSession | None) -> None:
         if task.get("is_parent") and any(field in changes for field in manual_task_crud.PARENT_ONLY_FROM_SUBTASKS):
             raise InvalidRequestError(manual_task_crud.PARENT_FIELDS_REJECTED)
         await manual_task_crud.validate_task_change(task, changes, session)
 
+    async def update(task: dict, session: AsyncClientSession):
         now = datetime.now(timezone.utc)
         fields = {**changes, "updated": now}
         if taskInput.status is not None:
@@ -378,11 +377,14 @@ async def update_manual_task(
             )
         return await manual_task_crud.update_stage_task(task, fields, session)
 
-    result, released = await run_with_release(
-        user_id, task.get("parent_id"), lambda stages: manual_task_crud.stages_after(stages, task_id), update,
-        release=manual_task_crud.is_uncompleted_without_event(task, taskInput.status),
-    )
-    return {**result, "released_stages": released}
+    outcome = await apply_change(user_id, make_composite_id(SOURCE_MANUAL, task_id), changes, update, check)
+    return {
+        **outcome.result,
+        "released_stages": outcome.released_stages,
+        "released": outcome.released,
+        "event_removed": outcome.event_removed,
+        "calendar_title_updated": outcome.calendar_title_updated,
+    }
 
 async def _calendar_events_to_delete(task: dict, user_id: str) -> list[str]:
     """

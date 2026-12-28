@@ -200,18 +200,27 @@ def _bad_course_link():
     return bad_link
 
 
-def _bad_assignment_block():
+def _unreadable_assignment_block(*, restricted: bool):
+    """作業區塊沒有連結；restricted 表示有開放條件說明。其他選擇器不該被查。"""
     block = MagicMock()
     block.find_element.side_effect = RuntimeError("找不到 a.stretched-link")
-    block.find_elements.return_value = []  # 沒有開放條件說明
+
+    def find_elements(by, selector):
+        if selector == ".availabilityinfo":
+            return [MagicMock()] if restricted else []
+        raise AssertionError(f"unexpected find_elements selector: {selector}")
+
+    block.find_elements.side_effect = find_elements
     return block
+
+
+def _bad_assignment_block():
+    return _unreadable_assignment_block(restricted=False)
 
 
 def _restricted_assignment_block():
     """老師設了限制存取、還沒開放的作業：沒有連結，但有開放條件說明。"""
-    block = _bad_assignment_block()
-    block.find_elements.return_value = [MagicMock()]
-    return block
+    return _unreadable_assignment_block(restricted=True)
 
 
 # (情境, 課程連結, 課程頁的作業區塊, 各網址的異常)

@@ -892,7 +892,7 @@ async def test_issue_203_sync_deletion_ac7_item_still_the_users_is_updated(monke
 
 
 @pytest.mark.asyncio
-async def test_issue_203_sync_deletion_ac8_one_failed_lookup_does_not_stop_the_others(monkeypatch, logged_in_user, lookup, caplog):
+async def test_issue_203_sync_deletion_ac8_one_failed_lookup_does_not_stop_the_others(monkeypatch, logged_in_user, lookup):
     """issue-203-sync-deletion AC8：兩筆不在清單的項目，第一筆查詢失敗、第二筆回 404 → 第一筆不變，第二筆被刪除，同步結果成功。"""
     await reset_items(GITHUB.collection, _github_item(1, "第一筆"))
     await reset_items(GITHUB.collection, _github_item(2, "第二筆"))

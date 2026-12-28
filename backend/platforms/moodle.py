@@ -33,6 +33,8 @@ MOODLE_HOST = "moodle.nccu.edu.tw"
 # 用來判斷頁面是不是預期的頁面；選擇器的依據見 docs/specs/issue-203-sync-deletion.md「假設」
 COURSE_CONTENT_SELECTOR = ".course-content"
 ASSIGNMENT_CONTENT_SELECTOR = "#region-main"
+# Moodle 自己的錯誤頁也有 #region-main，只靠內容區塊擋不到
+ERROR_BOX_SELECTOR = ".errorbox"
 
 TAIWAN_TZ = ZoneInfo("Asia/Taipei")
 # 例如「到期： 2025年 09月 22日(週一) 23:59」；容許數字前後的空白與「(週一)」這類括號，時間是 24 小時制
@@ -139,6 +141,8 @@ def _open_expected_page(driver, url: str, content_selector: str) -> None:
         raise UpstreamError(f"Moodle 頁面打不開：{url}（{type(e).__name__}）") from e
     if _is_login_page(current_url):
         raise UpstreamError(f"Moodle 頁面被導回登入頁：{url}")
+    if driver.find_elements(By.CSS_SELECTOR, ERROR_BOX_SELECTOR):
+        raise UpstreamError(f"Moodle 頁面是錯誤頁：{url}")
     if not driver.find_elements(By.CSS_SELECTOR, content_selector):
         raise UpstreamError(f"Moodle 頁面沒有預期的內容區塊 {content_selector}：{url}")
 

@@ -151,6 +151,8 @@ class _Site:
 
     def _find_elements(self, by, selector):
         behaviour = self.broken.get(self.url) or {}
+        if selector == ".errorbox":
+            return [MagicMock()] if behaviour.get("errorbox") else []
         if selector in (moodle_crud.COURSE_CONTENT_SELECTOR, moodle_crud.ASSIGNMENT_CONTENT_SELECTOR):
             return [] if behaviour.get("no_content") else [MagicMock()]
         if "modtype_assign" in selector:
@@ -211,6 +213,9 @@ INCOMPLETE_CRAWL_CASES = [
     pytest.param([_link("課", COURSE_URL)], {}, {COURSE_URL: {"redirect": "https://i.nccu.edu.tw/Login.aspx?ReturnUrl=%2fmy"}},
                  id="course-page-redirected-to-sso-login"),
     pytest.param([_link("課", COURSE_URL)], {}, {COURSE_URL: {"no_content": True}}, id="course-page-has-no-course-content"),
+    pytest.param([_link("課", COURSE_URL)], {}, {COURSE_URL: {"errorbox": True}}, id="course-page-is-moodle-error-page"),
+    pytest.param([_link("課", COURSE_URL)], {COURSE_URL: [_assignment_block("作業", ASSIGN_URL)]},
+                 {ASSIGN_URL: {"errorbox": True}}, id="assignment-page-is-moodle-error-page"),
     pytest.param([_link("課", COURSE_URL)], {COURSE_URL: [_bad_assignment_block()]}, {}, id="assignment-link-unreadable"),
     pytest.param([_link("課", COURSE_URL)], {COURSE_URL: [_assignment_block("作業", ASSIGN_URL)]},
                  {ASSIGN_URL: RuntimeError("連線逾時")}, id="assignment-page-fails-to-open"),
@@ -224,7 +229,7 @@ INCOMPLETE_CRAWL_CASES = [
 
 @pytest.mark.parametrize("courses, assignments, broken", INCOMPLETE_CRAWL_CASES)
 def test_issue_203_sync_deletion_ac10_incomplete_crawl_raises_upstream_error(monkeypatch, courses, assignments, broken):
-    """issue-203-sync-deletion AC10：課程頁或作業頁打不開、被導回登入頁、沒有內容區塊（錯誤頁），或讀不到課程連結、作業連結 → 丟 UpstreamError，瀏覽器照樣關掉。"""
+    """issue-203-sync-deletion AC10：課程頁或作業頁打不開、被導回登入頁、沒有內容區塊、是 Moodle 自己的錯誤頁（有 .errorbox），或讀不到課程連結、作業連結 → 丟 UpstreamError，瀏覽器照樣關掉。"""
     site = _Site(monkeypatch, courses, assignments, broken=broken)
 
     with pytest.raises(UpstreamError):

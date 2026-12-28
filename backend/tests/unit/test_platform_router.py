@@ -300,8 +300,8 @@ async def _immediate_sync_conflicts_with_paused_sync(fetch, accounts, immediate_
 
 
 @pytest.mark.asyncio
-async def test_sync_transactions_ac8_immediate_sync_waits_for_earlier_sync_and_returns_its_own_items(two_syncs):
-    """sync-transactions AC8：沒有舊資料，比較早開始的同步寫完項目、還沒提交時按立即同步 → 不回 503；衝突重跑，等對方提交後寫入，回這次抓到的項目。"""
+async def test_sync_transactions_ac8_immediate_sync_waits_for_earlier_sync_and_returns_all_db_items_after_writing(two_syncs):
+    """sync-transactions AC8：沒有舊資料，比較早開始的同步寫完項目、還沒提交時按立即同步 → 不回 503；衝突重跑，等對方提交後寫入，回資料庫寫入後的全部項目（issue-203-sync-deletion 需求 17）。"""
     fetch, accounts = two_syncs
     await link_github()
 

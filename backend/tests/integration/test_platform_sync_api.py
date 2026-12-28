@@ -844,6 +844,27 @@ async def test_issue_203_sync_deletion_ac4_ac6_items_the_lookup_says_deleted_are
 
 
 @pytest.mark.asyncio
+async def test_issue_203_sync_deletion_ac4_real_platform_adapter_deletes_item_on_404(monkeypatch, logged_in_user):
+    """issue-203-sync-deletion AC4：不替換平台的逐筆查詢，經過 GithubPlatform 的 fetch_current_user_ref 與 lookup_item，假的 HTTP 回應：取目前使用者回 200、項目回 404 → 項目被刪除。"""
+    from tests.http_mock import mock_http
+    import httpx
+
+    # 拿掉 autouse 的假逐筆查詢，改走類別上真的方法
+    monkeypatch.delattr(GITHUB, "fetch_current_user_ref")
+    monkeypatch.delattr(GITHUB, "lookup_item")
+    requests = mock_http(monkeypatch, lambda r: httpx.Response(200, json={"id": 1}) if r.url.path == "/user" else httpx.Response(404))
+    await reset_items(GITHUB.collection, _github_item(1, "舊"))
+    await link_account("github", {"apiKey": "k"})
+    _fetch_returns(monkeypatch, GITHUB, [])
+
+    res = await _request("POST", GITHUB.sync_route_path)
+
+    assert res.status_code == 200
+    assert await _item(GITHUB, 1) is None
+    assert [r.url.path for r in requests] == ["/user", "/repos/o/r/issues/1"]
+
+
+@pytest.mark.asyncio
 async def test_issue_203_sync_deletion_ac5_item_completed_or_reassigned_is_kept_with_user_settings(monkeypatch, logged_in_user, lookup):
     """issue-203-sync-deletion AC5：不在清單的 Jira 項目（使用者設了 priority、due_date），逐筆查詢回完成（改派給別人）→ 項目還在，完成、完成時間是平台給的值，priority、due_date 不變。"""
     due = datetime(2031, 1, 1, tzinfo=timezone.utc)

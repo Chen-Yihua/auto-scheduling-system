@@ -160,8 +160,8 @@ async def lookup_github_item(token: str, old: dict, user_id: int) -> "dict | Ite
         logger.warning("GitHub 項目查詢回應讀不出需要的欄位：id=%s", old.get("id"))
         return ItemLookup.FAILED
 
-    if redirected and item["id"] != old.get("id"):
-        return ItemLookup.DELETED  # issue 被轉到別的 repo，未完成的會以新 id 出現在清單裡
+    if item["id"] != old.get("id"):
+        return ItemLookup.DELETED  # issue 被轉到別的 repo、或 repo 重建：未完成的會以新 id 出現在清單裡
     if item["platform_status"] == "closed":
         return item
     if user_id == author_id or user_id in assignees:

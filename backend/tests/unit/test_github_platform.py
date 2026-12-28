@@ -346,6 +346,15 @@ async def test_issue_203_sync_deletion_ac4_moved_to_another_repo_means_deleted(m
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("state", ["open", "closed"])
+async def test_issue_203_sync_deletion_ac4_different_issue_id_without_redirect_means_deleted(monkeypatch, state):
+    """issue-203-sync-deletion AC4：沒有轉址、直接回 200，但 issue id 和資料庫的不同（repo 刪掉後用同名重建）→ 刪除，不管平台狀態。"""
+    result, _ = await _lookup(monkeypatch, httpx.Response(200, json=_raw_issue(id=999, state=state)))
+
+    assert result is ItemLookup.DELETED
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("old, path", [
     (OLD_ISSUE, "/repos/o/r/issues/7"), (OLD_PR, "/repos/o/r/issues/8"),
 ], ids=["issue", "pull-request"])
@@ -360,7 +369,7 @@ async def test_issue_203_sync_deletion_ac4_queries_the_issues_endpoint_for_issue
 @pytest.mark.asyncio
 @pytest.mark.parametrize("raw", [
     _raw_issue(state="closed", closed_at="2026-05-01T00:00:00Z", user={"login": "x", "id": 1}),
-    _raw_issue(id=556, number=8, state="closed", closed_at="2026-05-02T00:00:00Z", pull_request={"merged_at": "x"},
+    _raw_issue(number=8, state="closed", closed_at="2026-05-02T00:00:00Z", pull_request={"merged_at": "x"},
                html_url="https://github.com/o/r/pull/8", user={"login": "x", "id": 1}),
 ], ids=["closed-issue", "merged-pr"])
 async def test_issue_203_sync_deletion_ac5_completed_item_is_returned_with_completed_at(monkeypatch, raw):

@@ -24,7 +24,7 @@ model: sonnet
 3. commit 與開 PR，照順序做：
    1. 跑 CLAUDE.md「完成的定義」的檢查，全部通過才繼續。
    2. 看 `git status`、`git diff`。有交付清單以外、也不是這次實作造成的改動，或確認不了歸屬時，停下來回報，不 commit：工作目錄是共用的，可能是別人的改動。
-   3. 只 `git add` 交付清單上的檔案與這次改的檔案，照 CLAUDE.md「開發流程」commit、push、開 PR。PR 描述放「驗收條件 → 測試 → 結果」的對照表；摘要只寫使用者看得到的變化，幾條就好，細節連到規格。
+   3. 只 `git add` 交付清單上的檔案與這次改的檔案，照 CLAUDE.md「開發流程」commit、push、開 PR。PR 描述放「驗收條件 → 測試 → 結果」的對照表；摘要只寫使用者看得到的變化，幾條就好，細節連到規格。主 session 給了規格審查的摘要時，放進「規格審查」一節。
    4. 把 PR 編號補進規格開頭的「PR」，commit、push（快速路徑跳過）。
    5. `gh pr checks --watch` 等 CI。失敗就 `gh run view --log-failed` 讀錯誤、修正後 push 到同一個分支，最多 3 輪。
 

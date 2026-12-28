@@ -12,7 +12,9 @@
       "Bash(gh issue list *)",
       "Bash(gh issue create *)",
       "Bash(gh issue comment *)",
-      "Bash(gh label list *)"
+      "Bash(gh label list *)",
+      "Bash(gh api -X POST repos/*/pulls/*/reviews --input *)",
+      "Bash(gh api -X POST repos/*/pulls/*/comments/*/replies *)"
     ],
     "ask": [
       "Bash(gh pr comment* -R*)",
@@ -50,7 +52,14 @@
       "Bash(gh pr merge *)",
       "Bash(gh api *pulls/*/merge*)",
       "Bash(gh api *graphql*)",
-      "Bash(gh api *comments/*)",
+      "Bash(gh api *PATCH*comments/*)",
+      "Bash(gh api *comments/*PATCH*)",
+      "Bash(gh api *patch*comments/*)",
+      "Bash(gh api *comments/*patch*)",
+      "Bash(gh api *DELETE*comments/*)",
+      "Bash(gh api *comments/*DELETE*)",
+      "Bash(gh api *delete*comments/*)",
+      "Bash(gh api *comments/*delete*)",
       "Bash(gh api *reviews/*)",
       "Bash(gh issue delete *)",
       "Bash(gh pr comment *--edit-last*)",

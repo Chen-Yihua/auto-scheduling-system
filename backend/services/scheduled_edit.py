@@ -44,11 +44,13 @@ def _plain(value: Any) -> Any:
 
 
 def _field_changed(field: str, current: dict, changes: dict) -> bool:
-    """送 None 的欄位不算改了（現在的 API 不支援清空）。截止日比較時間點。"""
-    new = changes.get(field)
-    if new is None:
+    """changes 沒有這個欄位不算改了；送 None 是清空，原本有值才算改了。截止日比較時間點。"""
+    if field not in changes:
         return False
+    new = changes[field]
     old = current.get(field)
+    if new is None:
+        return old is not None
     if field == "due_date":
         return old is None or to_utc_datetime(new) != to_utc_datetime(old)
     return _plain(new) != _plain(old)
@@ -118,7 +120,7 @@ async def apply_change(
 
     參數：
     - composite_id：帶來源前綴的 id（手動任務是 "manual:<id>"）。
-    - changes：這次要改的欄位，送 None 的視為沒送；外部項目的完成與否放 "done"。
+    - changes：這次要改的欄位，值是 None 表示清空；外部項目的完成與否放 "done"。
     - apply：在交易裡寫入這次的修改，參數是交易裡讀到的任務；清事件編號與排程時段由這裡負責，apply 不用處理。
     - check：寫入前的檢查（階段限制等）。刪 Google 事件前先不帶 session 跑一次，交易裡再帶 session 跑一次。
     - id_prefix：released_stages 的 task_id 前面加的字。

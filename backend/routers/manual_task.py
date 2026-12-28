@@ -370,11 +370,18 @@ async def update_manual_task(
     規則與順序見 services/scheduled_edit.py、services/stage_release.py。
     """
     user_id = clerk_user["sub"]
-    # exclude_none：沒帶的欄位保留原值，不被 None 覆蓋
-    changes = taskInput.model_dump(exclude_none=True)
+    # exclude_unset：沒帶的欄位保留原值；帶了 null 的欄位（截止日期、提示文字）會清空
+    changes = taskInput.model_dump(exclude_unset=True)
+    # 所需時長、優先序送 null 時保留原值；要在檢查與判斷改回未排程之前拿掉，否則會被當成改了
+    for field in ("duration", "priority"):
+        if changes.get(field) is None:
+            changes.pop(field, None)
 
     # 檢查刪 Google 事件前先做完；交易裡讀到新的內容時會再檢查一次
     async def check(task: dict, session: AsyncClientSession | None) -> None:
+        if task.get("is_parent") and changes.get("inference_hint", "") is None:
+            # 主任務不能有提示文字，null 當成沒送；changes 是同一個 dict，後面的判斷與寫入都看得到
+            del changes["inference_hint"]
         if task.get("is_parent") and any(field in changes for field in manual_task_crud.PARENT_ONLY_FROM_SUBTASKS):
             raise InvalidRequestError(manual_task_crud.PARENT_FIELDS_REJECTED)
         await manual_task_crud.validate_task_change(task, changes, session)

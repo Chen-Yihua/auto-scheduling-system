@@ -105,13 +105,13 @@ function useTaskFormImpl() {
   const scheduleFieldsChanged = computed(() => {
     const task = editing_task.value;
     if (!task) return false;
-    // 清空欄位（送 null）不算改了：後端把 null 當成沒送
+    // 所需時長、優先序清空時後端保留原值，不算改了；截止日期清空（送 null）算改了
     const duration = parseDuration(state.duration);
     const durationChanged = duration !== null && duration !== (task.duration ?? null);
     const priorityChanged = state.priority !== '' && state.priority !== (task.priority ?? '');
     const newDue = modelValue.value ? toJsDate(modelValue.value).getTime() : null;
     const oldDue = task.due_date ? new Date(task.due_date).getTime() : null;
-    const dueChanged = newDue !== null && newDue !== oldDue;
+    const dueChanged = newDue !== oldDue;
     const statusChanged =
       state.status !== 'Done' && state.status !== task.status && task.status !== 'Done';
     return durationChanged || priorityChanged || dueChanged || statusChanged;

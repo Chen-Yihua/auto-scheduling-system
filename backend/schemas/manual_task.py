@@ -68,6 +68,14 @@ class ManualTaskUpdate(BaseModel):
     duration: Optional[int] = None
     inference_hint: Optional[str] = None
 
+    @field_validator("title", "description", "status")
+    @classmethod
+    def _reject_null(cls, value):
+        # 沒帶的欄位不會走到這裡；明確送 null 的不能清空，這三個欄位一定要有值
+        if value is None:
+            raise ValueError("不能是 null")
+        return value
+
 class SubtaskProgress(BaseModel):
     done: int
     total: int

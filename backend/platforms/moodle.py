@@ -35,6 +35,8 @@ COURSE_CONTENT_SELECTOR = ".course-content"
 ASSIGNMENT_CONTENT_SELECTOR = "#region-main"
 # Moodle 自己的錯誤頁也有 #region-main，只靠內容區塊擋不到
 ERROR_BOX_SELECTOR = ".errorbox"
+# 老師設了限制存取、還沒開放的作業沒有連結，只有開放條件說明；這是正常狀態，不算失敗
+AVAILABILITY_INFO_SELECTOR = ".availabilityinfo"
 
 TAIWAN_TZ = ZoneInfo("Asia/Taipei")
 # 例如「到期： 2025年 09月 22日(週一) 23:59」；容許數字前後的空白與「(週一)」這類括號，時間是 24 小時制
@@ -129,7 +131,7 @@ def _is_login_page(url: str) -> bool:
 
 def _open_expected_page(driver, url: str, content_selector: str) -> None:
     """
-    打開頁面並確認是預期的頁面；打不開、被導回登入頁、沒有內容區塊（錯誤頁屬於這種）都丟 UpstreamError。
+    打開頁面並確認是預期的頁面；打不開、被導回登入頁、是 Moodle 錯誤頁、沒有內容區塊都丟 UpstreamError。
     不跳過：少爬到的作業會被當成平台上已刪除（docs/specs/issue-203-sync-deletion.md 需求 2）。
     log 只放網址，帳號資訊不能出現在 log。
     """
@@ -182,6 +184,8 @@ def fetch_moodle_assignments(username, password):
                     title = a_tag.text.strip()
                     assignments_url = a_tag.get_attribute("href")
                 except Exception as e:
+                    if assign.find_elements(By.CSS_SELECTOR, AVAILABILITY_INFO_SELECTOR):
+                        continue
                     raise UpstreamError(f"Moodle 讀不到作業連結：{url}（{type(e).__name__}）") from e
                 assignments_links.append((name,title,assignments_url))
                 logger.debug("作業標題：%s，作業連結：%s", title, assignments_url)

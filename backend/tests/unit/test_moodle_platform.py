@@ -203,6 +203,14 @@ def _bad_course_link():
 def _bad_assignment_block():
     block = MagicMock()
     block.find_element.side_effect = RuntimeError("找不到 a.stretched-link")
+    block.find_elements.return_value = []  # 沒有開放條件說明
+    return block
+
+
+def _restricted_assignment_block():
+    """老師設了限制存取、還沒開放的作業：沒有連結，但有開放條件說明。"""
+    block = _bad_assignment_block()
+    block.find_elements.return_value = [MagicMock()]
     return block
 
 
@@ -235,6 +243,19 @@ def test_issue_203_sync_deletion_ac10_incomplete_crawl_raises_upstream_error(mon
     with pytest.raises(UpstreamError):
         moodle_crud.fetch_moodle_assignments("stu123", "pw123")
 
+    site.driver.quit.assert_called_once()
+
+
+def test_issue_203_sync_deletion_ac23_restricted_assignment_is_skipped_without_failing(monkeypatch):
+    """issue-203-sync-deletion AC23：課程頁有兩份作業，一份正常、一份沒有連結但有開放條件說明（限制存取）→ 正常回傳那一份，不丟錯。"""
+    site = _Site(
+        monkeypatch, [_link("課", COURSE_URL)],
+        {COURSE_URL: [_restricted_assignment_block(), _assignment_block("作業", ASSIGN_URL)]},
+    )
+
+    result = moodle_crud.fetch_moodle_assignments("stu123", "pw123")
+
+    assert [r["platform_url"] for r in result] == [ASSIGN_URL]
     site.driver.quit.assert_called_once()
 
 

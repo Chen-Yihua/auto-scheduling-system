@@ -367,14 +367,14 @@ async def test_issue_203_sync_deletion_ac4_queries_the_issues_endpoint_for_issue
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("raw", [
-    _raw_issue(state="closed", closed_at="2026-05-01T00:00:00Z", user={"login": "x", "id": 1}),
-    _raw_issue(number=8, state="closed", closed_at="2026-05-02T00:00:00Z", pull_request={"merged_at": "x"},
-               html_url="https://github.com/o/r/pull/8", user={"login": "x", "id": 1}),
+@pytest.mark.parametrize("raw, old", [
+    (_raw_issue(state="closed", closed_at="2026-05-01T00:00:00Z", user={"login": "x", "id": 1}), OLD_ISSUE),
+    (_raw_issue(id=556, number=8, state="closed", closed_at="2026-05-02T00:00:00Z", pull_request={"merged_at": "x"},
+                html_url="https://github.com/o/r/pull/8", user={"login": "x", "id": 1}), OLD_PR),
 ], ids=["closed-issue", "merged-pr"])
-async def test_issue_203_sync_deletion_ac5_completed_item_is_returned_with_completed_at(monkeypatch, raw):
+async def test_issue_203_sync_deletion_ac5_completed_item_is_returned_with_completed_at(monkeypatch, raw, old):
     """issue-203-sync-deletion AC5：回 closed 的 issue、合併的 PR（作者與負責人都不是使用者也一樣）→ 結果是項目，狀態 closed，完成時間是 closed_at。"""
-    result, _ = await _lookup(monkeypatch, httpx.Response(200, json=raw))
+    result, _ = await _lookup(monkeypatch, httpx.Response(200, json=raw), old)
 
     assert isinstance(result, dict)
     assert result["platform_status"] == "closed"

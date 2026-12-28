@@ -7,7 +7,8 @@
 import logging
 from abc import ABC, abstractmethod
 from datetime import datetime
-from typing import Callable, Optional, TypedDict
+from enum import Enum
+from typing import Any, Callable, Optional, TypedDict
 
 from core import database
 from core.credential_crypto import SecretDecryptError, decrypt_secret, encrypt_secret
@@ -19,6 +20,16 @@ logger = logging.getLogger(__name__)
 class PlatformUserInfo(TypedDict):
     username: str
     avatar_url: str
+
+
+class ItemLookup(Enum):
+    """逐筆查詢不在清單裡的項目時，不是「更新後的項目」的兩種結果。"""
+    DELETED = "deleted"  # 項目在平台上已刪除，或使用者已不是相關的人
+    FAILED = "failed"    # 查不出結果，這一筆不變、下次同步再查
+
+
+class LookupFailed(Exception):
+    """取目前使用者的身分失敗。message 只放狀態碼或例外類別，不放 token 與回應原文。"""
 
 
 class PlatformAdapter(ABC):
@@ -72,6 +83,21 @@ class PlatformAdapter(ABC):
         其他例外會被當成程式錯誤（500）。
         """
         ...
+
+    # 抓清單只抓未完成的項目（GitHub、Jira）時為 True：不在清單裡的未完成項目要逐筆向平台查詢。
+    # False（Moodle）表示清單是完整的，沒爬到的項目就是已刪除。
+    supports_item_lookup: bool = False
+
+    async def fetch_current_user_ref(self, credentials: dict) -> Any:
+        """取目前使用者在平台上不會變的 id，給 lookup_item 比對；失敗丟 LookupFailed。"""
+        raise NotImplementedError
+
+    async def lookup_item(self, credentials: dict, old: dict, user_ref: Any) -> "dict | ItemLookup":
+        """
+        向平台查資料庫裡一個不在清單裡的項目：回傳更新後的項目、ItemLookup.DELETED 或 ItemLookup.FAILED。
+        不重試、不丟例外：失敗記 warning 後回 FAILED。
+        """
+        raise NotImplementedError
 
     def is_done(self, item: dict) -> bool:
         """平台回報的完成狀態。拿不到狀態的平台回 False，只靠使用者手動標記。"""

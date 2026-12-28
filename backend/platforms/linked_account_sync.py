@@ -5,6 +5,9 @@
 已排程的項目在平台上改了截止日期、或在平台上已完成時，同步會刪掉它的 Google 事件並清掉事件編號，並記通知
 （docs/specs/issue-242-sync-bell.md、ADR 0010）。刪 Google 事件在交易之前完成：交易可能重跑（ADR 0008）。
 
+GitHub、Jira 只抓未完成的清單；資料庫裡未完成、卻不在清單裡的項目，交易之前逐筆向平台查詢，分出刪除、完成或改派
+（docs/specs/issue-203-sync-deletion.md）。要刪除的已排程項目，交易之前先刪 Google 事件。
+
 抓完資料後，寫入項目、刪除平台上已不存在的項目、寫入開始時間與同步結果在同一個交易裡完成（ADR 0008）。
 同一個帳號同時有兩次同步時，以比較晚開始抓資料的那次為準：交易裡先比對已存的開始時間，
 比較早開始的那次放棄；兩次交易最後都寫同一份帳號文件，一定會互相衝突，由驅動程式重跑。
@@ -22,15 +25,17 @@ from pymongo.asynchronous.client_session import AsyncClientSession
 from core.credential_crypto import SecretDecryptError, decrypt_secret
 from core import database
 from core.datetimes import to_utc_datetime
+from crud.google_tokens import is_google_calendar_connected
 from crud.schedulable_items import (
     NOTICE_DUE_CHANGED_FAILED,
     NOTICE_DUE_CHANGED_RELEASED,
+    NOTICE_PLATFORM_DELETED_FAILED,
     NOTICE_PLATFORM_DONE_FAILED,
     NOTICE_PLATFORM_DONE_REMOVED,
     make_notice,
 )
 from services.google.calendar_service import delete_calendar_events
-from platforms.base import PlatformAdapter
+from platforms.base import ItemLookup, LookupFailed, PlatformAdapter
 from platforms.platform_fetch_retry import fetch_error_code, fetch_with_retry
 
 logger = logging.getLogger(__name__)
@@ -63,6 +68,15 @@ class _ReleaseCandidate:
     event_id: str
     due_changed: bool  # False 表示平台回報完成
     deleted: bool = False
+
+
+@dataclass
+class _DeleteCandidate:
+    """要從資料庫刪掉的項目。event_id 是判斷時讀到的事件編號（可能是 None）；delete_event 表示要先刪 Google 事件。"""
+    item_id: object
+    event_id: Optional[str]
+    delete_event: bool
+    event_deleted: bool = False
 
 
 def _plain_due_changed(old: dict, new: dict) -> bool:
@@ -124,6 +138,71 @@ async def _apply_release_results(
         )
 
 
+async def _lookup_missing(
+    platform: PlatformAdapter, credentials: dict, missing: list[dict],
+) -> tuple[list[dict], list[dict]]:
+    """
+    逐筆查詢不在清單裡的未完成項目，回傳 (更新後的項目, 要刪除的資料庫項目)。查不出結果的項目不變。
+    需求 4：取使用者身分失敗時，這次全部不查、不變。
+    """
+    if not missing:
+        return [], []
+    try:
+        user_ref = await platform.fetch_current_user_ref(credentials)
+    except LookupFailed as exc:
+        logger.warning("取目前使用者的身分失敗，這次不逐筆查詢：%s", exc)
+        return [], []
+    updated, deleted = [], []
+    for old in missing:
+        result = await platform.lookup_item(credentials, old, user_ref)
+        if result is ItemLookup.DELETED:
+            deleted.append(old)
+        elif result is not ItemLookup.FAILED:
+            updated.append(result)
+    return updated, deleted
+
+
+async def _plan_deletions(user_id: str, to_delete: list[dict], now: datetime) -> list[_DeleteCandidate]:
+    """需求 10：有事件編號、排程時段還沒開始、而且使用者有連接 Google 日曆的，才要先刪 Google 事件。"""
+    needs_event = [
+        d for d in to_delete
+        if d.get("calendar_event_id") and (to_utc_datetime(d.get("scheduled_start")) or now) > now
+    ]
+    connected = bool(needs_event) and await is_google_calendar_connected(user_id)
+    event_ids = {id(d) for d in needs_event} if connected else set()
+    return [
+        _DeleteCandidate(d[ID_FIELD], d.get("calendar_event_id"), delete_event=id(d) in event_ids)
+        for d in to_delete
+    ]
+
+
+async def _delete_candidate_events(user_id: str, candidates: list[_DeleteCandidate]) -> None:
+    """每個項目分開刪；任何錯誤都不往外丟：Google 失敗不能讓平台同步失敗。"""
+    for candidate in candidates:
+        if not candidate.delete_event:
+            continue
+        try:
+            assert candidate.event_id is not None
+            await delete_calendar_events(user_id, [candidate.event_id])
+            candidate.event_deleted = True
+        except Exception as exc:
+            logger.warning("同步時刪除 Google 日曆事件失敗：%s", type(exc).__name__)
+
+
+async def _apply_deletions(
+    platform: PlatformAdapter, user_id: str, candidates: list[_DeleteCandidate], now: datetime,
+    session: AsyncClientSession,
+) -> None:
+    """事件編號還是判斷時那一個才寫入（需求 13）；已被改掉的這次不刪、不記通知。"""
+    for c in candidates:
+        if c.delete_event and not c.event_deleted:
+            key = {"user_id": user_id, ID_FIELD: c.item_id, "calendar_event_id": c.event_id}
+            fields = {"notice": make_notice(NOTICE_PLATFORM_DELETED_FAILED, False, now)}
+            await platform.collection.update_one(key, {"$set": fields}, session=session)
+        else:
+            await delete_item(platform.collection, user_id, ID_FIELD, c.item_id, c.event_id, session)
+
+
 class _AccountChanged(Exception):
     """寫帳號文件時帳號已變更；丟出去讓交易撤銷前面寫入的項目。"""
 
@@ -152,6 +231,7 @@ async def _write_in_transaction(
     items: Optional[list[dict]],
     fetch_error: Optional[Exception],
     candidates: list[_ReleaseCandidate],
+    deletions: list[_DeleteCandidate],
 ) -> SyncResult:
     accounts = database.get_db().linkedAccounts
 
@@ -165,12 +245,9 @@ async def _write_in_transaction(
             return SyncResult(SyncOutcome.SUPERSEDED)
 
         now = _now()
-        written: list[dict] = []
         if items is not None:
-            written = await upsert_items(platform.collection, user_id, ID_FIELD, items, now, platform, session)
-            await delete_missing_items(
-                platform.collection, user_id, ID_FIELD, [i[ID_FIELD] for i in written], session,
-            )
+            await upsert_items(platform.collection, user_id, ID_FIELD, items, now, platform, session)
+            await _apply_deletions(platform, user_id, deletions, now, session)
             await _apply_release_results(platform, user_id, candidates, now, session)
             sync_result = {"last_sync_error_code": None, "last_synced_at": now}
         else:
@@ -191,7 +268,10 @@ async def _write_in_transaction(
             raise _AccountChanged
         if items is None:
             return SyncResult(SyncOutcome.FAILED, error=fetch_error, error_code=sync_result["last_sync_error_code"])
-        return SyncResult(SyncOutcome.SUCCEEDED, items=written, synced_at=now)
+        # 只抓未完成的清單，已完成的項目不在這次寫入的結果裡：回應要用寫入後資料庫裡的全部項目
+        return SyncResult(
+            SyncOutcome.SUCCEEDED, items=await read_items(platform.collection, user_id, session), synced_at=now,
+        )
 
     try:
         return await database.run_transaction(write)
@@ -227,15 +307,26 @@ async def sync_account(platform: PlatformAdapter, user_id: str) -> SyncResult:
         fetch_error = exc
 
     candidates: list[_ReleaseCandidate] = []
+    deletions: list[_DeleteCandidate] = []
     if items is not None:
         old_docs = {
             doc[ID_FIELD]: doc for doc in await platform.collection.find({"user_id": user_id}).to_list(length=None)
         }
-        candidates = _release_candidates(platform, old_docs, items, datetime.now(timezone.utc))
+        fetched_ids = {i[ID_FIELD] for i in items}
+        missing = [d for i, d in old_docs.items() if i not in fetched_ids and not platform.is_done(d)]
+        if platform.supports_item_lookup:
+            updated, to_delete = await _lookup_missing(platform, credentials, missing)
+            items = [*items, *updated]
+        else:
+            to_delete = missing
+        now = datetime.now(timezone.utc)
+        candidates = _release_candidates(platform, old_docs, items, now)
         await _delete_events(user_id, candidates)
+        deletions = await _plan_deletions(user_id, to_delete, now)
+        await _delete_candidate_events(user_id, deletions)
 
     return await _write_in_transaction(
-        platform, user_id, account_id, link_id, started_at, items, fetch_error, candidates,
+        platform, user_id, account_id, link_id, started_at, items, fetch_error, candidates, deletions,
     )
 
 
@@ -280,15 +371,17 @@ async def upsert_items(
     return written
 
 
-async def delete_missing_items(
-    collection, user_id: str, id_field: str, current_ids: list, session: Optional[AsyncClientSession] = None,
+async def delete_item(
+    collection, user_id: str, id_field: str, item_id, event_id: Optional[str], session: Optional[AsyncClientSession] = None,
 ) -> None:
-    """清掉平台上已不存在的項目，否則畫面會一直顯示早就被刪掉的項目。"""
-    await collection.delete_many({"user_id": user_id, id_field: {"$nin": current_ids}}, session=session)
+    """刪掉平台上已不存在的項目，否則畫面會一直顯示早就被刪掉的項目。event_id 是判斷時讀到的事件編號，不同代表使用者剛好改過，這次不刪。"""
+    await collection.delete_one(
+        {"user_id": user_id, id_field: item_id, "calendar_event_id": event_id}, session=session,
+    )
 
 
-async def read_items(collection, user_id: str) -> list[dict]:
-    docs = await collection.find({"user_id": user_id}).to_list(length=None)
+async def read_items(collection, user_id: str, session: Optional[AsyncClientSession] = None) -> list[dict]:
+    docs = await collection.find({"user_id": user_id}, session=session).to_list(length=None)
     # _id 是 MongoDB 的 ObjectId，不能轉成 JSON
     for doc in docs:
         doc.pop("_id", None)

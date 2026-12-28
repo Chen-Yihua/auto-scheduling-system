@@ -29,6 +29,14 @@ logger = logging.getLogger(__name__)
 MOODLE_HOME_URL = "https://moodle.nccu.edu.tw/my/"
 SSO_LOGIN_HOST = "i.nccu.edu.tw"
 SSO_LOGIN_PATH = "/Login.aspx"
+MOODLE_HOST = "moodle.nccu.edu.tw"
+# 用來判斷頁面是不是預期的頁面；選擇器的依據見 docs/specs/issue-203-sync-deletion.md「假設」
+COURSE_CONTENT_SELECTOR = ".course-content"
+ASSIGNMENT_CONTENT_SELECTOR = "#region-main"
+# Moodle 自己的錯誤頁也有 #region-main，只靠內容區塊擋不到
+ERROR_BOX_SELECTOR = ".errorbox"
+# 老師設了限制存取、還沒開放的作業沒有連結，只有開放條件說明；這是正常狀態，不算失敗
+AVAILABILITY_INFO_SELECTOR = ".availabilityinfo"
 
 TAIWAN_TZ = ZoneInfo("Asia/Taipei")
 # 例如「到期： 2025年 09月 22日(週一) 23:59」；容許數字前後的空白與「(週一)」這類括號，時間是 24 小時制
@@ -115,6 +123,32 @@ def verify_moodle_login(username, password) -> bool:
     return True
 
 
+def _is_login_page(url: str) -> bool:
+    """被導回登入頁：SSO 的登入頁，或 Moodle 自己的 /login/。"""
+    parsed = urlparse(url)
+    return _is_sso_login_page(url) or (parsed.hostname == MOODLE_HOST and parsed.path.startswith("/login"))
+
+
+def _open_expected_page(driver, url: str, content_selector: str) -> None:
+    """
+    打開頁面並確認是預期的頁面；打不開、被導回登入頁、是 Moodle 錯誤頁、沒有內容區塊都丟 UpstreamError。
+    不跳過：少爬到的作業會被當成平台上已刪除（docs/specs/issue-203-sync-deletion.md 需求 2）。
+    log 只放網址，帳號資訊不能出現在 log。
+    """
+    try:
+        driver.get(url)
+        time.sleep(2)
+        current_url = driver.current_url
+    except Exception as e:
+        raise UpstreamError(f"Moodle 頁面打不開：{url}（{type(e).__name__}）") from e
+    if _is_login_page(current_url):
+        raise UpstreamError(f"Moodle 頁面被導回登入頁：{url}")
+    if driver.find_elements(By.CSS_SELECTOR, ERROR_BOX_SELECTOR):
+        raise UpstreamError(f"Moodle 頁面是錯誤頁：{url}")
+    if not driver.find_elements(By.CSS_SELECTOR, content_selector):
+        raise UpstreamError(f"Moodle 頁面沒有預期的內容區塊 {content_selector}：{url}")
+
+
 def fetch_moodle_assignments(username, password):
     driver = _login_to_moodle(username, password)
     try:
@@ -132,19 +166,14 @@ def fetch_moodle_assignments(username, password):
             try:
                 name = link.text.strip()
                 url = link.get_attribute("href")
-                courses.append((name, url))
             except Exception as e:
-                logger.warning("忽略某個課程連結：%s", e)
+                raise UpstreamError(f"Moodle 讀不到課程連結（{type(e).__name__}）") from e
+            courses.append((name, url))
 
         # 取得每個課程的作業連結
         for name, url in courses:
             logger.debug("課程名稱：%s，課程連結：%s", name, url)
-            try:
-                driver.get(url)
-                time.sleep(2)
-            except Exception as e:
-                logger.warning("無法打開課程連結：%s, 錯誤：%s", url, e)
-                continue
+            _open_expected_page(driver, url, COURSE_CONTENT_SELECTOR)
             assignments = driver.find_elements(By.CSS_SELECTOR, "div.modtype_assign")
             if len(assignments)==0:
                 logger.debug("無作業")
@@ -154,10 +183,12 @@ def fetch_moodle_assignments(username, password):
                     a_tag = assign.find_element(By.CSS_SELECTOR, "a.stretched-link")
                     title = a_tag.text.strip()
                     assignments_url = a_tag.get_attribute("href")
-                    assignments_links.append((name,title,assignments_url))
-                    logger.debug("作業標題：%s，作業連結：%s", title, assignments_url)
                 except Exception as e:
-                    logger.warning("無法抓取作業：%s", e)
+                    if assign.find_elements(By.CSS_SELECTOR, AVAILABILITY_INFO_SELECTOR):
+                        continue
+                    raise UpstreamError(f"Moodle 讀不到作業連結：{url}（{type(e).__name__}）") from e
+                assignments_links.append((name,title,assignments_url))
+                logger.debug("作業標題：%s，作業連結：%s", title, assignments_url)
         logger.debug("總作業數量：%d", len(assignments_links))
 
         # 取得每個作業的截止日期
@@ -165,12 +196,7 @@ def fetch_moodle_assignments(username, password):
             if title.endswith("\n作業"):
                 title = title[:-3]
             logger.debug("作業名稱：%s", title)
-            try:
-                driver.get(url)
-                time.sleep(2)
-            except Exception as e:
-                logger.warning("無法打開作業連結：%s, 錯誤：%s", url, e)
-                continue
+            _open_expected_page(driver, url, ASSIGNMENT_CONTENT_SELECTOR)
             due_blocks = driver.find_elements(By.CSS_SELECTOR, "div.activity-dates")
             # 沒有截止日區塊是正常狀態，不記 log
             due_date = parse_moodle_due_date(due_blocks[0].text, url) if due_blocks else None

@@ -5,7 +5,8 @@ export type NotificationKind =
   | 'due_changed_released'
   | 'due_changed_failed'
   | 'platform_done_removed'
-  | 'platform_done_failed';
+  | 'platform_done_failed'
+  | 'platform_deleted_failed';
 
 export interface AppNotification {
   // 組合 id，例如 "manual:abc"、"jira:10001"

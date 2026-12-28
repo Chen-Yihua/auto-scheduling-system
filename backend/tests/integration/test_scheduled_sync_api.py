@@ -17,6 +17,7 @@ from platforms.jira import JIRA
 from platforms.moodle import MOODLE
 from platforms.platform_fetch_retry import NonRetryableError
 from tests.integration.platform_http_fakes import skip_retry_delay
+from tests.unit.sync_fakes import FakeLookup
 
 SECRET = "scheduler-test-secret"
 AUTH = {"Authorization": f"Bearer {SECRET}"}
@@ -42,6 +43,8 @@ def _user_of(credentials: dict) -> str:
 async def isolated_accounts(monkeypatch):
     monkeypatch.setattr(scheduled_sync_router, "SCHEDULED_SYNC_SECRET", SECRET)
     skip_retry_delay(monkeypatch)
+    # 不在清單裡的項目逐筆查詢的結果是「刪除」；不能真的連平台
+    FakeLookup().install(monkeypatch, GITHUB, JIRA)
 
 
 async def _link(uid: str, platform: str, **extra) -> None:
@@ -64,11 +67,11 @@ class _OnDeleteMissing:
     def __getattr__(self, name):
         return getattr(self._inner, name)
 
-    async def delete_many(self, filter, *args, **kwargs):
+    async def delete_one(self, filter, *args, **kwargs):
         action = self._actions.get(filter.get("user_id"))
         if action is not None:
             await action()
-        return await self._inner.delete_many(filter, *args, **kwargs)
+        return await self._inner.delete_one(filter, *args, **kwargs)
 
 
 def _fetch_by_user(monkeypatch, platform, behaviours: dict | None = None, calls: list | None = None):
@@ -238,6 +241,9 @@ async def test_each_result_is_counted_in_its_category(monkeypatch):
     await _link("unlinked-writing", "github")
     await _link("incomplete", "github", apiKey="")
     await _link("db-error", "github")
+    # 這兩個使用者的交易要刪掉平台上已不存在的項目
+    for uid in ("unlinked-writing", "db-error"):
+        await db.github_issues.insert_one({"id": "old", "platform_title": "平台上已刪除", "user_id": uid})
 
     async def unlink():
         await db.linkedAccounts.delete_one({"_id": "unlinked_github"})

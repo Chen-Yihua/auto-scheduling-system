@@ -93,6 +93,20 @@ describe('header/NotificationBell.vue', () => {
     expect(wrapper.find('[data-testid="notification-count"]').text()).toBe('3');
   });
 
+  it('issue-203-sync-deletion AC14：通知代碼 platform_deleted_failed 顯示「〈標題〉在平台上已刪除，但 Google 日曆沒有更新，請自己刪除日曆上的事件」', async () => {
+    fetchSpy.mockResolvedValueOnce([
+      note({ item_id: 'github:1', title: '某個 issue', kind: 'platform_deleted_failed' }),
+    ]);
+    wrapper = mountBell();
+    await flushPromises();
+
+    await wrapper.find('[aria-label="通知"]').trigger('click');
+
+    expect(wrapper.find('[data-testid="notification-item"] p').text()).toBe(
+      '某個 issue在平台上已刪除，但 Google 日曆沒有更新，請自己刪除日曆上的事件',
+    );
+  });
+
   it('issue-242-sync-bell AC15：按關閉送 POST /notifications/dismiss（帶 item_id 與 created_at），接著重新讀取，剩 2 筆', async () => {
     fetchSpy
       .mockResolvedValueOnce(THREE)

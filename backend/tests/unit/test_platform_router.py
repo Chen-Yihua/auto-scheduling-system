@@ -21,6 +21,7 @@ from tests.unit.sync_fakes import (
     ACCOUNT_ID,
     USER,
     ControlledFetch,
+    FakeLookup,
     PausingCollection,
     item,
     link_github,
@@ -299,8 +300,8 @@ async def _immediate_sync_conflicts_with_paused_sync(fetch, accounts, immediate_
 
 
 @pytest.mark.asyncio
-async def test_sync_transactions_ac8_immediate_sync_waits_for_earlier_sync_and_returns_its_own_items(two_syncs):
-    """sync-transactions AC8：沒有舊資料，比較早開始的同步寫完項目、還沒提交時按立即同步 → 不回 503；衝突重跑，等對方提交後寫入，回這次抓到的項目。"""
+async def test_sync_transactions_ac8_immediate_sync_waits_for_earlier_sync_and_returns_all_db_items_after_writing(two_syncs):
+    """sync-transactions AC8：沒有舊資料，比較早開始的同步寫完項目、還沒提交時按立即同步 → 不回 503；衝突重跑，等對方提交後寫入，回資料庫寫入後的全部項目（issue-203-sync-deletion 需求 17）。"""
     fetch, accounts = two_syncs
     await link_github()
 
@@ -325,6 +326,24 @@ async def test_sync_transactions_ac9_immediate_sync_superseded_by_later_sync_ret
     assert paused_result.outcome is SyncOutcome.SUCCEEDED
     stored = await db.github_issues.find_one({"id": 1, "user_id": USER})
     assert stored is not None and stored["platform_title"] == "paused"
+
+
+@pytest.mark.asyncio
+async def test_issue_203_sync_deletion_ac22_response_has_every_item_in_the_database_after_writing(monkeypatch):
+    """issue-203-sync-deletion AC22：立即同步成功 → 回應包括資料庫裡不在清單、平台狀態已完成的項目，不包括這次被刪掉的項目。"""
+    FakeLookup().install(monkeypatch, GITHUB)  # 沒有指定結果的項目查詢回「刪除」
+    await link_github()
+    await db.github_issues.insert_one({"id": 1, "platform_title": "已完成", "platform_status": "closed", "user_id": USER})
+    await db.github_issues.insert_one({"id": 2, "platform_title": "平台上已刪除", "platform_status": "open", "user_id": USER})
+    fetch = ControlledFetch()
+    monkeypatch.setattr(GITHUB, "fetch_items", fetch)
+    _, gate = fetch.plan([item(3, "清單裡")])
+    gate.set()
+
+    items = await platform_router.sync_platform_items_now(GITHUB, USER, Response())
+
+    assert sorted(i["platform_title"] for i in items) == ["已完成", "清單裡"]
+    assert all("_id" not in i for i in items)
 
 
 # ---------- GET ----------

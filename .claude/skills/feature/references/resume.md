@@ -25,8 +25,8 @@
 | 術語 | `<功能>-glossary.md` | PR 分支或 `origin/main` 的 `docs/glossary.md`；核准前重新確認 |
 | 規格草稿（文字修正是改動清單） | `<功能>-spec.md` | PR 分支的 `docs/specs/<功能>.md`；快速路徑是 PR 描述（`gh api repos/{owner}/{repo}/pulls/<PR> --jq .body`）。都找不到時，問開發者要重寫再核准還是取消 |
 | ADR 草稿 | `<功能>-adr-<名稱>.md` | PR 分支的 `docs/decisions/`；沒有時重寫，和規格一起重新核准 |
-| 審查報告 | `<功能>-spec-review-r<N>.md`、`<功能>-impl-review-r<N>.md`（N 是第幾輪） | 已貼出的看 PR 留言（`gh pr view <PR> --json comments`）；還沒貼出的問開發者要重跑還是不補 |
-| 改寫過漏洞細節的留言 | `<功能>-spec-review-r<N>-comment.md`、`<功能>-impl-review-r<N>-comment.md` | PR 留言，不重建 |
+| 審查報告 | `<功能>-spec-review-r<N>.md`、`<功能>-impl-review-r<N>.md`（N 是第幾輪） | 規格審查看 PR 描述的「規格審查」；實作審查看 PR 上的 review（`gh pr view <PR> --json reviews`）。還沒送出的問開發者要重跑還是不補 |
+| 要送出的 review | `<功能>-impl-review-r<N>.json` | PR 上的 review，不重建 |
 | 上一版規格 | `<功能>-spec-v<N>.md` | 只給第 2 次規格審查比對用，不恢復 |
 | advisory 內容 | `<功能>-advisory.json` | GitHub 上的 advisory（用 GHSA 編號讀回） |
 | PR 描述 | `<功能>-pr-body.md` | GitHub 上的 PR 描述 |

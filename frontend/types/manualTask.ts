@@ -65,4 +65,6 @@ export interface TaskUpdated extends Task {
   event_removed?: boolean;
   // 只改標題時，Google 事件的標題是否更新成功；沒有更新標題時是 null
   calendar_title_updated?: boolean | null;
+  // 子任務交給 AI 推斷的優先序被自動調整的階段
+  priority_adjustments?: PriorityAdjustment[];
 }

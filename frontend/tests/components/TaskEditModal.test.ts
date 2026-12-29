@@ -7,7 +7,7 @@ import type { Component } from 'vue';
 import TaskEditModal from '~/components/tasks/TaskEditModal.vue';
 import TodayTasks from '~/components/dashboard/TodayTasks.vue';
 import { fromDate, getLocalTimeZone } from '@internationalized/date';
-import { useTaskForm } from '~/composables/useTaskForm';
+import { AI_PRIORITY, useTaskForm } from '~/composables/useTaskForm';
 
 enableAutoUnmount(afterEach);
 
@@ -244,6 +244,75 @@ describe('TaskEditModal.vue', () => {
     await flushPromises();
 
     expect(wrapper.find(NOTE).exists()).toBe(false);
+    ctx.onCancel();
+  });
+
+  const AI_NOTE = 'AI 重新推斷的值和原本不同時';
+
+  it('issue-260-reinfer-on-edit AC12：已排程、To Do 的任務清空時長或優先序選「交給 AI 判斷」出現 AI 提示；填回原值消失；同時改截止日期換成「任務回到排程清單。」；狀態改成 Done 時照原本的規則', async () => {
+    const { wrapper, ctx } = await openEdit(scheduled());
+    const noteText = () => (wrapper.find(NOTE).exists() ? wrapper.find(NOTE).text() : null);
+
+    ctx.state.duration = '';
+    await flushPromises();
+    expect(noteText()).toContain(AI_NOTE);
+    ctx.state.duration = 60;
+    await flushPromises();
+    expect(noteText()).toBeNull();
+
+    ctx.state.priority = AI_PRIORITY;
+    await flushPromises();
+    expect(noteText()).toContain(AI_NOTE);
+    ctx.state.priority = 'Low';
+    await flushPromises();
+    expect(noteText()).toBeNull();
+
+    ctx.state.duration = '';
+    ctx.modelValue.value = null;
+    await flushPromises();
+    expect(noteText()).toContain(RELEASE_NOTE);
+    expect(noteText()).not.toContain(AI_NOTE);
+    ctx.modelValue.value = fromDate(new Date('2030-01-10T04:00:00Z'), getLocalTimeZone());
+
+    ctx.state.status = 'Done';
+    await flushPromises();
+    expect(noteText()).toBe(REMOVE_NOTE);
+    ctx.onCancel();
+  });
+
+  it('issue-260-reinfer-on-edit AC1：優先序選單的第一個選項是「交給 AI 判斷」，新增任務時預設選它；任務本身、建立時的階段列、新增階段的三個選單都有這個選項', async () => {
+    const SelectStub = defineComponent({
+      name: 'USelect',
+      props: {
+        items: { type: Array, default: () => [] },
+        modelValue: { type: String, default: '' },
+      },
+      setup: () => () => h('div', { 'data-testid': 'select' }),
+    });
+    const wrapper = mount(TaskEditModal, {
+      global: { stubs: { ...uiStubs, USelect: SelectStub } },
+    });
+    await flushPromises();
+    const ctx = useTaskForm();
+    ctx.resetForm();
+    ctx.addSubtaskRow();
+    await flushPromises();
+    const createSelects = wrapper.findAllComponents(SelectStub);
+    expect(createSelects.length).toBeGreaterThan(0);
+
+    ctx.startEditTask({ ...fullTask(), is_parent: true, priority: null });
+    ctx.startAddSubtask();
+    await flushPromises();
+    const draftSelects = wrapper.findAllComponents(SelectStub);
+
+    for (const select of [...createSelects, ...draftSelects]) {
+      expect((select.props('items') as unknown[])[0]).toEqual({
+        label: '交給 AI 判斷',
+        value: AI_PRIORITY,
+      });
+    }
+    expect(createSelects[0]!.props('modelValue')).toBe(AI_PRIORITY);
+    expect(draftSelects.length).toBeGreaterThan(0);
     ctx.onCancel();
   });
 

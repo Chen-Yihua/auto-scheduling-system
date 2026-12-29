@@ -1,6 +1,6 @@
 # 編輯任務時清空截止日期
 
-- 狀態：已核准
+- 狀態：部分被 [issue-260-reinfer-on-edit](issue-260-reinfer-on-edit.md) 取代（R1）
 - 等級：一般（改 `PUT /manual-tasks/{task_id}` 收到 `null` 的處理，以及清空截止日期算不算「改了」；改回未排程沿用 #242 的規則，不改刪除 Google 事件的流程）
 - 規格審查：有
 - issue：[#260](https://github.com/Chen-Yihua/auto-scheduling-system/issues/260)（拆成 2 個 PR，這是第 1 個；第 2 個是編輯時把所需時長、優先序留空交給 AI 重新推斷）

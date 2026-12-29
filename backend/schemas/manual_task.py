@@ -152,3 +152,5 @@ class ManualTaskUpdatedOut(ManualTaskOut):
     event_removed: bool = False
     # 只改標題時，Google 事件的標題是否更新成功；沒有更新標題時是 None
     calendar_title_updated: Optional[bool] = None
+    # 子任務交給 AI 推斷的優先序被自動調整的階段，沒有時是空清單
+    priority_adjustments: list[PriorityAdjustment] = []

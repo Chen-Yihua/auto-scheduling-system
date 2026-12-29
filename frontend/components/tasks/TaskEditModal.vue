@@ -39,6 +39,7 @@ const {
   onDeleteSubtask,
   deleting,
   willReschedule,
+  willReinfer,
   willRemoveEvent,
 } = useTaskForm();
 
@@ -123,6 +124,17 @@ onMounted(async () => {
               </p>
             </div>
             <div
+              v-else-if="willReinfer"
+              data-testid="reschedule-note"
+              class="flex items-start gap-2 rounded-lg bg-warning/10 text-warning text-sm px-4 py-3"
+            >
+              <UIcon name="i-lucide-calendar-x" class="w-4 h-4 flex-shrink-0 mt-0.5" />
+              <p>
+                AI 重新推斷的值和原本不同時，儲存後會從 Google
+                日曆移除這個任務的時段（後面已排程的階段也會一起移除），任務回到排程清單。
+              </p>
+            </div>
+            <div
               v-else-if="willRemoveEvent"
               data-testid="reschedule-note"
               class="flex items-start gap-2 rounded-lg bg-warning/10 text-warning text-sm px-4 py-3"
@@ -132,7 +144,8 @@ onMounted(async () => {
             </div>
 
             <NoticeBox icon="i-lucide-sparkles">
-              「優先級」「預估時長」不確定的話都可以先留空，AI 會依照標題和描述自動幫你判斷。
+              「優先級」「預估時長」不確定的話都可以先留空或選「交給 AI 判斷」，AI
+              會依照標題和描述自動幫你判斷。
               如果有標題、描述講不清楚、但會影響判斷的細節（例如這份報告的老師改得特別嚴格），
               可以寫在下面的「給 AI 的提醒」欄位，AI 判斷時會一併參考。
             </NoticeBox>
@@ -160,15 +173,10 @@ onMounted(async () => {
               <UFormField
                 name="Priority"
                 size="lg"
-                hint="不確定可留空，AI 會幫你評估"
+                hint="不確定可選「交給 AI 判斷」"
                 class="flex-1 min-w-0"
               >
-                <USelect
-                  v-model="state.priority"
-                  placeholder="留空讓 AI 評估"
-                  :items="priorityItems"
-                  class="w-full"
-                />
+                <USelect v-model="state.priority" :items="priorityItems" class="w-full" />
               </UFormField>
             </div>
 
@@ -222,7 +230,7 @@ onMounted(async () => {
               <label class="w-26 shrink-0 whitespace-nowrap text-toned mt-2">給 AI 的提醒</label>
               <UFormField
                 size="lg"
-                hint="優先權/時長留空讓 AI 評估時，這裡可以補充你知道、但標題描述看不出來的資訊，例如「老師改得特別嚴格」"
+                hint="優先權/時長留空或選「交給 AI 判斷」時，這裡可以補充你知道、但標題描述看不出來的資訊，例如「老師改得特別嚴格」"
                 class="flex-1 min-w-0"
               >
                 <UTextarea
@@ -251,8 +259,8 @@ onMounted(async () => {
               </div>
               <p v-if="state.subtasks.length > 0" class="text-xs text-muted">
                 依順序成為階段 1～{{ state.subtasks.length }}（最多
-                {{ maxSubtasks }} 個）；後面階段的優先級不能高於前面的階段， 優先級和時長留空由 AI
-                評估。
+                {{ maxSubtasks }} 個）；後面階段的優先級不能高於前面的階段，
+                優先級和時長留空或選「交給 AI 判斷」時由 AI 評估。
               </p>
               <div
                 v-for="(subtask, index) in state.subtasks"
@@ -266,13 +274,7 @@ onMounted(async () => {
                   size="sm"
                   class="flex-1 min-w-32"
                 />
-                <USelect
-                  v-model="subtask.priority"
-                  placeholder="優先級"
-                  :items="priorityItems"
-                  size="sm"
-                  class="w-24"
-                />
+                <USelect v-model="subtask.priority" :items="priorityItems" size="sm" class="w-24" />
                 <UInput
                   v-model="subtask.duration"
                   type="number"
@@ -377,7 +379,6 @@ onMounted(async () => {
                 />
                 <USelect
                   v-model="subtaskDraft.priority"
-                  placeholder="優先級"
                   :items="priorityItems"
                   size="sm"
                   class="w-24"

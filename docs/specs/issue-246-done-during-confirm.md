@@ -4,7 +4,7 @@
 - 等級：高風險（同時操作時資料庫與 Google 日曆的一致性）
 - 規格審查：有
 - issue：#246
-- PR：（開 PR 後補）
+- PR：[#270](https://github.com/Chen-Yihua/auto-scheduling-system/pull/270)
 
 ## 簡短說明
 確認排程逐筆寫入 Google 日曆的途中，任務被標記完成（使用者在另一個分頁標記，或外部平台同步帶回完成），這筆不再寫入日曆，改列在確認結果的失敗清單。

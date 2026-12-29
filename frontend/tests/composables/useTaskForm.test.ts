@@ -1126,6 +1126,32 @@ describe('useTaskForm', () => {
     expect(lastErrorToast()?.description).toBe(RATE_LIMIT_HINT);
   });
 
+  it('AC45：帶階段建立時，所有階段的時長都有填、優先序維持交給 AI 被限流 → 提示自己填寫', async () => {
+    const ctx = useTaskForm();
+    fillStagedForm(ctx);
+    ctx.state.subtasks[1]!.duration = '30';
+    fetchSpy.mockRejectedValueOnce(apiError('RATE_LIMITED', '後端限流說明'));
+    vi.spyOn(console, 'error').mockImplementationOnce(() => {});
+
+    await ctx.onSubmit(submitEvent(ctx.state));
+
+    expect(lastErrorToast()?.description).toBe(RATE_LIMIT_HINT);
+  });
+
+  it('AC46：新增階段時長有填、優先序維持交給 AI 被限流 → 提示自己填寫', async () => {
+    const ctx = useTaskForm();
+    ctx.startEditTask(parentTask(2));
+    ctx.startAddSubtask();
+    ctx.subtaskDraft.title = '新階段';
+    ctx.subtaskDraft.duration = '30';
+    fetchSpy.mockRejectedValueOnce(apiError('RATE_LIMITED', '後端限流說明'));
+    vi.spyOn(console, 'error').mockImplementationOnce(() => {});
+
+    await ctx.onAddSubtask();
+
+    expect(lastErrorToast()?.description).toBe(RATE_LIMIT_HINT);
+  });
+
   it('AC46、AC51：新增階段被限流 → 沒填所需時間時提示自己填寫，兩個欄位都填了就沒有說明', async () => {
     const ctx = useTaskForm();
     ctx.startEditTask(parentTask(2));

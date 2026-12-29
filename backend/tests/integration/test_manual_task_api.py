@@ -1851,8 +1851,14 @@ async def test_issue_260_reinfer_on_edit_ac2_both_fields_left_empty_are_inferred
 
 
 @pytest.mark.asyncio
-async def test_issue_260_reinfer_on_edit_ac3_gemini_failure_falls_back_to_defaults(google, logged_in_user):
+async def test_issue_260_reinfer_on_edit_ac3_gemini_failure_falls_back_to_defaults(google, logged_in_user, monkeypatch):
     """issue-260-reinfer-on-edit AC3：Gemini 用戶端失敗時，PUT 送兩個 null → 200；優先序 Medium、時長 60，理由是「AI 無法判斷，套用預設值」。"""
+    import services.task_inference as task_inference
+
+    def fail(**kwargs):
+        raise RuntimeError("Gemini 呼叫失敗")
+
+    monkeypatch.setattr(task_inference.client.models, "generate_content", fail)
     await edit.seed_task(event_id=None, duration=120, priority="Low")
 
     res = await _put("t1", duration=None, priority=None)
@@ -1866,13 +1872,14 @@ async def test_issue_260_reinfer_on_edit_ac3_gemini_failure_falls_back_to_defaul
 async def test_issue_260_reinfer_on_edit_ac4_stage_priority_is_inferred_with_the_whole_chain_and_adjusted(google, logged_in_user, reinfer):
     """issue-260-reinfer-on-edit AC4：階段 1 Medium、階段 2 Low，PUT 階段 2 送新標題與 priority: null；Gemini 推斷 High → Gemini 收到主任務標題與整條階段（階段 2 是新標題），推斷位置是階段 2；階段 2 存成 Medium；priority_adjustments 列出階段 2、from High、to Medium、比較階段 1。"""
     await _seed_stage_priorities("Medium", "Low", events=False)
+    await db.manual_tasks.update_one({"_id": "p"}, {"$set": {"description": "主任務描述"}})
     reinfer["stage"] = {"priority": "High", "duration": 45, "reason": "階段理由"}
 
     res = await _put("s2", title="新標題", priority=None)
 
     assert res.status_code == 200, res.text
-    kind, parent_title, _, chain, indexes = reinfer["calls"][0]
-    assert (kind, parent_title, indexes) == ("subtasks", "主任務", [1])
+    kind, parent_title, parent_description, chain, indexes = reinfer["calls"][0]
+    assert (kind, parent_title, parent_description, indexes) == ("subtasks", "主任務", "主任務描述", [1])
     assert [s["title"] for s in chain] == ["階段 s1", "新標題"]
     stage = await fakes.stage_doc("s2")
     assert (stage["priority"], stage["duration"], stage["inferred_fields"]) == ("Medium", 30, ["priority"])
@@ -2023,3 +2030,6 @@ async def test_issue_260_reinfer_on_edit_r4_other_users_task_is_404_without_gemi
     assert res.status_code == 404
     assert reinfer["calls"] == []
     assert await edit.doc() == before
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        for _ in range(10):
+            assert (await _post_task(ac, _plain())).status_code == 201

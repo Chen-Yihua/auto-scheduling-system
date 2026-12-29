@@ -41,12 +41,12 @@ const MAX_SUBTASKS = 10;
 // toast 的說明文字預設不分行，'\n' 會被當成空白
 const MULTILINE_TOAST_UI = { description: 'whitespace-pre-line' };
 
-// 子任務的截止日用日期輸入（YYYY-MM-DD），空字串代表無期限
 // 優先序下拉選單代表「交給 AI 判斷」的值（選單的選項值不能是空字串），送出時轉成 null
 export const AI_PRIORITY = 'AI';
 const isAiPriority = (value: string | null | undefined) => !value || value === AI_PRIORITY;
 const priorityPayload = (value: string) => (isAiPriority(value) ? null : value);
 
+// 子任務的截止日用日期輸入（YYYY-MM-DD），空字串代表無期限
 interface SubtaskDraft {
   title: string;
   priority: string;

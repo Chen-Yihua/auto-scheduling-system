@@ -1,6 +1,6 @@
 """以使用者為單位操作 Google Calendar，access_token 過期時自動換新重試。"""
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 
 import httpx
 from core.errors import AppError, ExternalServiceError, InvalidRequestError, ReauthRequiredError
@@ -11,7 +11,12 @@ from core.datetimes import to_utc_datetime
 from crud.google_tokens import get_google_calendar_token, is_google_calendar_connected
 from services.google.api_errors import google_detail, google_error_code, rate_limit_headers
 from services.google.oauth import GOOGLE_REAUTH_DETAIL, refresh_google_calendar_token
-from crud.schedulable_items import EventIdWrite, set_calendar_event_id_for_composite
+from crud.schedulable_items import (
+    EventIdWrite,
+    TaskDone,
+    clear_calendar_event_id_for_composite,
+    set_calendar_event_id_for_composite,
+)
 from services.google.calendar_client import (
     RetryBudget,
     fetch_google_calendar_list,
@@ -28,6 +33,7 @@ logger = logging.getLogger(__name__)
 PREVIOUS_STAGE_WRITE_FAILED = "前一個階段寫入失敗"
 ALREADY_SCHEDULED_DETAIL = "任務已經排入行事曆"
 TASK_MISSING_DETAIL = "任務已不存在"
+TASK_DONE_DETAIL = "任務已經完成"
 LEFTOVER_EVENT_NOTE = "；多建立的 Google 日曆事件沒有刪掉，請到 Google 日曆手動刪除"
 DELETE_RETRY_DETAIL = "刪除 Google Calendar 事件失敗，請稍後重試"
 
@@ -192,6 +198,20 @@ async def create_calendar_events_for_scheduled_tasks(clerk_id: str, scheduled: l
             continue
 
         write = await set_calendar_event_id_for_composite(clerk_id, task["task_id"], event["id"], task["start"], task["end"])
+        if isinstance(write, TaskDone):
+            # 不加入 failed_ids：已完成的階段不擋後面的階段
+            note = await _delete_unrecorded_event(access_token, primary_calendar_id, task["task_id"], event["id"], budget)
+            start = to_utc_datetime(write.scheduled_start)
+            if write.calendar_event_id and start is not None and start > datetime.now(timezone.utc):
+                # 先清資料庫再刪 Google：條件不成立（編號已被換掉）時什麼都不刪
+                if await clear_calendar_event_id_for_composite(clerk_id, task["task_id"], write.calendar_event_id):
+                    note = await _delete_unrecorded_event(
+                        access_token, primary_calendar_id, task["task_id"], write.calendar_event_id, budget,
+                    ) or note
+            failed.append({
+                "task_id": task["task_id"], "title": task["title"], "reason": TASK_DONE_DETAIL + note, "error_code": None,
+            })
+            continue
         if write != EventIdWrite.WRITTEN:
             reason = ALREADY_SCHEDULED_DETAIL if write == EventIdWrite.ALREADY_SCHEDULED else TASK_MISSING_DETAIL
             reason += await _delete_unrecorded_event(access_token, primary_calendar_id, task["task_id"], event["id"], budget)

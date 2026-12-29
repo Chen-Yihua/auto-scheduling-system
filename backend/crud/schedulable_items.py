@@ -5,6 +5,7 @@ id 加上來源前綴（例如 "github:42"）：不同平台的 id 可能重複�
 """
 from collections import Counter
 from datetime import datetime, timezone
+from dataclasses import dataclass
 from enum import Enum
 from pymongo.asynchronous.client_session import AsyncClientSession
 from core import database
@@ -24,6 +25,7 @@ from crud.manual_task import (
     write_manual_task_order,
 )
 from platforms import PLATFORMS
+from schemas.manual_task import StatusEnum
 
 SOURCE_MANUAL = "manual"
 INVALID_TASK_ID_DETAIL = "任務 id 格式錯誤"
@@ -43,6 +45,13 @@ class EventIdWrite(Enum):
     WRITTEN = "written"
     ALREADY_SCHEDULED = "already_scheduled"
     TASK_MISSING = "task_missing"
+
+
+@dataclass(frozen=True)
+class TaskDone:
+    """確認排程寫回時任務已經完成。帶出讀到的事件編號與排程開始時間，給呼叫端判斷要不要清掉已有的事件。"""
+    calendar_event_id: str | None
+    scheduled_start: datetime | None
 
 
 def make_composite_id(source: str, item_id) -> str:
@@ -304,10 +313,11 @@ async def clear_calendar_event_id_for_composite(
 
 async def set_calendar_event_id_for_composite(
     user_id: str, composite_id: str, calendar_event_id: str, scheduled_start: datetime, scheduled_end: datetime,
-) -> EventIdWrite:
+) -> EventIdWrite | TaskDone:
     """
-    把確認排程後的 Google Calendar 事件 id 與時段寫回對應的項目，只在項目還沒有事件編號時寫入。
-    沒寫入時再讀一次項目，分出是已有事件編號、還是項目不存在（或不屬於 user_id）。
+    把確認排程後的 Google Calendar 事件 id 與時段寫回對應的項目，只在項目還沒有事件編號、也還沒完成時寫入。
+    沒寫入時再讀一次項目挑原因：不存在（或不屬於 user_id）、已完成（TaskDone）、已有事件編號，照這個順序。
+    這次讀取只用來挑原因，寫不寫入由寫入條件決定。
     不丟找不到的錯：呼叫端要在 Google 上刪掉剛建立的事件，否則會留下沒記錄的事件。
     """
     source, raw_id = parse_composite_id(composite_id)
@@ -315,21 +325,27 @@ async def set_calendar_event_id_for_composite(
         if await set_calendar_event_id(raw_id, user_id, calendar_event_id, scheduled_start, scheduled_end):
             return EventIdWrite.WRITTEN
         try:
-            await get_manual_task_by_id(raw_id, user_id)
+            task = await get_manual_task_by_id(raw_id, user_id)
         except NotFoundError:
             return EventIdWrite.TASK_MISSING
+        if task.get("status") == StatusEnum.done:
+            return TaskDone(task.get("calendar_event_id"), task.get("scheduled_start"))
         return EventIdWrite.ALREADY_SCHEDULED
 
     platform = _external_platform(source)
     query = {"id": _external_id(platform, raw_id), "user_id": user_id}
     result = await platform.collection.update_one(
-        {**query, "calendar_event_id": None},
+        {**query, "calendar_event_id": None, "done": {"$ne": True}, **platform.not_done_filter()},
         {"$set": {"calendar_event_id": calendar_event_id, "scheduled_start": scheduled_start, "scheduled_end": scheduled_end}},
     )
     if result.matched_count == 1:
         return EventIdWrite.WRITTEN
-    exists = await platform.collection.find_one(query, {"_id": 1}) is not None
-    return EventIdWrite.ALREADY_SCHEDULED if exists else EventIdWrite.TASK_MISSING
+    doc = await platform.collection.find_one(query)
+    if doc is None:
+        return EventIdWrite.TASK_MISSING
+    if doc.get("done") or platform.is_done(doc):
+        return TaskDone(doc.get("calendar_event_id"), doc.get("scheduled_start"))
+    return EventIdWrite.ALREADY_SCHEDULED
 
 
 def make_notice(kind: str, with_released_stages: bool = False, now: datetime | None = None) -> dict:

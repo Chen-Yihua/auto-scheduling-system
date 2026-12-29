@@ -44,7 +44,7 @@ export interface FailedConfirmation {
   task_id: string;
   title: string;
   reason: string;
-  // 寫入 Google 失敗的原因；寫入前檢查不通過、前一個階段寫入失敗是 null
+  // 寫入 Google 失敗的原因；寫入前檢查不通過、寫回時任務已經完成、前一個階段寫入失敗是 null
   error_code: string | null;
 }
 

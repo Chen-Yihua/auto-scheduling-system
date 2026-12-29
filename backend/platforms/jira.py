@@ -221,6 +221,9 @@ class JiraPlatform(PlatformAdapter):
     def is_done(self, item):
         return item.get("status_category") == "done"
 
+    def not_done_filter(self):
+        return {"status_category": {"$ne": "done"}}
+
     def completed_at(self, item):
         return to_utc_datetime(item.get("platform_completed_at"))
 

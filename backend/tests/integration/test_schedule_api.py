@@ -1025,6 +1025,38 @@ async def test_issue_221_overlap_confirm_ac13_when_lock_fails_second_write_back_
     assert [(f["task_id"], f["reason"], f["error_code"]) for f in body["failed"]] == [("manual:t1", "任務已經排入行事曆", None)]
 
 
+@pytest.mark.asyncio
+async def test_issue_246_done_during_confirm_ac1_task_marked_done_mid_confirm_is_not_left_on_calendar(monkeypatch, logged_in_user):
+    """
+    issue-246-done-during-confirm AC1：確認排程寫入途中、還沒寫到手動任務 X 時，使用者把 X 標記完成 →
+    X 沒有事件編號與排程時段、Google 建立的事件被刪掉、failed 是任務已經完成（error_code 是 null）、confirmed 是空的。
+    """
+    from core.database import db
+
+    await db.manual_tasks.insert_one({
+        "_id": "x", "user_id": "test_user_123", "title": "任務x", "status": "To Do",
+        "priority": "High", "duration": 30, "due_date": None, "sort_order": None, "calendar_event_id": None,
+    })
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        async def tab_b_marks_done():
+            res = await ac.patch("/schedule/tasks/done", json={"task_id": "manual:x", "done": True})
+            assert res.status_code == status.HTTP_200_OK
+
+        google = _fake_google(monkeypatch, on_first_create=tab_b_marks_done)
+        suggestion = await ac.post("/schedule/suggest", json={})
+        assert suggestion.status_code == status.HTTP_200_OK
+        res = await ac.post("/schedule/confirm", json={"suggestion_id": suggestion.json()["suggestion_id"]})
+
+    task = await db.manual_tasks.find_one({"_id": "x"})
+    assert task["status"] == "Done"
+    assert task["calendar_event_id"] is None and task.get("scheduled_start") is None
+    assert google["deleted"] == ["event-1"]
+    body = res.json()
+    assert body["confirmed"] == []
+    assert [(f["task_id"], f["reason"], f["error_code"]) for f in body["failed"]] == [("manual:x", "任務已經完成", None)]
+
+
 # ---------- issue-223-tab-suggestion：確認只寫入帶來的那份建議 ----------
 
 async def _suggest(ac, preferences=None):

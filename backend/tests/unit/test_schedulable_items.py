@@ -661,3 +661,63 @@ async def test_issue_221_overlap_confirm_ac13_composite_write_keeps_existing_eve
     assert await write("sched-user", "manual:gone", "event-2", _T, _T) == schedulable_items.EventIdWrite.TASK_MISSING
     assert await write("someone-else", "manual:t1", "event-2", _T, _T) == schedulable_items.EventIdWrite.TASK_MISSING
     assert await write("sched-user", "moodle:https://m/none", "event-2", _T, _T) == schedulable_items.EventIdWrite.TASK_MISSING
+
+
+@pytest.mark.asyncio
+async def test_issue_246_done_during_confirm_ac9_done_manual_task_is_not_written():
+    """issue-246-done-during-confirm AC9：手動任務已完成、沒有事件編號 → 回傳已完成，任務沒有事件編號與排程時段。"""
+    await db.manual_tasks.insert_one({"_id": "t1", "user_id": "sched-user", "title": "任務", "status": "Done", "calendar_event_id": None})
+
+    result = await schedulable_items.set_calendar_event_id_for_composite("sched-user", "manual:t1", "event-2", _T, _T)
+
+    assert isinstance(result, schedulable_items.TaskDone)
+    task = await db.manual_tasks.find_one({"_id": "t1"})
+    assert task["calendar_event_id"] is None
+    assert task.get("scheduled_start") is None
+
+
+@pytest.mark.asyncio
+async def test_issue_246_done_during_confirm_ac9_done_manual_task_with_event_id_keeps_it_and_reports_it():
+    """issue-246-done-during-confirm AC9：手動任務已完成而且已有事件編號 → 回傳已完成並帶出事件編號與開始時間，事件編號不變。"""
+    await db.manual_tasks.insert_one({
+        "_id": "t1", "user_id": "sched-user", "title": "任務", "status": "Done",
+        "calendar_event_id": "event-1", "scheduled_start": _T,
+    })
+
+    result = await schedulable_items.set_calendar_event_id_for_composite("sched-user", "manual:t1", "event-2", _T, _T)
+
+    assert isinstance(result, schedulable_items.TaskDone)
+    assert result.calendar_event_id == "event-1"
+    assert result.scheduled_start.replace(tzinfo=timezone.utc) == _T
+    assert (await db.manual_tasks.find_one({"_id": "t1"}))["calendar_event_id"] == "event-1"
+
+
+@pytest.mark.asyncio
+async def test_issue_246_done_during_confirm_ac10_write_condition_agrees_with_platform_is_done():
+    """
+    issue-246-done-during-confirm AC10：GitHub、Jira、Moodle 的項目各取「平台回報完成」與「沒回報」的欄位組合 →
+    寫入條件擋下的，正好是 platform.is_done 為 true 的。
+    """
+    from platforms import PLATFORMS
+
+    cases = [
+        ("github", db.github_issues, 1, {"platform_status": "closed"}),
+        ("github", db.github_issues, 2, {"platform_status": "open"}),
+        ("github", db.github_issues, 3, {}),
+        ("jira", db.jira_issues, "J1", {"status_category": "done"}),
+        ("jira", db.jira_issues, "J2", {"status_category": "new"}),
+        ("jira", db.jira_issues, "J3", {}),
+        ("moodle", db.moodle_assignments, "https://m/1", {}),
+    ]
+    for source, collection, item_id, fields in cases:
+        doc = {"id": item_id, "user_id": "sched-user", "platform_title": "項目", "calendar_event_id": None, **fields}
+        await collection.insert_one(dict(doc))
+
+        result = await schedulable_items.set_calendar_event_id_for_composite("sched-user", f"{source}:{item_id}", "event-2", _T, _T)
+
+        if PLATFORMS[source].is_done(doc):
+            assert isinstance(result, schedulable_items.TaskDone), (source, fields)
+            assert (await collection.find_one({"id": item_id}))["calendar_event_id"] is None
+        else:
+            assert result == schedulable_items.EventIdWrite.WRITTEN, (source, fields)
+            assert (await collection.find_one({"id": item_id}))["calendar_event_id"] == "event-2"

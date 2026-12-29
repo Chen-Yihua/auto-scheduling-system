@@ -235,6 +235,9 @@ class GithubPlatform(PlatformAdapter):
     def is_done(self, item):
         return item.get("platform_status") == "closed"
 
+    def not_done_filter(self):
+        return {"platform_status": {"$ne": "closed"}}
+
     def completed_at(self, item):
         return to_utc_datetime(item.get("platform_completed_at"))
 

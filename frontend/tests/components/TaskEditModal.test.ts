@@ -146,7 +146,7 @@ describe('TaskEditModal.vue', () => {
     return { wrapper, ctx };
   }
 
-  it('issue-242-edit-scheduled AC17：打開未完成、已排程的任務，一開始沒有提示；改了時長、截止日期、優先序、To Do → In Progress 任一個才出現，改回原值消失；只改標題或描述、清空截止日期時沒有', async () => {
+  it('issue-242-edit-scheduled AC17：打開未完成、已排程的任務，一開始沒有提示；改了時長、截止日期、優先序、To Do → In Progress 任一個才出現，改回原值消失；只改標題或描述時沒有', async () => {
     const { wrapper, ctx } = await openEdit(scheduled());
     const noteText = () => (wrapper.find(NOTE).exists() ? wrapper.find(NOTE).text() : null);
     expect(noteText()).toBeNull();
@@ -181,9 +181,21 @@ describe('TaskEditModal.vue', () => {
 
     ctx.state.title = '新標題';
     ctx.state.description = '新描述';
-    ctx.modelValue.value = null;
     await flushPromises();
     expect(noteText()).toBeNull();
+    ctx.onCancel();
+  });
+
+  it('issue-260-clear-due-date AC6：打開已排程、To Do、有截止日期的任務，清除截止日期出現「任務回到排程清單。」的提示；選回原本的日期後消失', async () => {
+    const { wrapper, ctx } = await openEdit(scheduled());
+
+    ctx.modelValue.value = null;
+    await flushPromises();
+    expect(wrapper.find(NOTE).text()).toContain(RELEASE_NOTE);
+
+    ctx.modelValue.value = fromDate(new Date('2030-01-10T04:00:00Z'), getLocalTimeZone());
+    await flushPromises();
+    expect(wrapper.find(NOTE).exists()).toBe(false);
     ctx.onCancel();
   });
 

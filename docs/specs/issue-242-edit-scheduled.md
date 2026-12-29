@@ -1,7 +1,7 @@
 # 修改已排程的任務後，Google 日曆與排程跟著更新
 
 - issue：[#242](https://github.com/Chen-Yihua/auto-scheduling-system/issues/242)
-- 狀態：已核准
+- 狀態：部分被 [issue-260-clear-due-date](issue-260-clear-due-date.md) 取代（AC17）
 - 等級：高風險（要刪除、修改 Google 日曆事件並清事件編號，屬於和外部系統同步的一致性）
 - 規格審查：有
 - PR：#261

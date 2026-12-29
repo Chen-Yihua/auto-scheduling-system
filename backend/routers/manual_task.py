@@ -370,18 +370,29 @@ async def update_manual_task(
     規則與順序見 services/scheduled_edit.py、services/stage_release.py。
     """
     user_id = clerk_user["sub"]
-    # exclude_none：沒帶的欄位保留原值，不被 None 覆蓋
-    changes = taskInput.model_dump(exclude_none=True)
+    # exclude_unset：沒帶的欄位保留原值；帶了 null 的欄位（截止日期、提示文字）會清空
+    changes = taskInput.model_dump(exclude_unset=True)
+    # 所需時長、優先序送 null 時保留原值；要在檢查與判斷改回未排程之前拿掉，否則會被當成改了
+    for field in ("duration", "priority"):
+        if changes.get(field) is None:
+            changes.pop(field, None)
+
+    def effective_changes(task: dict) -> dict:
+        # 主任務不能有提示文字，null 當成沒送；改回未排程的判斷不看提示文字，apply_change 收原本的 changes 即可
+        if task.get("is_parent") and changes.get("inference_hint", "") is None:
+            return {k: v for k, v in changes.items() if k != "inference_hint"}
+        return changes
 
     # 檢查刪 Google 事件前先做完；交易裡讀到新的內容時會再檢查一次
     async def check(task: dict, session: AsyncClientSession | None) -> None:
-        if task.get("is_parent") and any(field in changes for field in manual_task_crud.PARENT_ONLY_FROM_SUBTASKS):
+        task_changes = effective_changes(task)
+        if task.get("is_parent") and any(field in task_changes for field in manual_task_crud.PARENT_ONLY_FROM_SUBTASKS):
             raise InvalidRequestError(manual_task_crud.PARENT_FIELDS_REJECTED)
-        await manual_task_crud.validate_task_change(task, changes, session)
+        await manual_task_crud.validate_task_change(task, task_changes, session)
 
     async def update(task: dict, session: AsyncClientSession):
         now = datetime.now(timezone.utc)
-        fields = {**changes, "updated": now}
+        fields = {**effective_changes(task), "updated": now}
         if taskInput.status is not None:
             fields["completed_at"] = manual_task_crud.completed_at_after_status_change(
                 task.get("status"), task.get("completed_at"), taskInput.status, now

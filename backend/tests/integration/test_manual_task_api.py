@@ -1173,7 +1173,7 @@ async def test_issue_242_edit_scheduled_ac1_in_progress_back_to_todo_unschedules
 ], ids=["description-only", "same-values", "null-due-date"])
 @pytest.mark.asyncio
 async def test_issue_242_edit_scheduled_ac2_changes_that_do_not_count_keep_the_task_scheduled(google, google_title_http, logged_in_user, fields):
-    """issue-242-edit-scheduled AC2：只改描述、所有欄位都送和存著相同的值、due_date 送 null → released 是 false；沒有呼叫 Google；事件編號不變。"""
+    """issue-242-edit-scheduled AC2、issue-260-clear-due-date AC5：只改描述、所有欄位都送和存著相同的值、原本沒有截止日期而 due_date 送 null → released 是 false；沒有呼叫 Google；事件編號不變。"""
     await edit.seed_task()
     before = await edit.doc()
 
@@ -1643,3 +1643,175 @@ async def test_issue_242_sync_bell_ac22_conflict_in_transaction_records_nothing(
 
     assert res.status_code == 409
     assert await _notice("t1") is None
+
+
+# ---------- issue-260-clear-due-date ----------
+
+_DUE = datetime(2030, 1, 10, tzinfo=timezone.utc)
+
+
+async def _seed_due_stages(*events):
+    """階段各有截止日期（依序 1/10、1/20、1/30），主任務的截止日期是 2/10。"""
+    await fakes.seed_stages(*[("todo", e) for e in events], parent_due=datetime(2030, 2, 10, tzinfo=timezone.utc))
+    for n in range(1, len(events) + 1):
+        await db.manual_tasks.update_one({"_id": f"s{n}"}, {"$set": {"due_date": datetime(2030, 1, 10 * n, tzinfo=timezone.utc)}})
+
+
+@pytest.mark.asyncio
+async def test_issue_260_clear_due_date_ac1_form_payload_with_null_due_date_clears_it(google, logged_in_user):
+    """issue-260-clear-due-date AC1（重現 bug）：截止日期是某天的一般任務，PUT 送表單的完整內容與 due_date: null → 200；GET 回的 due_date 是 null，其他欄位是送出的值。"""
+    await edit.seed_task(event_id=None, due_date=_DUE)
+
+    res = await _put(
+        "t1", title="新標題", description="新描述", due_date=None, status="In Progress",
+        priority="Low", duration=45, inference_hint="新提示",
+    )
+
+    assert res.status_code == 200, res.text
+    assert res.json()["due_date"] is None
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        got = (await ac.get("/manual-tasks/t1")).json()
+    assert got["due_date"] is None
+    assert (got["title"], got["description"], got["status"], got["priority"], got["duration"], got["inference_hint"]) == (
+        "新標題", "新描述", "In Progress", "Low", 45, "新提示",
+    )
+
+
+@pytest.mark.parametrize("target", ["p", "s2"], ids=["parent", "stage"])
+@pytest.mark.asyncio
+async def test_issue_260_clear_due_date_ac1_clearing_a_parent_or_stage_keeps_the_other_due_dates(google, logged_in_user, target):
+    """issue-260-clear-due-date AC1：主任務與階段都有截止日期，清空主任務或階段 2 的 → 200；被清空的是 null，其他階段與主任務的不變。"""
+    await _seed_due_stages(None, None)
+    before = {i: (await fakes.stage_doc(i))["due_date"] for i in ("p", "s1", "s2")}
+
+    res = await _put(target, due_date=None)
+
+    assert res.status_code == 200, res.text
+    for i, value in before.items():
+        assert (await fakes.stage_doc(i))["due_date"] == (None if i == target else value)
+
+
+@pytest.mark.asyncio
+async def test_issue_260_clear_due_date_ac2_put_with_only_title_keeps_other_fields(google, logged_in_user):
+    """issue-260-clear-due-date AC2：PUT 只送 title → 200；標題更新，截止日期、所需時長、優先序、提示文字都不變。"""
+    await edit.seed_task(event_id=None, due_date=_DUE)
+    await db.manual_tasks.update_one({"_id": "t1"}, {"$set": {"inference_hint": "提示"}})
+
+    res = await _put("t1", title="新標題")
+
+    assert res.status_code == 200, res.text
+    task = await edit.doc()
+    assert task["title"] == "新標題"
+    assert (task["due_date"], task["duration"], task["priority"], task["inference_hint"]) == (
+        _DUE, 60, "High", "提示",
+    )
+
+
+@pytest.mark.asyncio
+async def test_issue_260_clear_due_date_ac3_clearing_due_date_unschedules_a_scheduled_task(google, logged_in_user):
+    """issue-260-clear-due-date AC3：已排程、To Do、有截止日期的一般任務，PUT 送 due_date: null → released 是 true；Google 事件刪除；截止日期、事件編號、排程時段都是 null。"""
+    await edit.seed_task(due_date=_DUE)
+
+    res = await _put("t1", due_date=None)
+
+    assert res.status_code == 200, res.text
+    assert res.json()["released"] is True
+    assert google.deleted == [["ev-1"]]
+    task = await edit.doc()
+    assert task["due_date"] is None
+    _assert_unscheduled(task)
+
+
+@pytest.mark.asyncio
+async def test_issue_260_clear_due_date_ac4_clearing_a_stage_due_date_unschedules_it_and_later_stages(google, logged_in_user):
+    """issue-260-clear-due-date AC4：3 個階段都已排程，PUT 階段 2 due_date: null → 階段 2、3 的事件刪除、編號是 null，released_stages 是階段 3；階段 1 不變。"""
+    await _seed_due_stages("ev-1", "ev-2", "ev-3")
+
+    res = await _put("s2", due_date=None)
+
+    assert res.status_code == 200, res.text
+    assert google.deleted == [["ev-3", "ev-2"]]
+    assert [(r["task_id"], r["stage"]) for r in res.json()["released_stages"]] == [("s3", 3)]
+    assert await fakes.event_ids("s1", "s2", "s3") == ["ev-1", None, None]
+    assert (await fakes.stage_doc("s2"))["due_date"] is None
+
+
+@pytest.mark.asyncio
+async def test_issue_260_clear_due_date_ac7_null_inference_hint_clears_it(google, logged_in_user):
+    """issue-260-clear-due-date AC7：有提示文字的一般任務，PUT 送 inference_hint: null → 200；inference_hint 是 null。"""
+    await edit.seed_task(event_id=None)
+    await db.manual_tasks.update_one({"_id": "t1"}, {"$set": {"inference_hint": "提示"}})
+
+    res = await _put("t1", inference_hint=None)
+
+    assert res.status_code == 200, res.text
+    assert (await edit.doc())["inference_hint"] is None
+
+
+@pytest.mark.parametrize("field", ["title", "description", "status"])
+@pytest.mark.asyncio
+async def test_issue_260_clear_due_date_ac8_null_title_description_or_status_is_rejected(google, logged_in_user, field):
+    """issue-260-clear-due-date AC8：已排程的一般任務，送 title、description 或 status 的 null → 422；任務完全不變，沒有呼叫 Google。"""
+    await edit.seed_task(due_date=_DUE)
+    before = await edit.doc()
+
+    res = await _put("t1", **{field: None})
+
+    assert res.status_code == 422
+    assert await edit.doc() == before
+    assert google.deleted == []
+
+
+@pytest.mark.asyncio
+async def test_issue_260_clear_due_date_ac8_empty_description_still_clears_it(google, logged_in_user):
+    """issue-260-clear-due-date AC8：描述送空字串 → 200，描述是空字串。"""
+    await edit.seed_task(event_id=None)
+
+    res = await _put("t1", description="")
+
+    assert res.status_code == 200, res.text
+    assert (await edit.doc())["description"] == ""
+
+
+@pytest.mark.parametrize("field", ["inference_hint", "priority", "duration"])
+@pytest.mark.asyncio
+async def test_issue_260_clear_due_date_ac9_parent_ignores_null_for_fields_it_cannot_have(google, logged_in_user, field):
+    """issue-260-clear-due-date AC9：主任務 PUT 送 inference_hint、priority 或 duration 的 null，另帶新標題 → 200；標題更新，其他欄位不變。"""
+    await _seed_due_stages(None)
+    before = await fakes.stage_doc("p")
+
+    res = await _put("p", title="新標題", **{field: None})
+
+    assert res.status_code == 200, res.text
+    after = await fakes.stage_doc("p")
+    ignored = ("title", "updated", "stage_version")
+    assert after["title"] == "新標題"
+    assert {k: v for k, v in after.items() if k not in ignored} == {k: v for k, v in before.items() if k not in ignored}
+
+
+@pytest.mark.asyncio
+async def test_issue_260_clear_due_date_r1_null_duration_and_priority_keep_values_and_schedule(google, logged_in_user):
+    """issue-260-clear-due-date R1：已排程的一般任務，PUT 送 duration: null、priority: null 與新描述 → 200；released 是 false；時長 60、優先序 High 不變；沒有呼叫 Google。"""
+    await edit.seed_task()
+
+    res = await _put("t1", duration=None, priority=None, description="新描述")
+
+    assert res.status_code == 200, res.text
+    assert res.json()["released"] is False
+    task = await edit.doc()
+    assert (task["duration"], task["priority"], task["description"], task["calendar_event_id"]) == (60, "High", "新描述", "ev-1")
+    assert google.deleted == []
+
+
+@pytest.mark.asyncio
+async def test_issue_260_clear_due_date_r1_null_priority_on_a_stage_skips_the_priority_check(google, logged_in_user):
+    """issue-260-clear-due-date R1：階段 1 優先序 High、階段 2 Medium 且已排程，PUT 階段 2 送 priority: null 與新描述 → 200；released 是 false；優先序仍是 Medium。"""
+    await fakes.seed_stages(("todo", "ev-1"), ("todo", "ev-2"))
+    await db.manual_tasks.update_one({"_id": "s2"}, {"$set": {"priority": "Medium"}})
+
+    res = await _put("s2", priority=None, description="新描述")
+
+    assert res.status_code == 200, res.text
+    assert res.json()["released"] is False
+    assert (await fakes.stage_doc("s2"))["priority"] == "Medium"
+    assert google.deleted == []

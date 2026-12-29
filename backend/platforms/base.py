@@ -103,6 +103,10 @@ class PlatformAdapter(ABC):
         """平台回報的完成狀態。拿不到狀態的平台回 False，只靠使用者手動標記。"""
         return False
 
+    def not_done_filter(self) -> dict:
+        """資料庫查詢條件：平台沒有回報完成。要和 is_done 的判斷一致；拿不到狀態的平台沒有額外條件。"""
+        return {}
+
     def completed_at(self, item: dict) -> Optional[datetime]:
         """平台記錄的完成時間。拿不到的平台回 None，改用使用者手動標記的時間。"""
         return None

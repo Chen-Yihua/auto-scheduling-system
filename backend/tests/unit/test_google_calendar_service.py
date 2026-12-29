@@ -520,6 +520,176 @@ async def test_issue_221_overlap_confirm_ac18_later_stage_is_not_written_when_pr
     assert (await db.manual_tasks.find_one({"_id": "s2"})).get("calendar_event_id") is None
 
 
+DONE_REASON = "任務已經完成"
+_FUTURE = datetime(2099, 1, 1, 9, 0, tzinfo=timezone.utc)
+_PAST = datetime(2020, 1, 1, 9, 0, tzinfo=timezone.utc)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["github_done", "github_closed", "jira_done", "moodle_done"])
+async def test_issue_246_done_during_confirm_ac2_external_item_done_before_write_back_deletes_new_event(write_back_google, kind):
+    """issue-246-done-during-confirm AC2：寫回前外部項目已完成（使用者標記、GitHub 關閉、Jira done、Moodle 標記）→ 沒有事件編號與時段、剛建立的事件被刪掉、failed 是任務已經完成。"""
+    if kind == "github_done":
+        await _insert_github(7, done=True)
+        task_id, collection, key = "github:7", db.github_issues, {"id": 7}
+    elif kind == "github_closed":
+        await _insert_github(7, platform_status="closed")
+        task_id, collection, key = "github:7", db.github_issues, {"id": 7}
+    elif kind == "jira_done":
+        await db.jira_issues.insert_one({"id": "J1", "user_id": "uid123", "platform_title": "i", "status_category": "done"})
+        task_id, collection, key = "jira:J1", db.jira_issues, {"id": "J1"}
+    else:
+        await db.moodle_assignments.insert_one({"id": "https://m/1", "user_id": "uid123", "platform_title": "i", "done": True})
+        task_id, collection, key = "moodle:https://m/1", db.moodle_assignments, {"id": "https://m/1"}
+
+    result = await calendar_service.create_calendar_events_for_scheduled_tasks("uid123", [_scheduled_task(task_id)])
+
+    doc = await collection.find_one(key)
+    assert doc.get("calendar_event_id") is None and doc.get("scheduled_start") is None
+    assert write_back_google["deleted"] == ["new-1"]
+    assert result["confirmed"] == []
+    assert [(f["task_id"], f["reason"], f["error_code"]) for f in result["failed"]] == [(task_id, DONE_REASON, None)]
+
+
+@pytest.mark.asyncio
+async def test_issue_246_done_during_confirm_ac3_delete_failure_appends_leftover_note(write_back_google):
+    """issue-246-done-during-confirm AC3：手動任務寫回前已完成，刪除剛建立的事件回 500 → 原因是任務已經完成接上手動刪除的說明。"""
+    await _insert_manual("t1", status="Done")
+    write_back_google["delete_error"] = _http_status_error(500)
+
+    result = await calendar_service.create_calendar_events_for_scheduled_tasks("uid123", [_scheduled_task("manual:t1")])
+
+    assert [f["reason"] for f in result["failed"]] == [DONE_REASON + MANUAL_DELETE_NOTE]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["manual", "github"])
+async def test_issue_246_done_during_confirm_ac4_done_with_future_existing_event_clears_and_deletes_both(write_back_google, kind):
+    """issue-246-done-during-confirm AC4：寫回時任務已完成、已有還沒開始的事件（手動任務、外部項目各一例）→ 沒有事件編號與時段、兩個事件都被刪掉、failed 是任務已經完成。"""
+    if kind == "manual":
+        await _insert_manual("t1", status="Done", calendar_event_id="other-event", scheduled_start=_FUTURE, scheduled_end=_FUTURE)
+        task_id, collection, key = "manual:t1", db.manual_tasks, {"_id": "t1"}
+    else:
+        await _insert_github(7, done=True, calendar_event_id="other-event", scheduled_start=_FUTURE, scheduled_end=_FUTURE)
+        task_id, collection, key = "github:7", db.github_issues, {"id": 7}
+
+    result = await calendar_service.create_calendar_events_for_scheduled_tasks("uid123", [_scheduled_task(task_id)])
+
+    doc = await collection.find_one(key)
+    assert doc["calendar_event_id"] is None and doc["scheduled_start"] is None
+    assert sorted(write_back_google["deleted"]) == ["new-1", "other-event"]
+    assert [(f["task_id"], f["reason"], f["error_code"]) for f in result["failed"]] == [(task_id, DONE_REASON, None)]
+
+
+@pytest.mark.asyncio
+async def test_issue_246_done_during_confirm_ac5_started_existing_event_is_kept(write_back_google):
+    """issue-246-done-during-confirm AC5：寫回時手動任務已完成、已有的事件已經開始 → 事件編號與時段不變、只刪剛建立的事件、failed 是任務已經完成。"""
+    await _insert_manual("t1", status="Done", calendar_event_id="other-event", scheduled_start=_PAST, scheduled_end=_PAST)
+
+    result = await calendar_service.create_calendar_events_for_scheduled_tasks("uid123", [_scheduled_task("manual:t1")])
+
+    task = await db.manual_tasks.find_one({"_id": "t1"})
+    assert task["calendar_event_id"] == "other-event"
+    assert task["scheduled_start"].replace(tzinfo=timezone.utc) == _PAST
+    assert write_back_google["deleted"] == ["new-1"]
+    assert [f["reason"] for f in result["failed"]] == [DONE_REASON]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failing", [["other-event"], ["other-event", "new-1"]])
+async def test_issue_246_done_during_confirm_ac6_delete_failures_add_leftover_note_once(write_back_google, monkeypatch, failing):
+    """issue-246-done-during-confirm AC6：已有的事件刪不掉，或兩個事件都刪不掉 → 任務沒有事件編號與時段、原因是任務已經完成接上一次手動刪除的說明。"""
+    await _insert_manual("t1", status="Done", calendar_event_id="other-event", scheduled_start=_FUTURE, scheduled_end=_FUTURE)
+
+    async def failing_delete(access_token, calendar_id, event_id, **_kwargs):
+        write_back_google["deleted"].append(event_id)
+        if event_id in failing:
+            raise _http_status_error(500)
+
+    monkeypatch.setattr(calendar_service, "delete_calendar_event", failing_delete)
+    result = await calendar_service.create_calendar_events_for_scheduled_tasks("uid123", [_scheduled_task("manual:t1")])
+
+    task = await db.manual_tasks.find_one({"_id": "t1"})
+    assert task["calendar_event_id"] is None and task["scheduled_start"] is None
+    assert sorted(write_back_google["deleted"]) == ["new-1", "other-event"]
+    assert [f["reason"] for f in result["failed"]] == [DONE_REASON + MANUAL_DELETE_NOTE]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("existing", [False, True])
+async def test_issue_246_done_during_confirm_ac7_done_stage_does_not_block_next_stage(write_back_google, existing):
+    """issue-246-done-during-confirm AC7：階段 1 寫回時已完成（沒有事件，或已有還沒開始的事件）→ 階段 1 在 failed，階段 2 照常建立事件並寫回、在 confirmed。"""
+    extra = {"calendar_event_id": "other-event", "scheduled_start": _FUTURE, "scheduled_end": _FUTURE} if existing else {}
+    await _insert_manual("s1", status="Done", **extra)
+    await _insert_manual("s2")
+    stage1 = _scheduled_task("manual:s1", title="階段1")
+    stage2 = {**_scheduled_task("manual:s2", title="階段2"), "previous_task_id": "manual:s1"}
+
+    result = await calendar_service.create_calendar_events_for_scheduled_tasks("uid123", [stage1, stage2])
+
+    assert [(f["task_id"], f["reason"]) for f in result["failed"]] == [("manual:s1", DONE_REASON)]
+    assert [c["task_id"] for c in result["confirmed"]] == ["manual:s2"]
+    assert (await db.manual_tasks.find_one({"_id": "s2"}))["calendar_event_id"] == "new-2"
+    assert (await db.manual_tasks.find_one({"_id": "s1"})).get("calendar_event_id") is None
+
+
+@pytest.mark.asyncio
+async def test_issue_246_done_during_confirm_ac8_other_tasks_are_written(write_back_google):
+    """issue-246-done-during-confirm AC8：A、X、B 依序寫入，X 寫回前已完成 → A、B 在 confirmed 且有事件編號，failed 只有 X。"""
+    await _insert_manual("a")
+    await _insert_manual("x", status="Done")
+    await _insert_manual("b")
+
+    result = await calendar_service.create_calendar_events_for_scheduled_tasks(
+        "uid123", [_scheduled_task("manual:a"), _scheduled_task("manual:x"), _scheduled_task("manual:b")],
+    )
+
+    assert [c["task_id"] for c in result["confirmed"]] == ["manual:a", "manual:b"]
+    assert [f["task_id"] for f in result["failed"]] == ["manual:x"]
+    assert (await db.manual_tasks.find_one({"_id": "a"}))["calendar_event_id"] == "new-1"
+    assert (await db.manual_tasks.find_one({"_id": "b"}))["calendar_event_id"] == "new-3"
+
+
+@pytest.mark.asyncio
+async def test_issue_246_done_during_confirm_ac11_replaced_event_id_is_not_cleared_nor_deleted(write_back_google, monkeypatch):
+    """issue-246-done-during-confirm AC11：清事件編號前，事件編號已被換成 newer-event → 不清、不刪 other-event 與 newer-event，只刪剛建立的事件。"""
+    await _insert_manual("t1", status="Done", calendar_event_id="other-event", scheduled_start=_FUTURE, scheduled_end=_FUTURE)
+    real_clear = calendar_service.clear_calendar_event_id_for_composite
+
+    async def swap_then_clear(*args, **kwargs):
+        await db.manual_tasks.update_one({"_id": "t1"}, {"$set": {"calendar_event_id": "newer-event"}})
+        return await real_clear(*args, **kwargs)
+
+    monkeypatch.setattr(calendar_service, "clear_calendar_event_id_for_composite", swap_then_clear)
+
+    result = await calendar_service.create_calendar_events_for_scheduled_tasks("uid123", [_scheduled_task("manual:t1")])
+
+    assert (await db.manual_tasks.find_one({"_id": "t1"}))["calendar_event_id"] == "newer-event"
+    assert write_back_google["deleted"] == ["new-1"]
+    assert [f["reason"] for f in result["failed"]] == [DONE_REASON]
+
+
+@pytest.mark.asyncio
+async def test_issue_246_done_during_confirm_r2_later_stage_is_not_written_when_previous_stage_is_deleted(write_back_google):
+    """issue-246-done-during-confirm R2：階段 1 寫回時已被刪掉 → 階段 2 不建立 Google 事件，原因是前一個階段寫入失敗。"""
+    await _insert_manual("s1")
+    await _insert_manual("s2")
+
+    async def delete_stage1(summary):
+        await db.manual_tasks.delete_one({"_id": "s1"})
+
+    write_back_google["on_create"] = delete_stage1
+    stage1 = _scheduled_task("manual:s1", title="階段1")
+    stage2 = {**_scheduled_task("manual:s2", title="階段2"), "previous_task_id": "manual:s1"}
+
+    result = await calendar_service.create_calendar_events_for_scheduled_tasks("uid123", [stage1, stage2])
+
+    assert write_back_google["created"] == ["階段1"]
+    assert {f["task_id"]: f["reason"] for f in result["failed"]} == {
+        "manual:s1": MISSING_REASON, "manual:s2": calendar_service.PREVIOUS_STAGE_WRITE_FAILED,
+    }
+
+
 # ---------- issue-221-overlap-confirm AC22：查空檔不用快取 ----------
 
 @pytest.mark.asyncio

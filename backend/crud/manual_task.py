@@ -445,10 +445,11 @@ async def set_calendar_event_id(
     """
     確認排程建立行事曆事件後呼叫，事件編號與時段在同一次更新寫入。calendar_event_id 不開放透過一般更新 API 寫入，
     否則 client 可以假裝任務已排入行事曆。
-    只在任務還沒有事件編號時寫入，條件放在同一次寫入的 filter；沒寫入（已有編號、不存在或不屬於 user_id）回傳 False。
+    只在任務還沒有事件編號、也還沒完成時寫入，條件放在同一次寫入的 filter；
+    沒寫入（已有編號、已完成、不存在或不屬於 user_id）回傳 False。
     """
     result = await database.get_db().manual_tasks.update_one(
-        {"_id": task_id, "user_id": user_id, "calendar_event_id": None},
+        {"_id": task_id, "user_id": user_id, "calendar_event_id": None, "status": {"$ne": StatusEnum.done.value}},
         {"$set": {
             "calendar_event_id": calendar_event_id,
             "scheduled_start": scheduled_start,

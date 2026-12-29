@@ -4,7 +4,7 @@
 - 等級：一般（編輯時多一次 Gemini 呼叫與次數計算；已排程的任務照 #242 的規則判斷要不要改回未排程，不改刪除 Google 事件的流程）
 - 規格審查：有
 - issue：[#260](https://github.com/Chen-Yihua/auto-scheduling-system/issues/260)（拆成 2 個 PR，這是第 2 個；第 1 個是 [issue-260-clear-due-date](issue-260-clear-due-date.md)）
-- PR：#NN
+- PR：#268
 
 ## 簡短說明
 

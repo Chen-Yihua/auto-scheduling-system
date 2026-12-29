@@ -364,6 +364,8 @@ async def update_manual_task(
     """
     更新指定的任務，只能改自己的。主任務只能改標題、描述、截止日；
     主任務和子任務的修改都要符合階段之間的優先序與截止日限制。
+    一般任務與子任務的所需時長、優先序送 null 時，由 Gemini 重新推斷（計入每小時的 Gemini 次數），
+    已排程的任務用推斷完的值判斷要不要改回未排程；主任務送 null 當成沒送。
     已排程的任務改了所需時長、截止日期、優先序、To Do 與 In Progress 之間的狀態，或從已完成改成未完成時，
     改回未排程（刪 Google 事件、清編號），階段的話後面已排程、還沒完成的階段一起改回未排程，
     回應的 released_stages 列出它們；改成完成而且時段還沒開始時移除事件；只改標題時更新事件的標題。
@@ -372,10 +374,15 @@ async def update_manual_task(
     user_id = clerk_user["sub"]
     # exclude_unset：沒帶的欄位保留原值；帶了 null 的欄位（截止日期、提示文字）會清空
     changes = taskInput.model_dump(exclude_unset=True)
-    # 所需時長、優先序送 null 時保留原值；要在檢查與判斷改回未排程之前拿掉，否則會被當成改了
-    for field in ("duration", "priority"):
-        if changes.get(field) is None:
-            changes.pop(field, None)
+    task = await manual_task_crud.get_manual_task_by_id(task_id, user_id)
+    to_infer = [f for f in ("priority", "duration") if f in changes and changes[f] is None]
+    adjustments: list[dict] = []
+    if task.get("is_parent"):
+        # 主任務沒有所需時長與優先序：null 當成沒送；要在檢查與判斷改回未排程之前拿掉，否則會被當成改了
+        for field in to_infer:
+            changes.pop(field)
+    elif to_infer:
+        adjustments = await _infer_for_edit(task, changes, user_id)
 
     def effective_changes(task: dict) -> dict:
         # 主任務不能有提示文字，null 當成沒送；改回未排程的判斷不看提示文字，apply_change 收原本的 changes 即可
@@ -406,7 +413,44 @@ async def update_manual_task(
         "released": outcome.released,
         "event_removed": outcome.event_removed,
         "calendar_title_updated": outcome.calendar_title_updated,
+        "priority_adjustments": adjustments,
     }
+
+
+async def _infer_for_edit(task: dict, changes: dict, user_id: str) -> list[dict]:
+    """
+    把 changes 裡值是 None 的 priority、duration 換成 Gemini 推斷的值，並寫入 inferred_fields、inference_reason；
+    回傳子任務優先序被自動調整的清單。在交易之前呼叫：交易重跑時不會重複呼叫、多扣次數（ADR 0008）。
+    """
+    if not task.get("parent_id"):
+        _consume_gemini_quota(user_id)
+        inference = await infer_missing_task_fields(
+            changes.get("title", task["title"]),
+            changes.get("description", task.get("description") or ""),
+            changes["inference_hint"] if "inference_hint" in changes else task.get("inference_hint"),
+        )
+        inferred_fields = []
+        for field in ("priority", "duration"):
+            if field in changes and changes[field] is None:
+                changes[field] = inference[field]
+                inferred_fields.append(field)
+        changes["inferred_fields"] = inferred_fields
+        changes["inference_reason"] = inference["reason"]
+        return []
+
+    parent = await manual_task_crud.get_manual_task_by_id(task["parent_id"], user_id)
+    chain = [{**s, **changes} if s["id"] == task["id"] else dict(s) for s in await manual_task_crud.get_subtasks(task["parent_id"], user_id)]
+    # 截止日不需要 AI 結果就能檢查，先擋下，不浪費一次 Gemini 呼叫
+    manual_task_crud.validate_stage_due_dates(parent.get("due_date"), chain)
+    index = next(i for i, s in enumerate(chain) if s["id"] == task["id"])
+    inferred_priority = await _fill_inferred_fields(
+        parent["title"], parent.get("description") or "", chain, user_id, only={index},
+    )
+    adjusted = manual_task_crud.adjust_inferred_priorities(chain, inferred_priority)
+    stage = chain[index]
+    for field in ("priority", "duration", "inferred_fields", "inference_reason"):
+        changes[field] = stage[field]
+    return _adjustments_with_ids(adjusted, [s["id"] for s in chain])
 
 async def _calendar_events_to_delete(task: dict, user_id: str) -> list[str]:
     """

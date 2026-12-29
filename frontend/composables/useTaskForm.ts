@@ -41,6 +41,11 @@ const MAX_SUBTASKS = 10;
 // toast 的說明文字預設不分行，'\n' 會被當成空白
 const MULTILINE_TOAST_UI = { description: 'whitespace-pre-line' };
 
+// 優先序下拉選單代表「交給 AI 判斷」的值（選單的選項值不能是空字串），送出時轉成 null
+export const AI_PRIORITY = 'AI';
+const isAiPriority = (value: string | null | undefined) => !value || value === AI_PRIORITY;
+const priorityPayload = (value: string) => (isAiPriority(value) ? null : value);
+
 // 子任務的截止日用日期輸入（YYYY-MM-DD），空字串代表無期限
 interface SubtaskDraft {
   title: string;
@@ -51,7 +56,7 @@ interface SubtaskDraft {
 
 const emptySubtaskDraft = (): SubtaskDraft => ({
   title: '',
-  priority: '',
+  priority: AI_PRIORITY,
   duration: '',
   due_date: '',
 });
@@ -73,6 +78,7 @@ function useTaskFormImpl() {
   const BASE_URL = config.public.apiBaseUrl;
 
   const priorityItems = ref([
+    { label: '交給 AI 判斷', value: AI_PRIORITY },
     { label: '高', value: 'High' },
     { label: '中', value: 'Medium' },
     { label: '低', value: 'Low' },
@@ -105,10 +111,11 @@ function useTaskFormImpl() {
   const scheduleFieldsChanged = computed(() => {
     const task = editing_task.value;
     if (!task) return false;
-    // 所需時長、優先序清空時後端保留原值，不算改了；截止日期清空（送 null）算改了
+    // 交給 AI 的所需時長、優先序要等推斷後才知道有沒有改，另外由 willReinfer 提示；截止日期清空（送 null）算改了
     const duration = parseDuration(state.duration);
     const durationChanged = duration !== null && duration !== (task.duration ?? null);
-    const priorityChanged = state.priority !== '' && state.priority !== (task.priority ?? '');
+    const priorityChanged =
+      !isAiPriority(state.priority) && state.priority !== (task.priority ?? '');
     const newDue = modelValue.value ? toJsDate(modelValue.value).getTime() : null;
     const oldDue = task.due_date ? new Date(task.due_date).getTime() : null;
     const dueChanged = newDue !== oldDue;
@@ -122,6 +129,16 @@ function useTaskFormImpl() {
       hasEvent.value &&
       ((wasDone.value && state.status !== 'Done') ||
         (!wasDone.value && state.status !== 'Done' && scheduleFieldsChanged.value)),
+  );
+  // 已排程的任務把所需時長或優先序交給 AI，又沒有其他會改回未排程的修改：推斷的值和原本不同時才會改回未排程
+  const willReinfer = computed(
+    () =>
+      hasEvent.value &&
+      !wasDone.value &&
+      !isEditingParent.value &&
+      state.status !== 'Done' &&
+      !willReschedule.value &&
+      (isAiPriority(state.priority) || parseDuration(state.duration) === null),
   );
   // 未完成的任務改成完成，而且時段還沒開始：儲存後會移除 Google 事件
   const willRemoveEvent = computed(() => {
@@ -143,7 +160,7 @@ function useTaskFormImpl() {
     title: '',
     description: '',
     status: 'To Do',
-    priority: '',
+    priority: AI_PRIORITY,
     duration: '' as string | number, // 留空由後端用 AI 推斷
     inference_hint: '',
     // 新增任務時拆成的階段，依順序成為階段 1～N
@@ -164,7 +181,7 @@ function useTaskFormImpl() {
     idempotencyKey = crypto.randomUUID();
     state.title = '';
     state.description = '';
-    state.priority = '';
+    state.priority = AI_PRIORITY;
     state.duration = '';
     state.inference_hint = '';
     state.subtasks = [];
@@ -231,7 +248,7 @@ function useTaskFormImpl() {
     subtaskDraft.position = position ?? editingSubtasks.value.length + 1;
     // 一般任務拆成階段時，原本的優先序和時長會被清空，先帶到第 1 個階段
     if (!task.is_parent) {
-      subtaskDraft.priority = task.priority ?? '';
+      subtaskDraft.priority = task.priority ?? AI_PRIORITY;
       subtaskDraft.duration = task.duration ?? '';
     }
     showSubtaskDraft.value = true;
@@ -251,7 +268,7 @@ function useTaskFormImpl() {
   function subtaskPayload(draft: SubtaskDraft) {
     return {
       title: draft.title,
-      priority: draft.priority || null,
+      priority: priorityPayload(draft.priority),
       duration: parseDuration(draft.duration),
       due_date: dateInputToIso(draft.due_date),
     };
@@ -272,13 +289,13 @@ function useTaskFormImpl() {
   }
 
   // 會動到 Google 日曆的操作失敗時，授權失效要給重新連接的按鈕
-  function showSaveError(err: unknown, fallbackTitle: string) {
+  function showSaveError(err: unknown, fallbackTitle: string, rateLimitedHint?: string) {
     if (isAuthError(err)) {
       logApiError(fallbackTitle, err);
       toast.add(reauthToast());
       return;
     }
-    showError(err, fallbackTitle);
+    showError(err, fallbackTitle, rateLimitedHint);
   }
 
   function showDeleteError(err: unknown) {
@@ -374,6 +391,35 @@ function useTaskFormImpl() {
     };
   }
 
+  /**
+   * 編輯時有欄位交給 AI，儲存後列出 AI 補上的值與理由；回應沒有 inferred_fields 時回傳 null。
+   * 子任務的優先序被自動調整時，說明調整的原因（沿用 inferredStagesText）。
+   */
+  function buildEditInferenceToast(updated: TaskUpdated | undefined) {
+    const fields = updated?.inferred_fields ?? [];
+    if (!updated || !fields.length) return null;
+    const summary = buildInferenceSummary(updated);
+    const siblings = updated.parent_id
+      ? all_tasks.value
+          .filter((t) => t.parent_id === updated.parent_id)
+          .sort((a, b) => (a.stage ?? 0) - (b.stage ?? 0))
+          .map((t) => (t.id === updated.id ? updated : t))
+      : [];
+    const adjustment = (updated.priority_adjustments ?? []).some(
+      (a) => a.subtask_id === updated.id,
+    );
+    return {
+      title: summary!.title.replace('已建立，', '已儲存，'),
+      description: adjustment
+        ? inferredStagesText(siblings, [updated], updated.priority_adjustments ?? [])
+        : summary!.description,
+      color: 'info' as const,
+      icon: 'i-lucide-sparkles',
+      duration: 10000,
+      ui: MULTILINE_TOAST_UI,
+    };
+  }
+
   function resetAndClose() {
     resetForm();
     showEditModal.value = false;
@@ -404,7 +450,7 @@ function useTaskFormImpl() {
       state.user_id = task.user_id;
       state.title = task.title;
       state.description = task.description;
-      state.priority = task.priority ?? '';
+      state.priority = task.priority ?? AI_PRIORITY;
       state.status = task.status;
       state.duration = task.duration ?? '';
       state.inference_hint = task.inference_hint ?? '';
@@ -442,7 +488,7 @@ function useTaskFormImpl() {
             user_id: state.user_id,
             title: state.title,
             description: state.description,
-            priority: state.priority || null,
+            priority: priorityPayload(state.priority),
             due_date: dueDate,
             status: state.status,
             duration: parseDuration(state.duration),
@@ -485,8 +531,8 @@ function useTaskFormImpl() {
     } catch (err) {
       const staged = state.subtasks.length > 0;
       const leftToAi = staged
-        ? state.subtasks.some((s) => !s.priority || parseDuration(s.duration) === null)
-        : !state.priority || parseDuration(state.duration) === null;
+        ? state.subtasks.some((s) => isAiPriority(s.priority) || parseDuration(s.duration) === null)
+        : isAiPriority(state.priority) || parseDuration(state.duration) === null;
       showError(err, '儲存失敗', leftToAi ? FILL_YOURSELF_HINT : undefined);
     } finally {
       submitting.value = false;
@@ -497,6 +543,10 @@ function useTaskFormImpl() {
     if (!editing_task.value) return;
     if (submitting.value) return;
     submitting.value = true;
+    // 主任務沒有這兩個欄位，也不會送
+    const leftToAi =
+      !isEditingParent.value &&
+      (isAiPriority(state.priority) || parseDuration(state.duration) === null);
     try {
       const token = await getToken.value();
       const dueDate = modelValue.value ? toJsDate(modelValue.value).toISOString() : null;
@@ -507,7 +557,7 @@ function useTaskFormImpl() {
             user_id: state.user_id,
             title: state.title,
             description: state.description,
-            priority: state.priority || null,
+            priority: priorityPayload(state.priority),
             due_date: dueDate,
             status: state.status,
             duration: parseDuration(state.duration),
@@ -521,6 +571,8 @@ function useTaskFormImpl() {
           headers: { Authorization: `Bearer ${token}` },
         },
       );
+      const aiToast = leftToAi ? buildEditInferenceToast(updated) : null;
+      if (aiToast) toast.add(aiToast);
       const changeToast = updated && scheduledChangeToast(updated.title ?? state.title, updated);
       if (changeToast) {
         toast.add(changeToast);
@@ -530,11 +582,9 @@ function useTaskFormImpl() {
         }
       } else {
         const stages = updated?.released_stages;
-        toast.add(
-          stages?.length
-            ? savedWithReleasedStagesToast(stages)
-            : { title: '儲存成功', color: 'success', icon: 'i-lucide-check' },
-        );
+        if (stages?.length) toast.add(savedWithReleasedStagesToast(stages));
+        else if (!aiToast)
+          toast.add({ title: '儲存成功', color: 'success', icon: 'i-lucide-check' });
         if (stages?.length) {
           await fetchSchedulableTasks();
           triggerCalendarReload();
@@ -545,7 +595,7 @@ function useTaskFormImpl() {
       await fetchTasks();
       resetAndClose();
     } catch (err) {
-      showSaveError(err, '儲存失敗');
+      showSaveError(err, '儲存失敗', leftToAi ? FILL_YOURSELF_HINT : undefined);
     } finally {
       submitting.value = false;
     }
@@ -585,7 +635,8 @@ function useTaskFormImpl() {
       // 一般任務新增第 1 個子任務後變成主任務，表單要換成主任務的樣子
       editing_task.value = all_tasks.value.find((t) => t.id === task.id) ?? result;
     } catch (err) {
-      const leftToAi = !subtaskDraft.priority || parseDuration(subtaskDraft.duration) === null;
+      const leftToAi =
+        isAiPriority(subtaskDraft.priority) || parseDuration(subtaskDraft.duration) === null;
       showError(err, '新增階段失敗', leftToAi ? FILL_YOURSELF_HINT : undefined);
     } finally {
       submitting.value = false;
@@ -724,6 +775,7 @@ function useTaskFormImpl() {
     onCancel,
     resetForm,
     willReschedule,
+    willReinfer,
     willRemoveEvent,
     maxSubtasks: MAX_SUBTASKS,
     addSubtaskRow,

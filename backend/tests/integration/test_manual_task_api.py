@@ -1789,29 +1789,247 @@ async def test_issue_260_clear_due_date_ac9_parent_ignores_null_for_fields_it_ca
     assert {k: v for k, v in after.items() if k not in ignored} == {k: v for k, v in before.items() if k not in ignored}
 
 
-@pytest.mark.asyncio
-async def test_issue_260_clear_due_date_r1_null_duration_and_priority_keep_values_and_schedule(google, logged_in_user):
-    """issue-260-clear-due-date R1：已排程的一般任務，PUT 送 duration: null、priority: null 與新描述 → 200；released 是 false；時長 60、優先序 High 不變；沒有呼叫 Google。"""
-    await edit.seed_task()
+# ---------- issue-260-reinfer-on-edit ----------
 
-    res = await _put("t1", duration=None, priority=None, description="新描述")
+@pytest.fixture
+def reinfer(monkeypatch):
+    """換掉兩個呼叫 Gemini 的函式；測試設定 task / stage 的回傳值，calls 記下收到的參數。"""
+    state = {
+        "task": {"priority": "Low", "duration": 30, "reason": "測試理由"},
+        "stage": {"priority": "Low", "duration": 30, "reason": "測試理由"},
+        "calls": [],
+    }
+
+    async def fake_task(title, description, hint=None):
+        state["calls"].append(("task", title, description, hint))
+        return state["task"]
+
+    async def fake_subtasks(parent_title, parent_description, subtasks, indexes):
+        state["calls"].append(("subtasks", parent_title, parent_description, [dict(s) for s in subtasks], indexes))
+        return [state["stage"] for _ in indexes]
+
+    import routers.manual_task as manual_task_router
+    monkeypatch.setattr(manual_task_router, "infer_missing_task_fields", fake_task)
+    monkeypatch.setattr(manual_task_router, "infer_missing_subtask_fields", fake_subtasks)
+    return state
+
+
+async def _seed_stage_priorities(*priorities, events=True):
+    await fakes.seed_stages(*[("todo", f"ev-{n}" if events else None) for n in range(1, len(priorities) + 1)])
+    for n, priority in enumerate(priorities, start=1):
+        await db.manual_tasks.update_one({"_id": f"s{n}"}, {"$set": {"priority": priority}})
+
+
+@pytest.mark.asyncio
+async def test_issue_260_reinfer_on_edit_ac2_duration_left_empty_is_inferred_from_the_new_content(google, logged_in_user, reinfer):
+    """issue-260-reinfer-on-edit AC2：時長 60、High 的一般任務，PUT 送新標題、duration: null、priority: High → 200；Gemini 收到新標題與存著的描述、提示文字；時長是推斷的值，優先序 High，inferred_fields 與理由是這次的。"""
+    await edit.seed_task(event_id=None)
+    await db.manual_tasks.update_one({"_id": "t1"}, {"$set": {"inference_hint": "存著的提示"}})
+    reinfer["task"] = {"priority": "Low", "duration": 90, "reason": "新理由"}
+
+    res = await _put("t1", title="新標題", duration=None, priority="High")
 
     assert res.status_code == 200, res.text
-    assert res.json()["released"] is False
+    assert reinfer["calls"] == [("task", "新標題", "原本的描述", "存著的提示")]
     task = await edit.doc()
-    assert (task["duration"], task["priority"], task["description"], task["calendar_event_id"]) == (60, "High", "新描述", "ev-1")
+    assert (task["duration"], task["priority"], task["inferred_fields"], task["inference_reason"]) == (
+        90, "High", ["duration"], "新理由",
+    )
+    assert res.json()["inferred_fields"] == ["duration"]
+
+
+@pytest.mark.asyncio
+async def test_issue_260_reinfer_on_edit_ac2_both_fields_left_empty_are_inferred(google, logged_in_user, reinfer):
+    """issue-260-reinfer-on-edit AC2：一般任務 PUT 送 duration: null、priority: null；Gemini 回 Low、30 → 兩個欄位都是推斷的值，inferred_fields 有兩個欄位。"""
+    await edit.seed_task(event_id=None)
+
+    res = await _put("t1", duration=None, priority=None)
+
+    assert res.status_code == 200, res.text
+    task = await edit.doc()
+    assert (task["priority"], task["duration"], task["inferred_fields"]) == ("Low", 30, ["priority", "duration"])
+
+
+@pytest.mark.asyncio
+async def test_issue_260_reinfer_on_edit_ac3_gemini_failure_falls_back_to_defaults(google, logged_in_user, monkeypatch):
+    """issue-260-reinfer-on-edit AC3：Gemini 用戶端失敗時，PUT 送兩個 null → 200；優先序 Medium、時長 60，理由是「AI 無法判斷，套用預設值」。"""
+    import services.task_inference as task_inference
+
+    def fail(**kwargs):
+        raise RuntimeError("Gemini 呼叫失敗")
+
+    monkeypatch.setattr(task_inference.client.models, "generate_content", fail)
+    await edit.seed_task(event_id=None, duration=120, priority="Low")
+
+    res = await _put("t1", duration=None, priority=None)
+
+    assert res.status_code == 200, res.text
+    task = await edit.doc()
+    assert (task["priority"], task["duration"], task["inference_reason"]) == ("Medium", 60, "AI 無法判斷，套用預設值")
+
+
+@pytest.mark.asyncio
+async def test_issue_260_reinfer_on_edit_ac4_stage_priority_is_inferred_with_the_whole_chain_and_adjusted(google, logged_in_user, reinfer):
+    """issue-260-reinfer-on-edit AC4：階段 1 Medium、階段 2 Low，PUT 階段 2 送新標題與 priority: null；Gemini 推斷 High → Gemini 收到主任務標題與整條階段（階段 2 是新標題），推斷位置是階段 2；階段 2 存成 Medium；priority_adjustments 列出階段 2、from High、to Medium、比較階段 1。"""
+    await _seed_stage_priorities("Medium", "Low", events=False)
+    await db.manual_tasks.update_one({"_id": "p"}, {"$set": {"description": "主任務描述"}})
+    reinfer["stage"] = {"priority": "High", "duration": 45, "reason": "階段理由"}
+
+    res = await _put("s2", title="新標題", priority=None)
+
+    assert res.status_code == 200, res.text
+    kind, parent_title, parent_description, chain, indexes = reinfer["calls"][0]
+    assert (kind, parent_title, parent_description, indexes) == ("subtasks", "主任務", "主任務描述", [1])
+    assert [s["title"] for s in chain] == ["階段 s1", "新標題"]
+    stage = await fakes.stage_doc("s2")
+    assert (stage["priority"], stage["duration"], stage["inferred_fields"]) == ("Medium", 30, ["priority"])
+    assert res.json()["priority_adjustments"] == [
+        {"subtask_id": "s2", "from_priority": "High", "to_priority": "Medium", "compared_subtask_id": "s1"},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_issue_260_reinfer_on_edit_ac5_editing_other_fields_keeps_the_earlier_inference(google, logged_in_user, reinfer, enabled_rate_limit):
+    """issue-260-reinfer-on-edit AC5：inferred_fields 是 ["duration"] 的任務只改標題 → 不呼叫 Gemini、不計次數；inferred_fields 與理由不變。"""
+    await edit.seed_task(event_id=None)
+    await db.manual_tasks.update_one({"_id": "t1"}, {"$set": {"inferred_fields": ["duration"], "inference_reason": "建立時的理由"}})
+
+    res = await _put("t1", title="新標題")
+
+    assert res.status_code == 200, res.text
+    assert reinfer["calls"] == []
+    task = await edit.doc()
+    assert (task["inferred_fields"], task["inference_reason"]) == (["duration"], "建立時的理由")
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        await _use_up_gemini(ac, 10)
+        assert (await _put("t1", duration=None)).status_code == 429
+
+
+@pytest.mark.parametrize("field", ["priority", "duration"])
+@pytest.mark.asyncio
+async def test_issue_260_reinfer_on_edit_ac6_parent_ignores_null_without_calling_gemini(google, logged_in_user, reinfer, enabled_rate_limit, field):
+    """issue-260-reinfer-on-edit AC6：主任務 PUT 送 priority: null 或 duration: null 與新標題 → 200；不呼叫 Gemini、不計次數（之後還能用滿 10 次）。"""
+    await _seed_due_stages(None)
+
+    res = await _put("p", title="新標題", **{field: None})
+
+    assert res.status_code == 200, res.text
+    assert reinfer["calls"] == []
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        for _ in range(10):
+            assert (await _post_task(ac, _plain())).status_code == 201
+
+
+@pytest.mark.asyncio
+async def test_issue_260_reinfer_on_edit_ac7_over_the_limit_is_429_and_changes_nothing(google, logged_in_user, reinfer, enabled_rate_limit):
+    """issue-260-reinfer-on-edit AC7：這個小時已用完 10 次，PUT 送 duration: null 與新標題 → 429 RATE_LIMITED；任務文件不變；不呼叫 Gemini 與 Google。"""
+    await edit.seed_task()
+    before = await edit.doc()
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        await _use_up_gemini(ac)
+    calls_before = len(reinfer["calls"])
+
+    res = await _put("t1", title="新標題", duration=None)
+
+    assert res.status_code == 429
+    assert res.json()["error_code"] == "RATE_LIMITED"
+    assert await edit.doc() == before
+    assert len(reinfer["calls"]) == calls_before
     assert google.deleted == []
 
 
 @pytest.mark.asyncio
-async def test_issue_260_clear_due_date_r1_null_priority_on_a_stage_skips_the_priority_check(google, logged_in_user):
-    """issue-260-clear-due-date R1：階段 1 優先序 High、階段 2 Medium 且已排程，PUT 階段 2 送 priority: null 與新描述 → 200；released 是 false；優先序仍是 Medium。"""
-    await fakes.seed_stages(("todo", "ev-1"), ("todo", "ev-2"))
-    await db.manual_tasks.update_one({"_id": "s2"}, {"$set": {"priority": "Medium"}})
+async def test_issue_260_reinfer_on_edit_ac8_two_fields_in_one_save_count_once(google, logged_in_user, reinfer, enabled_rate_limit):
+    """issue-260-reinfer-on-edit AC8：一次 PUT 送兩個 null 算 1 次：之後再建立 9 次都成功，第 10 次是 429。"""
+    await edit.seed_task(event_id=None)
+    assert (await _put("t1", duration=None, priority=None)).status_code == 200
 
-    res = await _put("s2", priority=None, description="新描述")
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        statuses = [(await _post_task(ac, _plain())).status_code for _ in range(10)]
+
+    assert statuses == [201] * 9 + [429]
+
+
+@pytest.mark.asyncio
+async def test_issue_260_reinfer_on_edit_ac9_stage_due_date_violation_is_400_before_gemini(google, logged_in_user, reinfer, enabled_rate_limit):
+    """issue-260-reinfer-on-edit AC9：主任務截止日 1/10，階段 PUT 送 duration: null 且 due_date 1/20 → 400；不呼叫 Gemini、不計次數；任務不變。"""
+    await fakes.seed_stages(("todo", None), parent_due=datetime(2030, 1, 10, tzinfo=timezone.utc))
+    before = await fakes.stage_doc("s1")
+
+    res = await _put("s1", duration=None, due_date="2030-01-20T00:00:00Z")
+
+    assert res.status_code == 400
+    assert reinfer["calls"] == []
+    assert await fakes.stage_doc("s1") == before
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        for _ in range(10):
+            assert (await _post_task(ac, _plain())).status_code == 201
+
+
+@pytest.mark.parametrize("inferred, released", [(90, True), (60, False)])
+@pytest.mark.asyncio
+async def test_issue_260_reinfer_on_edit_ac10_scheduled_task_is_released_only_when_the_inferred_value_differs(
+    google, logged_in_user, reinfer, inferred, released,
+):
+    """issue-260-reinfer-on-edit AC10：已排程、To Do、時長 60、High 的一般任務只送 duration: null；推斷 90 → released 是 true、Google 事件刪除、事件編號清掉、時長 90；推斷 60 → released 是 false、不呼叫 Google、事件編號不變。"""
+    await edit.seed_task()
+    reinfer["task"] = {"priority": "Low", "duration": inferred, "reason": "理由"}
+
+    res = await _put("t1", duration=None)
 
     assert res.status_code == 200, res.text
-    assert res.json()["released"] is False
+    assert res.json()["released"] is released
+    task = await edit.doc()
+    assert task["duration"] == inferred
+    if released:
+        assert google.deleted == [["ev-1"]]
+        assert task["calendar_event_id"] is None
+    else:
+        assert google.deleted == []
+        assert task["calendar_event_id"] == "ev-1"
+
+
+@pytest.mark.asyncio
+async def test_issue_260_reinfer_on_edit_ac11_stage_inferred_lower_releases_it_and_later_stages(google, logged_in_user, reinfer):
+    """issue-260-reinfer-on-edit AC11：3 個已排程階段優先序中、中、低，PUT 階段 2 送 priority: null；推斷 Low → 階段 2 是 Low、階段 2 與 3 的事件刪除、released_stages 是階段 3、階段 1 不變。"""
+    await _seed_stage_priorities("Medium", "Medium", "Low")
+    reinfer["stage"] = {"priority": "Low", "duration": 30, "reason": "理由"}
+
+    res = await _put("s2", priority=None)
+
+    assert res.status_code == 200, res.text
+    assert (await fakes.stage_doc("s2"))["priority"] == "Low"
+    assert google.deleted == [["ev-3", "ev-2"]]
+    assert [(r["task_id"], r["stage"]) for r in res.json()["released_stages"]] == [("s3", 3)]
+    assert await fakes.event_ids("s1", "s2", "s3") == ["ev-1", None, None]
+
+
+@pytest.mark.asyncio
+async def test_issue_260_reinfer_on_edit_ac11_stage_adjusted_back_to_the_original_stays_scheduled(google, logged_in_user, reinfer):
+    """issue-260-reinfer-on-edit AC11：同上但推斷 High、被調回 Medium → 階段 2 仍是 Medium、released 是 false、不呼叫 Google。"""
+    await _seed_stage_priorities("Medium", "Medium", "Low")
+    reinfer["stage"] = {"priority": "High", "duration": 30, "reason": "理由"}
+
+    res = await _put("s2", priority=None)
+
+    assert res.status_code == 200, res.text
     assert (await fakes.stage_doc("s2"))["priority"] == "Medium"
+    assert res.json()["released"] is False
     assert google.deleted == []
+
+
+@pytest.mark.asyncio
+async def test_issue_260_reinfer_on_edit_r4_other_users_task_is_404_without_gemini(google, logged_in_user, reinfer, login_as, enabled_rate_limit):
+    """issue-260-reinfer-on-edit R4：修改別人的任務，送 duration: null → 404；不呼叫 Gemini、不計次數；任務不變。"""
+    await edit.seed_task(event_id=None)
+    before = await edit.doc()
+    login_as("someone_else")
+
+    res = await _put("t1", duration=None)
+
+    assert res.status_code == 404
+    assert reinfer["calls"] == []
+    assert await edit.doc() == before
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        for _ in range(10):
+            assert (await _post_task(ac, _plain())).status_code == 201

@@ -3,7 +3,7 @@ import { ref } from 'vue';
 import { fromDate, getLocalTimeZone } from '@internationalized/date';
 
 // ======== 被測 hook ========
-import { useTaskForm } from '~/composables/useTaskForm';
+import { AI_PRIORITY, useTaskForm } from '~/composables/useTaskForm';
 import type { Task } from '~/types/manualTask';
 import { apiError } from '~/tests/support/fetchError';
 
@@ -90,9 +90,8 @@ describe('useTaskForm', () => {
 
   it('validate 只要求 title——description/priority 都留給 AI 評估也能送出', () => {
     const ctx = useTaskForm();
+    ctx.resetForm();
     ctx.state.title = '標題';
-    ctx.state.description = '';
-    ctx.state.priority = '';
 
     expect(ctx.validate(ctx.state)).toEqual([]);
   });
@@ -206,9 +205,9 @@ describe('useTaskForm', () => {
 
   it('onSubmit 沒填 priority 時，送給後端的是 null（不是空字串）——留給 AI 評估', async () => {
     const ctx = useTaskForm();
+    ctx.resetForm();
     ctx.state.title = '新任務';
     ctx.state.description = '內容';
-    ctx.state.priority = '';
     ctx.modelValue.value = fromDate(new Date('2025-07-01T00:00:00Z'), getLocalTimeZone());
 
     await submitAndFlushTimers(() => ctx.onSubmit(submitEvent(ctx.state)));
@@ -1080,17 +1079,22 @@ describe('useTaskForm', () => {
       .filter((t) => t.color === 'error')
       .at(-1);
 
-  function fillPlainForm(ctx: ReturnType<typeof useTaskForm>, priority: string, duration: string) {
+  // priority 不給時維持表單的預設值（交給 AI 判斷）
+  function fillPlainForm(
+    ctx: ReturnType<typeof useTaskForm>,
+    priority: string | undefined,
+    duration: string,
+  ) {
     ctx.resetForm();
     ctx.state.title = '新任務';
     ctx.state.description = '內容';
-    ctx.state.priority = priority as typeof ctx.state.priority;
+    if (priority !== undefined) ctx.state.priority = priority;
     ctx.state.duration = duration;
   }
 
   it('AC43、AC45：建立任務沒填優先度被限流 → 說明不含後端 detail，改提示自己填寫', async () => {
     const ctx = useTaskForm();
-    fillPlainForm(ctx, '', '60');
+    fillPlainForm(ctx, undefined, '60');
     fetchSpy.mockRejectedValueOnce(apiError('RATE_LIMITED', '後端限流說明'));
     vi.spyOn(console, 'error').mockImplementationOnce(() => {});
 
@@ -1122,6 +1126,32 @@ describe('useTaskForm', () => {
     expect(lastErrorToast()?.description).toBe(RATE_LIMIT_HINT);
   });
 
+  it('AC45：帶階段建立時，所有階段的時長都有填、優先序維持交給 AI 被限流 → 提示自己填寫', async () => {
+    const ctx = useTaskForm();
+    fillStagedForm(ctx);
+    ctx.state.subtasks[1]!.duration = '30';
+    fetchSpy.mockRejectedValueOnce(apiError('RATE_LIMITED', '後端限流說明'));
+    vi.spyOn(console, 'error').mockImplementationOnce(() => {});
+
+    await ctx.onSubmit(submitEvent(ctx.state));
+
+    expect(lastErrorToast()?.description).toBe(RATE_LIMIT_HINT);
+  });
+
+  it('AC46：新增階段時長有填、優先序維持交給 AI 被限流 → 提示自己填寫', async () => {
+    const ctx = useTaskForm();
+    ctx.startEditTask(parentTask(2));
+    ctx.startAddSubtask();
+    ctx.subtaskDraft.title = '新階段';
+    ctx.subtaskDraft.duration = '30';
+    fetchSpy.mockRejectedValueOnce(apiError('RATE_LIMITED', '後端限流說明'));
+    vi.spyOn(console, 'error').mockImplementationOnce(() => {});
+
+    await ctx.onAddSubtask();
+
+    expect(lastErrorToast()?.description).toBe(RATE_LIMIT_HINT);
+  });
+
   it('AC46、AC51：新增階段被限流 → 沒填所需時間時提示自己填寫，兩個欄位都填了就沒有說明', async () => {
     const ctx = useTaskForm();
     ctx.startEditTask(parentTask(2));
@@ -1146,13 +1176,149 @@ describe('useTaskForm', () => {
 
   it('AC43：編輯任務被限流 → 說明不含後端 detail', async () => {
     const ctx = useTaskForm();
-    ctx.startEditTask(fakeTask());
+    ctx.startEditTask({ ...fakeTask(), duration: 60 });
     fetchSpy.mockRejectedValueOnce(apiError('RATE_LIMITED', '後端限流說明'));
     vi.spyOn(console, 'error').mockImplementationOnce(() => {});
 
     await ctx.onEdit(submitEvent(ctx.state));
 
     expect(lastErrorToast()?.description).toBeUndefined();
+  });
+
+  // ---------- issue-260-reinfer-on-edit ----------
+  const REINFER = 'issue-260-reinfer-on-edit';
+
+  it(`${REINFER} AC1：新增任務、新增階段不改優先序就送出 null；編輯時選「交給 AI 判斷」送出 null，選別的送出那個值`, async () => {
+    const ctx = useTaskForm();
+    ctx.resetForm();
+    expect(ctx.state.priority).toBe(AI_PRIORITY);
+    ctx.addSubtaskRow();
+    expect(ctx.state.subtasks[0]!.priority).toBe(AI_PRIORITY);
+    expect(ctx.priorityItems.value[0]).toEqual({ label: '交給 AI 判斷', value: AI_PRIORITY });
+
+    ctx.startEditTask({ ...fakeTask('t9'), duration: 60 });
+    expect(ctx.state.priority).toBe('High');
+    ctx.state.priority = AI_PRIORITY;
+    await submitAndFlushTimers(() => ctx.onEdit(submitEvent(ctx.state)));
+    expect(fetchSpy.mock.calls[0]![1].body.priority).toBeNull();
+
+    fetchSpy.mockClear();
+    ctx.startEditTask({ ...fakeTask('t9'), duration: 60 });
+    ctx.state.priority = 'Low';
+    await submitAndFlushTimers(() => ctx.onEdit(submitEvent(ctx.state)));
+    expect(fetchSpy.mock.calls[0]![1].body.priority).toBe('Low');
+
+    ctx.startEditTask(parentTask());
+    ctx.startAddSubtask();
+    expect(ctx.subtaskDraft.priority).toBe(AI_PRIORITY);
+    ctx.startEditTask({ ...fakeTask('plain'), priority: null });
+    ctx.startAddSubtask();
+    expect(ctx.subtaskDraft.priority).toBe(AI_PRIORITY);
+  });
+
+  it(`${REINFER} AC2：清空所需時長後儲存，通知是「已儲存，AI 幫你補上 …」附理由，沒有「儲存成功」`, async () => {
+    const ctx = useTaskForm();
+    ctx.startEditTask({ ...fakeTask('t9'), duration: 60 });
+    ctx.state.duration = '';
+    fetchSpy.mockResolvedValueOnce({
+      ...fakeTask('t9'),
+      duration: 90,
+      inferred_fields: ['duration'],
+      inference_reason: '工作量中等',
+    });
+
+    await submitAndFlushTimers(() => ctx.onEdit(submitEvent(ctx.state)));
+
+    expect(fetchSpy.mock.calls[0]![1].body.duration).toBeNull();
+    const toasts = toastSpy.add.mock.calls.map((c) => c[0]);
+    expect(toasts).toHaveLength(1);
+    expect(toasts[0]).toMatchObject({
+      title: '已儲存，AI 幫你補上 預估時長：90 分鐘',
+      description: '工作量中等',
+    });
+  });
+
+  it(`${REINFER} AC4：子任務的優先序被調整時，通知說明調整的原因`, async () => {
+    const ctx = useTaskForm();
+    const first = { ...subtaskOf('p1', 1), priority: 'Medium' as const, duration: 30 };
+    const second = { ...subtaskOf('p1', 2), priority: 'Low' as const, duration: 30 };
+    ctx.all_tasks.value = [parentTask(), first, second];
+    ctx.startEditTask(second);
+    ctx.state.priority = AI_PRIORITY;
+    fetchSpy.mockResolvedValueOnce({
+      ...second,
+      priority: 'Medium',
+      inferred_fields: ['priority'],
+      inference_reason: '很重要',
+      priority_adjustments: [
+        {
+          subtask_id: second.id,
+          from_priority: 'High',
+          to_priority: 'Medium',
+          compared_subtask_id: first.id,
+        },
+      ],
+    });
+    fetchSpy.mockResolvedValueOnce([]);
+
+    await submitAndFlushTimers(() => ctx.onEdit(submitEvent(ctx.state)));
+
+    const toasts = toastSpy.add.mock.calls.map((c) => c[0]);
+    expect(toasts[0].title).toContain('已儲存，AI 幫你補上 優先權：中');
+    expect(toasts[0].description).toContain(
+      'AI 判斷為「高」，但前一個階段「階段1」是「中」，已改成「中」',
+    );
+    ctx.onCancel();
+  });
+
+  it(`${REINFER} AC5：只改標題時，即使任務存著建立時 AI 補上的欄位，也只顯示「儲存成功」`, async () => {
+    const ctx = useTaskForm();
+    const task = { ...fakeTask('t9'), duration: 60, inferred_fields: ['duration'] };
+    ctx.startEditTask(task);
+    ctx.state.title = '新標題';
+    fetchSpy.mockResolvedValueOnce({ ...task, title: '新標題', inference_reason: '舊理由' });
+
+    await submitAndFlushTimers(() => ctx.onEdit(submitEvent(ctx.state)));
+
+    const toasts = toastSpy.add.mock.calls.map((c) => c[0]);
+    expect(toasts).toHaveLength(1);
+    expect(toasts[0]).toMatchObject({ title: '儲存成功' });
+  });
+
+  it(`${REINFER} AC7：清空所需時長後被限流 → 提示自己填寫，Modal 保持開著`, async () => {
+    const ctx = useTaskForm();
+    ctx.startEditTask({ ...fakeTask('t9'), duration: 60 });
+    ctx.state.duration = '';
+    fetchSpy.mockRejectedValueOnce(apiError('RATE_LIMITED', '後端限流說明'));
+    vi.spyOn(console, 'error').mockImplementationOnce(() => {});
+
+    await ctx.onEdit(submitEvent(ctx.state));
+
+    expect(lastErrorToast()?.description).toBe(RATE_LIMIT_HINT);
+    expect(ctx.showEditModal.value).toBe(true);
+    ctx.onCancel();
+  });
+
+  it(`${REINFER} AC13：已排程的任務清空所需時長、改回未排程時，AI 補上的通知與「已改回未排程」的通知都顯示`, async () => {
+    const ctx = useTaskForm();
+    const task = { ...fakeTask('t9'), duration: 60, calendar_event_id: 'ev-1' };
+    ctx.startEditTask(task);
+    ctx.state.duration = '';
+    fetchSpy.mockResolvedValueOnce({
+      ...task,
+      duration: 90,
+      inferred_fields: ['duration'],
+      inference_reason: '理由',
+      released: true,
+    });
+
+    await submitAndFlushTimers(() => ctx.onEdit(submitEvent(ctx.state)));
+
+    const titles = toastSpy.add.mock.calls.map((c) => c[0].title as string);
+    expect(titles).toEqual([
+      '已儲存，AI 幫你補上 預估時長：90 分鐘',
+      '「標題」已改回未排程，請重新產生排程建議',
+    ]);
   });
 
   it('AC50：刪除任務被限流 → 說明不含後端 detail', async () => {
@@ -1170,7 +1336,7 @@ describe('useTaskForm', () => {
 
   it('限流以外的錯誤仍顯示後端的 detail', async () => {
     const ctx = useTaskForm();
-    fillPlainForm(ctx, '', '');
+    fillPlainForm(ctx, undefined, '');
     fetchSpy.mockRejectedValueOnce(apiError('INVALID_REQUEST', '後端的原因'));
     vi.spyOn(console, 'error').mockImplementationOnce(() => {});
 

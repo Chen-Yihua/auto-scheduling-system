@@ -10,7 +10,7 @@ from typing import Any, Awaitable, Callable, Generic, TypeVar
 from pymongo.asynchronous.client_session import AsyncClientSession
 
 from core.datetimes import to_utc_datetime
-from core.errors import ConflictError
+from core.errors import ConflictError, EventIdChangedError
 from crud import manual_task as manual_task_crud
 from crud.schedulable_items import (
     NOTICE_RELEASED,
@@ -27,7 +27,6 @@ from services.stage_release import run_with_release
 T = TypeVar("T")
 
 TASK_CHANGED_DETAIL = "任務剛被其他操作變更，請重新整理後再試"
-EVENT_ID_CHANGED_DETAIL = "任務的 Google 日曆事件已經變更，請重新整理後再試"
 
 _SCHEDULE_FIELDS = ("duration", "due_date", "priority")
 
@@ -156,7 +155,7 @@ async def apply_change(
             if current_event_id != own_event_id or not await clear_calendar_event_id_for_composite(
                 user_id, composite_id, own_event_id, session,
             ):
-                raise ConflictError(EVENT_ID_CHANGED_DETAIL, error_code="REQUEST_IN_PROGRESS")
+                raise EventIdChangedError()
         return await apply(current, session)
 
     async def notice(with_released_stages: bool, session: AsyncClientSession) -> None:

@@ -1911,3 +1911,144 @@ async def test_stage_transactions_ac24_two_resends_over_a_residue_document_add_o
     assert len(await _parent_ids(stage_db, parent["id"])) == 4
     assert await _doc("residue") is None
     assert await db.manual_tasks.count_documents({"idempotency_key": "k24"}) == 1
+
+
+# ---------- 刪除途中確認排程寫回事件編號（issue-241-delete-during-confirm）----------
+
+from core.errors import EventIdChangedError
+from crud.schedulable_items import clear_calendar_event_id_for_composite, set_calendar_event_id_for_composite
+
+_NEW_EVENT_START = datetime(2030, 1, 1, 9, 0, tzinfo=timezone.utc)
+
+
+async def _confirm_writes_back(task_id, event_id="new-event"):
+    """模擬確認排程替任務寫回事件編號。"""
+    await set_calendar_event_id_for_composite(
+        STAGE_USER["sub"], f"manual:{task_id}", event_id, _NEW_EVENT_START, _NEW_EVENT_START + timedelta(hours=1),
+    )
+
+
+def _on_first_delete_event_step(monkeypatch, hook):
+    """第一次刪 Google 事件的那一步先執行 hook（模擬讀完任務、刪資料庫之前發生的寫入）；回傳每次要求刪除的事件。"""
+    calls = []
+
+    async def fake_delete(user_id, event_ids):
+        calls.append(list(event_ids))
+        if len(calls) == 1:
+            await hook()
+
+    monkeypatch.setattr(manual_task_router, "delete_calendar_events", fake_delete)
+    return calls
+
+
+async def _expect_conflict(task_id):
+    with pytest.raises(EventIdChangedError) as exc_info:
+        await _delete(task_id)
+    assert exc_info.value.error_code == "REQUEST_IN_PROGRESS"
+    assert status_for_error_code(exc_info.value.error_code) == 409
+    assert exc_info.value.detail == "任務的 Google 日曆事件已經變更，請重新整理後再試"
+
+
+@pytest.mark.asyncio
+async def test_issue241_ac1_plain_task_written_during_delete_returns_409_and_retry_deletes_new_event(stage_db, monkeypatch):
+    """issue-241-delete-during-confirm AC1（重現 bug）：一般任務刪除途中確認排程寫回事件 → 409、任務與新事件保留；再刪一次連新事件刪掉。"""
+    await _insert_plain_task("p241-1")
+    calls = _on_first_delete_event_step(monkeypatch, lambda: _confirm_writes_back("p241-1"))
+
+    await _expect_conflict("p241-1")
+    assert (await _doc("p241-1"))["calendar_event_id"] == "new-event"
+    assert calls == [[]]
+
+    await _delete("p241-1")
+    assert await _doc("p241-1") is None
+    assert calls == [[], ["new-event"]]
+
+
+@pytest.mark.asyncio
+async def test_issue241_ac2_subtask_written_during_delete_returns_409_and_nothing_changes(stage_db, subtask_infer_calls, monkeypatch):
+    """issue-241-delete-during-confirm AC2（重現 bug）：子任務刪除途中被寫入事件 → 409、主任務與子任務清單不變；再刪一次只刪它與新事件。"""
+    parent, (s1, s2) = await _two_stage_parent()
+    before = await _doc(parent["id"])
+    calls = _on_first_delete_event_step(monkeypatch, lambda: _confirm_writes_back(s1))
+
+    await _expect_conflict(s1)
+    assert await _doc(parent["id"]) == before
+    assert await _doc(s2) is not None
+    assert (await _doc(s1))["calendar_event_id"] == "new-event"
+
+    await _delete(s1)
+    assert await _doc(s1) is None
+    assert (await _doc(parent["id"]))["subtask_ids"] == [s2]
+    assert calls == [[], ["new-event"]]
+
+
+@pytest.mark.asyncio
+async def test_issue241_ac3_only_subtask_written_during_delete_returns_409_then_retry_deletes_parent(stage_db, subtask_infer_calls, monkeypatch):
+    """issue-241-delete-during-confirm AC3（重現 bug）：主任務唯一子任務刪除途中被寫入事件 → 409、都保留；再刪一次全部刪掉。"""
+    parent, only_id = await _one_stage_parent()
+    calls = _on_first_delete_event_step(monkeypatch, lambda: _confirm_writes_back(only_id))
+
+    await _expect_conflict(only_id)
+    assert await _doc(parent["id"]) is not None
+    assert (await _doc(only_id))["calendar_event_id"] == "new-event"
+
+    await _delete(only_id)
+    assert await _user_doc_count() == 0
+    assert calls == [[], ["new-event"]]
+
+
+@pytest.mark.asyncio
+async def test_issue241_ac4_parent_delete_with_event_written_to_other_subtask_returns_409(stage_db, subtask_infer_calls, monkeypatch):
+    """issue-241-delete-during-confirm AC4（重現 bug）：刪主任務途中另一個子任務被寫入事件 → 409、都保留、已刪的事件不復原；再刪一次全部刪掉。"""
+    parent, (s1, s2) = await _two_stage_parent(("ev-1", None))
+    calls = _on_first_delete_event_step(monkeypatch, lambda: _confirm_writes_back(s2))
+
+    await _expect_conflict(parent["id"])
+    assert await _user_doc_count() == 3
+    assert calls == [["ev-1"]]
+    assert (await _doc(s2))["calendar_event_id"] == "new-event"
+
+    await _delete(parent["id"])
+    assert await _user_doc_count() == 0
+    assert sorted(calls[1]) == ["ev-1", "new-event"]
+
+
+@pytest.mark.asyncio
+async def test_issue241_ac5_event_id_cleared_during_delete_still_deletes_plain_task_and_subtask(stage_db, subtask_infer_calls, monkeypatch):
+    """issue-241-delete-during-confirm AC5：刪除途中事件編號被清掉 → 照常刪除（一般任務、子任務）。"""
+    await _insert_plain_task("p241-5", calendar_event_id="ev-1")
+    parent, (s1, s2) = await _two_stage_parent(("ev-2", None))
+
+    for task_id, event_id in (("p241-5", "ev-1"), (s1, "ev-2")):
+        async def clear(task_id=task_id, event_id=event_id):
+            await clear_calendar_event_id_for_composite(STAGE_USER["sub"], f"manual:{task_id}", event_id)
+
+        _on_first_delete_event_step(monkeypatch, clear)
+        await _delete(task_id)
+        assert await _doc(task_id) is None
+
+
+@pytest.mark.asyncio
+async def test_issue241_ac6_parent_delete_with_unchanged_events_deletes_everything(stage_db, subtask_infer_calls, deleted_events):
+    """issue-241-delete-during-confirm AC6：子任務的事件就是這次刪掉的、或沒有事件 → 照常刪除。"""
+    parent, _ = await _two_stage_parent(("ev-1", None))
+
+    await _delete(parent["id"])
+
+    assert await _user_doc_count() == 0
+    assert deleted_events == [["ev-1"]]
+
+
+@pytest.mark.asyncio
+async def test_issue241_ac7_leftover_doc_outside_subtask_ids_is_not_checked(stage_db, subtask_infer_calls, deleted_events):
+    """issue-241-delete-during-confirm AC7：不在 subtask_ids 裡、記著舊事件編號的殘留文件不檢查，照刪。"""
+    parent, _ = await _two_stage_parent()
+    await db.manual_tasks.insert_one({
+        "_id": "p241-7-leftover", "user_id": STAGE_USER["sub"], "parent_id": parent["id"], "title": "殘留",
+        "calendar_event_id": "old-event",
+    })
+
+    await _delete(parent["id"])
+
+    assert await _user_doc_count() == 0
+    assert deleted_events == [[]]

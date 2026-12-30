@@ -471,22 +471,24 @@ async def _calendar_events_to_delete(task: dict, user_id: str) -> list[str]:
     return [event_id] if event_id else []
 
 
-async def _delete_task_records(task: dict, user_id: str) -> None:
+async def _delete_task_records(task: dict, user_id: str, deleted_event_ids: list[str]) -> None:
     """
     從資料庫刪掉任務，呼叫前事件要已經刪掉；寫入失敗時丟資料庫的例外，任務都保留。
 
     參數：
     - task：要刪的任務，已確認屬於 user_id。
     - user_id：任務擁有者。
+    - deleted_event_ids：這次已經從 Google 刪掉的事件 id。刪事件之後任務被寫入別的事件編號時，
+      丟 EventIdChangedError（409 REQUEST_IN_PROGRESS），任務與新的事件編號都保留。
 
     主任務 → 主任務和所有子任務；子任務 → 見 crud 的 delete_subtask；一般任務 → 只刪它。
     """
     if task.get("is_parent"):
-        await manual_task_crud.delete_parent_with_subtasks(task["id"], user_id)
+        await manual_task_crud.delete_parent_with_subtasks(task["id"], user_id, deleted_event_ids)
     elif task.get("parent_id"):
-        await manual_task_crud.delete_subtask(task)
+        await manual_task_crud.delete_subtask(task, deleted_event_ids)
     else:
-        await manual_task_crud.delete_manual_task_by_id(task["id"], user_id)
+        await manual_task_crud.delete_manual_task_by_id(task["id"], user_id, deleted_event_ids)
 
 
 @router.delete("/{task_id}")
@@ -510,9 +512,12 @@ async def delete_manual_task(
     刪事件失敗（要重新連接 Google 409、Google 暫時失敗 502／503／504）時任務都保留，已刪的事件不復原，
     使用者可以重試，重試時已經不存在的事件當作刪除成功。
     資料庫的寫入用交易（ADR 0008）：任何一次寫入失敗時回錯誤，任務都保留，使用者可以重試。
+    刪事件之後、刪資料庫之前，確認排程替任務寫回新的事件編號時，回 409 REQUEST_IN_PROGRESS，任務與新的事件都保留；
+    使用者再刪一次時會連新的事件一起刪掉。
     """
     user_id = clerk_user["sub"]
     task = await manual_task_crud.get_manual_task_by_id(task_id, user_id)  # 確認是自己的任務，不存在會 404
-    await delete_calendar_events(user_id, await _calendar_events_to_delete(task, user_id))
-    await _delete_task_records(task, user_id)
+    event_ids = await _calendar_events_to_delete(task, user_id)
+    await delete_calendar_events(user_id, event_ids)
+    await _delete_task_records(task, user_id, event_ids)
     return {"task ID": task_id,"deleted": True}

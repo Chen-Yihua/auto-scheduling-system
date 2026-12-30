@@ -2021,7 +2021,7 @@ async def test_issue241_ac5_event_id_cleared_during_delete_still_deletes_plain_t
 
     for task_id, event_id in (("p241-5", "ev-1"), (s1, "ev-2")):
         async def clear(task_id=task_id, event_id=event_id):
-            await clear_calendar_event_id_for_composite(STAGE_USER["sub"], f"manual:{task_id}", event_id)
+            assert await clear_calendar_event_id_for_composite(STAGE_USER["sub"], f"manual:{task_id}", event_id)
 
         _on_first_delete_event_step(monkeypatch, clear)
         await _delete(task_id)

@@ -2,7 +2,7 @@ import logging
 import secrets
 from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, Request
-from core.errors import AppError, ConflictError, InvalidRequestError, NotFoundError
+from core.errors import EVENT_ID_CHANGED_DETAIL, AppError, ConflictError, EventIdChangedError, InvalidRequestError, NotFoundError
 from core.user_login import get_current_clerk_user
 from crud.manual_task import get_manual_task_by_id, get_subtasks
 from platforms import PLATFORMS
@@ -361,7 +361,6 @@ async def confirm_schedule(
 
 
 EXTERNAL_DELETE_REJECTED = "外部平台的項目不能刪除，只能重新排程"
-EVENT_ID_CHANGED_DETAIL = "任務的 Google 日曆事件已經變更，請重新整理後再試"
 
 
 def _later_scheduled_stages(stages: list[dict], after_stage: int, excluded_ids: set[str]) -> list[dict]:
@@ -431,9 +430,12 @@ async def _delete_removed_item(user_id: str, composite_id: str) -> dict | None:
 
     if not await _event_still_removed(user_id, task.get("calendar_event_id")):
         return None
-    await delete_calendar_events(user_id, await _calendar_events_to_delete(task, user_id))
+    event_ids = await _calendar_events_to_delete(task, user_id)
+    await delete_calendar_events(user_id, event_ids)
     try:
-        await _delete_task_records(task, user_id)
+        await _delete_task_records(task, user_id, event_ids)
+    except EventIdChangedError:
+        return _failure(composite_id, EVENT_ID_CHANGED_DETAIL, None)
     except NotFoundError as e:
         return _failure(composite_id, e.detail, e.error_code)
     return None

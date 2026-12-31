@@ -68,6 +68,16 @@ class ConflictError(AppError):
     default_error_code = "ALREADY_EXISTS"
 
 
+EVENT_ID_CHANGED_DETAIL = "任務的 Google 日曆事件已經變更，請重新整理後再試"
+
+
+class EventIdChangedError(ConflictError):
+    """寫入前發現任務的 Google 日曆事件編號被換掉了：什麼都不寫入，使用者重新整理後再試。"""
+
+    def __init__(self):
+        super().__init__(EVENT_ID_CHANGED_DETAIL, error_code="REQUEST_IN_PROGRESS")
+
+
 class ConfigurationError(AppError):
     """伺服器設定錯誤，例如第三方服務的 client 設定不正確。"""
     default_error_code = "INTERNAL_ERROR"

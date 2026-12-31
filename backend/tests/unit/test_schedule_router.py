@@ -1893,3 +1893,32 @@ async def test_stage_transactions_ac16_reorders_writing_at_the_same_time_never_m
     assert len(reads) >= 3
     orders = {task_id: (await db.manual_tasks.find_one({"_id": task_id}))["sort_order"] for task_id in ("o1", "o2", "o3")}
     assert orders == {"o1": 0, "o2": 1, "o3": 2}
+
+
+@pytest.mark.asyncio
+async def test_issue241_ac8_resolve_delete_lists_task_written_during_delete_in_failed_and_continues(removed_google):
+    """issue-241-delete-during-confirm AC8：刪 A 時舊編號先被清掉、確認排程又寫回新編號 → A 保留並列進 failed（error_code 為 null），B 照常刪除。"""
+    from crud.schedulable_items import clear_calendar_event_id_for_composite, set_calendar_event_id_for_composite
+    from datetime import timedelta
+
+    await _manual("a241", "ev-a")
+    await _manual("b241", "ev-b")
+    removed_google["gone"] = {"ev-a", "ev-b"}
+
+    async def another_tab_and_confirm(event_ids):
+        if event_ids == ["ev-a"]:
+            await clear_calendar_event_id_for_composite(REMOVED_USER["sub"], "manual:a241", "ev-a")
+            start = datetime(2030, 1, 1, 9, 0, tzinfo=timezone.utc)
+            await set_calendar_event_id_for_composite(
+                REMOVED_USER["sub"], "manual:a241", "new-event", start, start + timedelta(hours=1),
+            )
+
+    removed_google["on_delete"] = another_tab_and_confirm
+
+    result = await _resolve(delete=["manual:a241", "manual:b241"])
+
+    assert result["failed"] == [
+        {"task_id": "manual:a241", "reason": "任務的 Google 日曆事件已經變更，請重新整理後再試", "error_code": None},
+    ]
+    assert await _event_id("a241") == "new-event"
+    assert await _event_id("b241") == "<deleted>"

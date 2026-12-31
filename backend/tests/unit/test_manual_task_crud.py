@@ -690,3 +690,96 @@ async def test_ac39_subtask_not_in_parent_order_is_hidden_everywhere():
 
 # ---------- issue-36：刪殘留子任務文件只刪當初讀到的那一筆 ----------
 
+
+
+# ---------- 刪除時發現新的事件編號（issue-241-delete-during-confirm）----------
+
+from datetime import timedelta
+from core.errors import EventIdChangedError
+
+
+def _write_once_before_first_transaction_write(monkeypatch, hook):
+    """交易讀完文件之後、第一次寫入之前，執行一次 hook（不帶 session 的寫入，模擬交易外的確認排程）。"""
+    real_db = manual_task_crud.database.get_db()
+    state = {"done": False}
+
+    class Collection:
+        def __getattr__(self, name):
+            return getattr(real_db.manual_tasks, name)
+
+        async def _before_write(self):
+            if not state["done"]:
+                state["done"] = True
+                await hook()
+
+        async def delete_one(self, *args, **kwargs):
+            await self._before_write()
+            return await real_db.manual_tasks.delete_one(*args, **kwargs)
+
+        async def update_one(self, *args, **kwargs):
+            await self._before_write()
+            return await real_db.manual_tasks.update_one(*args, **kwargs)
+
+    class Db:
+        manual_tasks = Collection()
+
+        def __getattr__(self, name):
+            return getattr(real_db, name)
+
+    monkeypatch.setattr(manual_task_crud.database, "get_db", lambda: Db())
+
+
+async def _write_back_event(task_id):
+    start = datetime(2030, 1, 1, 9, 0, tzinfo=timezone.utc)
+    assert await manual_task_crud.set_calendar_event_id(task_id, "alice", "new-event", start, start + timedelta(hours=1))
+
+
+@pytest.mark.asyncio
+async def test_issue241_ac10_delete_subtask_reruns_and_conflicts_when_event_written_inside_transaction(monkeypatch):
+    """issue-241-delete-during-confirm AC10：交易讀完子任務後、第一次寫入前，交易外寫回事件編號 → 交易重跑、丟 409，資料庫不變。"""
+    await _insert_chain("i241a", 2)
+    subtask = await manual_task_crud.get_manual_task_by_id("i241a-s1", "alice")
+    _write_once_before_first_transaction_write(monkeypatch, lambda: _write_back_event("i241a-s1"))
+
+    with pytest.raises(EventIdChangedError):
+        await manual_task_crud.delete_subtask(subtask)
+
+    monkeypatch.undo()
+    collection = manual_task_crud.database.db.manual_tasks
+    assert (await collection.find_one({"_id": "i241a-s1"}))["calendar_event_id"] == "new-event"
+    assert (await collection.find_one({"_id": "i241a-p"}))["subtask_ids"] == ["i241a-s1", "i241a-s2"]
+    assert await collection.count_documents({"_id": {"$regex": "^i241a-"}}) == 3
+
+
+@pytest.mark.asyncio
+async def test_issue241_ac10_delete_parent_reruns_and_conflicts_when_event_written_inside_transaction(monkeypatch):
+    """issue-241-delete-during-confirm AC10：交易讀完子任務後、第一次寫入前，交易外替清單裡的子任務寫回事件編號 → 丟 409，主任務與子任務都還在。"""
+    await _insert_chain("i241b", 2)
+    _write_once_before_first_transaction_write(monkeypatch, lambda: _write_back_event("i241b-s2"))
+
+    with pytest.raises(EventIdChangedError):
+        await manual_task_crud.delete_parent_with_subtasks("i241b-p", "alice")
+
+    monkeypatch.undo()
+    collection = manual_task_crud.database.db.manual_tasks
+    assert await collection.count_documents({"_id": {"$regex": "^i241b-"}}) == 3
+    assert (await collection.find_one({"_id": "i241b-s2"}))["calendar_event_id"] == "new-event"
+
+
+@pytest.mark.asyncio
+async def test_issue241_ac11_delete_plain_task_with_unknown_event_conflicts_and_missing_task_is_404():
+    """issue-241-delete-during-confirm AC11：事件編號不是空的、也不是已刪掉的那個 → 409、任務還在；任務不存在 → 404；已刪掉的編號照刪。"""
+    collection = manual_task_crud.database.db.manual_tasks
+    await collection.insert_many([
+        {"_id": "i241c", "user_id": "alice", "title": "有新事件", "calendar_event_id": "new-event"},
+        {"_id": "i241d", "user_id": "alice", "title": "事件已刪", "calendar_event_id": "old-event"},
+    ])
+
+    with pytest.raises(EventIdChangedError):
+        await manual_task_crud.delete_manual_task_by_id("i241c", "alice", ["old-event"])
+    assert await collection.find_one({"_id": "i241c"}) is not None
+    with pytest.raises(NotFoundError):
+        await manual_task_crud.delete_manual_task_by_id("i241-missing", "alice", [])
+
+    await manual_task_crud.delete_manual_task_by_id("i241d", "alice", ["old-event"])
+    assert await collection.find_one({"_id": "i241d"}) is None

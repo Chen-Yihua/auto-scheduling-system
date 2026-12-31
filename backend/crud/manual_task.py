@@ -1,10 +1,11 @@
 import logging
+from collections.abc import Collection
 from datetime import datetime, timezone
 from pymongo.asynchronous.client_session import AsyncClientSession
 from core import database
 from core.datetimes import to_utc_datetime
 from schemas.manual_task import MAX_SUBTASKS, ManualTaskOut, StatusEnum
-from core.errors import InvalidRequestError, NotFoundError
+from core.errors import EventIdChangedError, InvalidRequestError, NotFoundError
 from pymongo.errors import BulkWriteError, DuplicateKeyError, PyMongoError
 
 logger = logging.getLogger(__name__)
@@ -280,13 +281,22 @@ async def delete_manual_task_document(task_id: str, user_id: str, session: Async
     return result.deleted_count > 0
 
 
-async def delete_subtask(subtask: dict) -> None:
+def _check_event_unchanged(doc: dict | None, deleted_event_ids: Collection[str]) -> None:
+    """文件的事件編號不是空的、也不是這次已從 Google 刪掉的，表示刪事件之後被寫入了新的事件，丟 409。"""
+    event_id = doc.get("calendar_event_id") if doc else None
+    if event_id and event_id not in deleted_event_ids:
+        raise EventIdChangedError()
+
+
+async def delete_subtask(subtask: dict, deleted_event_ids: Collection[str] = ()) -> None:
     """
     用一個交易刪掉子任務；它是主任務唯一的子任務時，連主任務與所有子任務文件一起刪。
 
     參數：
     - subtask：要刪的子任務，至少要有 id、parent_id、user_id。
+    - deleted_event_ids：這次已經從 Google 刪掉的事件 id。
 
+    交易內讀到子任務的事件編號不是空的、也不在 deleted_event_ids 時，丟 EventIdChangedError（409），什麼都不寫入。
     交易內讀主任務的 subtask_ids，依讀到的狀態決定（同時有別的請求改同一個主任務時，交易會重跑，重新判斷）：
     1. 清單有它、而且至少 2 個 → 移出清單、刪它的文件。
     2. 清單只有它 → 刪主任務與所有子任務文件。
@@ -297,6 +307,8 @@ async def delete_subtask(subtask: dict) -> None:
 
     async def delete(session: AsyncClientSession) -> None:
         collection = database.get_db().manual_tasks
+        current = await collection.find_one({"_id": subtask_id, "user_id": user_id}, {"calendar_event_id": 1}, session=session)
+        _check_event_unchanged(current, deleted_event_ids)
         parent = await collection.find_one({"_id": parent_id, "user_id": user_id}, {"subtask_ids": 1}, session=session)
         listed = (parent.get("subtask_ids") or []) if parent else []
         if subtask_id in listed and len(listed) >= 2:
@@ -315,16 +327,28 @@ async def delete_subtask(subtask: dict) -> None:
     await database.run_transaction(delete)
 
 
-async def delete_parent_with_subtasks(parent_id: str, user_id: str) -> None:
+async def delete_parent_with_subtasks(parent_id: str, user_id: str, deleted_event_ids: Collection[str] = ()) -> None:
     """
     用一個交易刪掉主任務，以及 parent_id 是這個主任務的所有子任務文件；任何一次寫入失敗，全部不寫入。
 
     參數：
     - parent_id：要刪的主任務 id。
     - user_id：任務擁有者，只刪這個使用者的文件。
+    - deleted_event_ids：這次已經從 Google 刪掉的事件 id。
+
+    交易內讀主任務 subtask_ids 裡的子任務，事件編號不是空的、也不在 deleted_event_ids 時丟 EventIdChangedError（409），
+    什麼都不寫入。不在 subtask_ids 裡的文件不檢查（舊的殘留文件可能記著已刪的事件編號，檢查會讓主任務永遠刪不掉）。
     """
     async def delete(session: AsyncClientSession) -> None:
         collection = database.get_db().manual_tasks
+        parent = await collection.find_one({"_id": parent_id, "user_id": user_id}, {"subtask_ids": 1}, session=session)
+        listed = (parent.get("subtask_ids") or []) if parent else []
+        if listed:
+            cursor = collection.find(
+                {"_id": {"$in": listed}, "user_id": user_id}, {"calendar_event_id": 1}, session=session,
+            )
+            async for doc in cursor:
+                _check_event_unchanged(doc, deleted_event_ids)
         await collection.delete_one({"_id": parent_id, "user_id": user_id}, session=session)
         await collection.delete_many({"user_id": user_id, "parent_id": parent_id}, session=session)
 
@@ -531,16 +555,22 @@ async def update_manual_task_by_id(task_id: str, data: dict, session: AsyncClien
         return await _with_stage_fields(task, session)
     return task
 
-async def delete_manual_task_by_id(task_id: str, user_id: str) -> None:
+async def delete_manual_task_by_id(task_id: str, user_id: str, deleted_event_ids: Collection[str] = ()) -> None:
     """
     刪掉一個任務的文件（一般任務用）。
 
     參數：
     - task_id：要刪的任務 id。
     - user_id：任務擁有者；不是這個使用者的任務刪不到。
+    - deleted_event_ids：這次已經從 Google 刪掉的事件 id。
 
-    沒有刪到任何文件時丟 NotFoundError（404）。
+    只在事件編號是空的、或在 deleted_event_ids 裡時才刪（條件寫在同一次 delete_one 的 filter）。
+    沒有刪到時再讀一次挑原因：任務不存在丟 NotFoundError（404），還在丟 EventIdChangedError（409）。
     """
-    result = await database.get_db().manual_tasks.delete_one({"_id": task_id, "user_id": user_id})
+    result = await database.get_db().manual_tasks.delete_one({
+        "_id": task_id, "user_id": user_id,
+        "calendar_event_id": {"$in": [None, "", *deleted_event_ids]},
+    })
     if result.deleted_count == 0:
-        raise NotFoundError(TASK_NOT_FOUND_DETAIL)
+        await get_manual_task_by_id(task_id, user_id)  # 不存在會 404
+        raise EventIdChangedError()

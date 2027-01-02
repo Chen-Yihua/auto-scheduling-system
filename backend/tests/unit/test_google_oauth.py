@@ -275,7 +275,8 @@ async def test_issue_249_ac4_undecryptable_current_access_token_requires_reauth_
 
 
 async def _two_concurrent_refreshes(monkeypatch, first: dict, second: dict) -> list[str]:
-    """資料庫已有 token；兩個換新都讀出後，第一個先得到 Google 回應，第二個稍後。"""
+    """資料庫已有 token；兩個換新都讀出後，先抵達的先得到 Google 回應，後抵達的等資料庫被寫入後才得到回應。"""
+    before = (await _stored() or {})["access_token"]
     arrived = 0
     both_sent = asyncio.Event()
 
@@ -287,7 +288,9 @@ async def _two_concurrent_refreshes(monkeypatch, first: dict, second: dict) -> l
             both_sent.set()
         await both_sent.wait()
         if mine == 2:
-            await asyncio.sleep(0.1)
+            async with asyncio.timeout(5):
+                while (await _stored() or {}).get("access_token") == before:
+                    await asyncio.sleep(0.01)
         return httpx.Response(200, json=first if mine == 1 else second)
 
     _mock_http_async(monkeypatch, handle)
@@ -304,7 +307,7 @@ async def test_issue_249_ac5_concurrent_refresh_without_new_refresh_token_keeps_
 
     results = await _two_concurrent_refreshes(monkeypatch, {"access_token": "access-1"}, {"access_token": "access-2"})
 
-    assert results == ["access-1", "access-2"]
+    assert sorted(results) == ["access-1", "access-2"]
     stored = await _stored()
     assert stored is not None
     assert stored["refresh_token"] == original["refresh_token"]

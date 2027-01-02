@@ -4,7 +4,7 @@
 - 等級：高風險（同時操作時 Google 授權 token 的資料一致性）
 - 規格審查：有
 - issue：#249
-- PR：（開 PR 後補上）
+- PR：[#274](https://github.com/Chen-Yihua/auto-scheduling-system/pull/274)
 
 ## 簡短說明
 後端用舊的 refresh token 向 Google 換新的途中，使用者重新連接 Google Calendar。換新結束後，後端不再刪掉或蓋掉重新連接存的 token，這次請求改用資料庫裡現在的 access token。

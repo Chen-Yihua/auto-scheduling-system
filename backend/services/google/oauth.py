@@ -9,7 +9,13 @@ from core.upstream_errors import request_error_code
 from pymongo.errors import PyMongoError
 
 from core.credential_crypto import SecretDecryptError
-from crud.google_tokens import delete_google_calendar_token, get_google_refresh_token, update_google_calendar_token
+from core.credential_crypto import decrypt_secret
+from crud.google_tokens import (
+    delete_google_calendar_token,
+    get_google_calendar_token,
+    get_google_token_doc,
+    update_google_calendar_token,
+)
 from services.google import api_urls
 from services.google.calendar_client import GOOGLE_HTTP_TIMEOUT
 from services.google.api_errors import google_detail, is_rate_limited, rate_limit_headers
@@ -42,16 +48,35 @@ def google_token_payload(res: httpx.Response) -> dict:
     return body
 
 
-async def refresh_google_calendar_token(clerk_id: str) -> str:
-    """用 refresh_token 向 Google 換新的 access_token，寫回 DB 後回傳。"""
+async def _current_access_token(clerk_id: str) -> str:
+    """換新期間 token 已被換掉：改用資料庫現在的 access_token，沒有或解不開就請重新連接。"""
+    logger.info("Google Calendar token 在換新期間已被換掉，改用資料庫現在的 token clerk_id=%s", clerk_id)
     try:
-        refresh_token = await get_google_refresh_token(clerk_id)
+        token = await get_google_calendar_token(clerk_id)
+    except SecretDecryptError:
+        logger.warning("Google access token 解密失敗 clerk_id=%s", clerk_id)
+        raise ReauthRequiredError(GOOGLE_REAUTH_DETAIL)
+    if not token:
+        raise ReauthRequiredError(GOOGLE_REAUTH_DETAIL)
+    return token
+
+
+async def refresh_google_calendar_token(clerk_id: str) -> str:
+    """用 refresh_token 向 Google 換新的 access_token，寫回 DB 後回傳。
+
+    換新途中使用者重新連接或另一個請求已換新時，不刪也不寫，回傳資料庫現在的 access_token。
+    """
+    doc = await get_google_token_doc(clerk_id)
+    stored_refresh_token = doc.get("refresh_token") if doc else None
+    try:
+        refresh_token = decrypt_secret(stored_refresh_token) if stored_refresh_token else None
     except SecretDecryptError:
         # 不刪 token：正式和開發環境共用 DB，可能是另一個環境用它自己的金鑰加密的
         logger.warning("Google refresh token 解密失敗 clerk_id=%s", clerk_id)
         raise ReauthRequiredError(GOOGLE_REAUTH_DETAIL)
     if not refresh_token:
         raise ReauthRequiredError("沒有可用的 Refresh Token，請重新授權")
+    stored_refresh_token = cast(str, stored_refresh_token)
 
     payload = {
         "client_id": GOOGLE_CLIENT_ID,
@@ -77,9 +102,12 @@ async def refresh_google_calendar_token(clerk_id: str) -> str:
             # refresh_token 已失效，清掉讓使用者重新連接
             logger.warning("Google refresh token 已失效: %s", e.response.text)
             try:
-                await delete_google_calendar_token(clerk_id)
+                deleted = await delete_google_calendar_token(clerk_id, stored_refresh_token)
             except PyMongoError:
                 logger.exception("清除失效的 Google Calendar token 失敗")
+                raise ReauthRequiredError(GOOGLE_REAUTH_DETAIL)
+            if not deleted:
+                return await _current_access_token(clerk_id)
             raise ReauthRequiredError(GOOGLE_REAUTH_DETAIL)
         if error_code == "unauthorized_client":
             # refresh_token 是別的 OAuth client 發的；不刪，共用 DB 的另一個環境可能還能用
@@ -96,7 +124,10 @@ async def refresh_google_calendar_token(clerk_id: str) -> str:
 
     # Google 不一定會回新的 refresh_token
     access_token = cast(str, token_data["access_token"])
-    new_refresh_token = token_data.get("refresh_token", refresh_token)
-    await update_google_calendar_token(clerk_id, access_token, new_refresh_token)
+    written = await update_google_calendar_token(
+        clerk_id, stored_refresh_token, access_token, token_data.get("refresh_token")
+    )
+    if not written:
+        return await _current_access_token(clerk_id)
     logger.info("Refreshed Google Calendar token for clerk_id=%s", clerk_id)
     return access_token
